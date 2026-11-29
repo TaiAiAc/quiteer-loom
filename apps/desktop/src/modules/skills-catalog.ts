@@ -25,7 +25,7 @@ export const CURATED_SKILLS: CuratedSkillEntry[] = [
     tokenFootprint: '极低',
     description:
       '教 Codex 与反重力开局用 shadow-check context 查栈、改后走毫秒级影子诊断、严守宿主只读与防死循环纪律。',
-    repoUrl: 'https://github.com/Quiteer/quiteer-loom',
+    repoUrl: 'https://github.com/TaiAiAc/quiteer-loom',
     source: 'builtin:quiteer-shadow',
     installCommand: '内置直写用户全局 ~/.codex & ~/.gemini & ~/.claude skills',
   },
