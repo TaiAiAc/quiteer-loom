@@ -3,24 +3,54 @@ layout: home
 hero:
   name: Quiteer Loom
   text: 零侵入 AI 影子工具链与 Agent 可观测工作台
-  tagline: 专为 Electron / Tauri + Vue + TypeScript 项目设计：CLI 与 MCP 纯供 Codex / Antigravity 等 Harness 调用，桌面端供人类监控、分块、待办与应急控制。
+  tagline: 纯被 OpenAI Codex / Google Antigravity / Claude Code / Cursor 调用。把多工作区链接、毫秒级静态诊断、纯 Rust 读代码、飞书扫码表格与人类待办无声织进一条工程流水线。
   actions:
     - theme: brand
-      text: 架构与工作原理
+      text: 阅读工作原理 →
       link: /guide/architecture
     - theme: alt
       text: Harness 配合与流转
       link: /guide/harness-workflow
     - theme: alt
-      text: 状态机与源码对照
-      link: /reference/capabilities
+      text: 下载安装包 (Releases)
+      link: https://github.com/TaiAiAc/quiteer-loom/releases
 features:
   - title: 100% 宿主仓库零侵入
-    details: 所有派生的 oxlint/tsconfig 配置、任务包、待办与去重截图均落在 ~/.cache/shadow-toolchain/<hash>/，绝不污染宿主 Git 仓库。
-  - title: 双通道静态诊断 + 纯 Rust 省流
-    details: oxlint 增量快通道 + TS 7.1/@vue/content-mapper（自动回退 vue-tsc）热通道；内置纯 Rust shadow-check map/skim 低 Token 读目录与源码骨架。
-  - title: 人机双向工作区待办
-    details: 区别于 AI 记忆，Tiptap 独立弹窗支持富文本、草稿箱与剪贴板贴图；0 报错时被动提醒 Agent，问“还有什么没做”时主动拉取含图片路径。
-  - title: 零预置插件与 10 项自由开关
-    details: 飞书表格等外部数据源完全按插件规范外挂；4 端接入内置 10 项默认开启的能力开关（含 Windows-MCP 与 Peekaboo），按需一键裁剪。
+    details: 派生配置、待办、任务包与 SHA-256 去重截图全部落在 ~/.cache/shadow-toolchain/<hash>/，绝不往业务仓库写配置文件或 Rules。
+  - title: 三段式全局 Hook 强绑定
+    details: SessionStart 自动注入工作区别名与待办、PreToolUse 毫秒级拦截慢速全量 lint/tsc、PostToolUse 改后自动聚合质检。
+  - title: 纯 Rust 省流底座
+    details: shadow-check 纯 std 零依赖编译，内置 map（仓库符号地图）与 skim（源码骨架）本地直出，减少 Agent 无效翻文件。
+  - title: 多工作区 + 飞书扫码免填密钥
+    details: 按本地目录管理多个工作区，单工作区聚合多条飞书/蓝湖/MasterGo 链接及版本号备注；内置飞书模块支持 OAuth 扫码登录自动续期。
+  - title: Tiptap 独立弹窗工作区待办
+    details: 区别于 AI 模糊记忆的显式人类任务实体，支持富文本、草稿箱与剪贴板贴图；0 错被动提醒，主动查询直出本地截图路径。
+  - title: 10 项能力默认开启、自由开关
+    details: 内置 6 项核心能力 + Chrome DevTools MCP + Modern Web Guidance + Windows-MCP + Peekaboo，按需一键开关实时同步 4 端配置。
 ---
+
+<div class="ql-section">
+  <div class="ql-bento">
+    <div class="ql-card ql-card-dark ql-span-7">
+      <div style="font-size:12px;color:#86efac;font-weight:700;letter-spacing:.05em;margin-bottom:8px">PURE RUST AGENT CLI · ~1–3ms IPC</div>
+      <div style="font-size:18px;font-weight:700;margin-bottom:10px">极简纯文本输出，专为 Codex / 反重力省上下文</div>
+      <pre style="margin:0;background:#1b1f1c;padding:14px;border-radius:10px;font-size:12.5px;line-height:1.6;overflow-x:auto;color:#e5e7eb"><code>$ shadow-check bootstrap
+[Quiteer Loom · Workspace Session Bound (0-intrusion)]
+# Pre-configured Data Sources:
+- feishu-bugs-240 [feishu-table] (v2.4.0) — 2.4.0 结算迭代 Bug 表
+- lanhu-prd-240   [lanhu]        (v2.4.0) — 主工作台与设置页原型
+[Workspace Todos: 2 pending — run shadow-check todo to review]
+$ shadow-check skim src/views/SettingsModal.vue
+[Skim: src/views/SettingsModal.vue (216 -> 18 lines, ~91% smaller)]</code></pre>
+    </div>
+    <div class="ql-card ql-span-5">
+      <div style="font-size:12px;color:#2f855a;font-weight:700;letter-spacing:.05em;margin-bottom:8px">OUT-OF-THE-BOX INSTALLER</div>
+      <div style="font-size:18px;font-weight:700;margin-bottom:10px">能内置的全随包内置</div>
+      <p style="font-size:13.5px;color:#4b5563;line-height:1.65;margin:0 0 12px">
+        通过 GitHub Releases 分发 macOS（ARM64/Intel）、Windows 与 Linux 桌面安装包，随包内置 <code>shadow-check</code>、守护进程、<code>oxlint</code> 与飞书扫码模块，每次启动自动运行 4 项轻量自检。
+      </p>
+      <pre style="margin:0;background:#f4f6f5;padding:12px;border-radius:10px;font-size:12px;overflow-x:auto;color:#141715"><code># macOS / Linux 一键安装 CLI
+curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh | bash</code></pre>
+    </div>
+  </div>
+</div>

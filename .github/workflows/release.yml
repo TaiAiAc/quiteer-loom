@@ -57,38 +57,68 @@ jobs:
           path: dist-cli/${{ matrix.asset }}
 
   build-desktop:
-    name: Build Desktop App (${{ matrix.os }})
+    name: Build Desktop Installer (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        include:
+          - platform: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            tauri_args: '--target aarch64-apple-darwin'
+          - platform: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            tauri_args: '--target x86_64-apple-darwin'
+          - platform: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            tauri_args: '--target x86_64-pc-windows-msvc'
+          - platform: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            tauri_args: '--target x86_64-unknown-linux-gnu'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - name: Install Linux Tauri dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - name: Install dependencies & build TS packages
+      - name: Build TS, Rust Sidecar & Bundled Plugins
+        env:
+          TAURI_TARGET_TRIPLE: ${{ matrix.target }}
         run: |
           npm install
           npm run build:ts
-      - name: Build Tauri app & upload to GitHub Release
+          cargo build --release -p shadow-check --target ${{ matrix.target }}
+          node scripts/prepare-sidecars.mjs
+      - name: Build Tauri Installer & Upload to GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QUITEER_FEISHU_APP_ID: ${{ secrets.QUITEER_FEISHU_APP_ID }}
+          QUITEER_FEISHU_APP_SECRET: ${{ secrets.QUITEER_FEISHU_APP_SECRET }}
         with:
           projectPath: apps/desktop
+          args: ${{ matrix.tauri_args }}
           tagName: v__VERSION__
           releaseName: 'Quiteer Loom v__VERSION__'
-          releaseBody: '下载对应平台的 Quiteer Loom 桌面端安装包，或使用一键脚本安装 `shadow-check` CLI。'
-          releaseDraft: true
+          releaseBody: |
+            ## Quiteer Loom v__VERSION__
+            - **桌面端安装包**：直接下载下方对应平台的 `.dmg`（macOS ARM64/Intel）、`.msi`/`.exe`（Windows）或 `.AppImage`/`.deb`（Linux），已随包内置 `shadow-check`、守护进程、`oxlint` 与飞书扫码模块。
+            - **一键安装 CLI**：
+              - macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh | bash`
+              - Windows PowerShell: `irm https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.ps1 | iex`
+            - **官方文档**：https://taiaiac.github.io/quiteer-loom/
+          releaseDraft: false
           prerelease: false
 
   attach-cli-to-release:

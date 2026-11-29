@@ -1,9 +1,11 @@
 import { defineConfig } from 'vitepress';
 
 export default defineConfig({
+  base: process.env.VITEPRESS_BASE || '/',
   title: 'Quiteer Loom',
   description: '零侵入 AI 影子工具链与 Agent 可观测工作台（纯被 Harness 调用）',
   lang: 'zh-CN',
+  lastUpdated: true,
   themeConfig: {
     logo: '/logo.svg',
     nav: [
@@ -11,6 +13,7 @@ export default defineConfig({
       { text: 'Harness 配合', link: '/guide/harness-workflow' },
       { text: '状态流转', link: '/guide/state-machines' },
       { text: '能力手册', link: '/reference/capabilities' },
+      { text: '下载安装包', link: 'https://github.com/TaiAiAc/quiteer-loom/releases' },
     ],
     sidebar: [
       {
@@ -31,6 +34,10 @@ export default defineConfig({
         ],
       },
     ],
-    socialLinks: [{ icon: 'github', link: 'https://github.com/Quiteer/quiteer-loom' }],
+    socialLinks: [{ icon: 'github', link: 'https://github.com/TaiAiAc/quiteer-loom' }],
+    footer: {
+      message: 'MIT Licensed · 100% 宿主仓库零侵入',
+      copyright: 'Copyright © 2026 TaiAiAc / Quiteer',
+    },
   },
 });

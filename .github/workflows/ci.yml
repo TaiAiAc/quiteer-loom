@@ -1,0 +1,25 @@
+name: CI Verify
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install & Verify TS + Rust CLI + Docs
+        run: |
+          npm install
+          npm run build:ts
+          cargo test -p shadow-core -p shadow-check
+          cargo build --release -p shadow-check
+          npm run build:docs
+          npm run doctor

@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn parses_ipc_response_and_escapes_strings() {
-        let raw = r#"{"id":"1","ok":true,"result":{"summary":{"errorCount":2},"compactText":"# src/App.vue (2E)\n12:5 [TS2322] bad"}}"#;
+        let raw = r##"{"id":"1","ok":true,"result":{"summary":{"errorCount":2},"compactText":"# src/App.vue (2E)\n12:5 [TS2322] bad"}}"##;
         let v = parse_json(raw).expect("valid json");
         assert_eq!(v.get("ok").and_then(|x| x.as_bool()), Some(true));
         let err_count = v

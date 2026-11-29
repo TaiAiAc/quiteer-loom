@@ -1,9 +1,9 @@
 # 一键安装 Quiteer Loom 的 Rust 原生 shadow-check CLI（Windows PowerShell）
-# 用法：$env:SHADOW_REPO="Quiteer/quiteer-loom"; .\install-cli.ps1
+# 用法：$env:SHADOW_REPO="TaiAiAc/quiteer-loom"; .\install-cli.ps1
 
 $ErrorActionPreference = "Stop"
 
-$Repo = if ($env:SHADOW_REPO) { $env:SHADOW_REPO } else { "Quiteer/quiteer-loom" }
+$Repo = if ($env:SHADOW_REPO) { $env:SHADOW_REPO } else { "TaiAiAc/quiteer-loom" }
 $InstallDir = if ($env:SHADOW_INSTALL_DIR) { $env:SHADOW_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "quiteer-loom\bin" }
 $Asset = "shadow-check-windows-x64.zip"
 $Url = "https://github.com/$Repo/releases/latest/download/$Asset"

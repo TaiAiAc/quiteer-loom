@@ -1059,7 +1059,7 @@ onUnmounted(() => {
         <div class="profile-card">
           <img
             v-if="!avatarFailed"
-            src="https://github.com/Quiteer.png"
+            src="https://github.com/TaiAiAc.png"
             alt="Quiteer Avatar"
             class="avatar"
             @error="avatarFailed = true"

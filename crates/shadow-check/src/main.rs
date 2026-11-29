@@ -512,7 +512,7 @@ fn main() -> ExitCode {
             .unwrap_or_default();
         let req = format!(
             r#"{{"id":{},"method":"generate_release_notes","params":{{"caller":{}{}}}}}"#,
-            escape_json_string(&next_request_id()),
+            escape_json_string(&make_request_id("cmd")),
             escape_json_string(&opts.caller),
             base_part
         );
@@ -558,12 +558,12 @@ fn main() -> ExitCode {
         let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
         let src_req = format!(
             r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
-            escape_json_string(&next_request_id()),
+            escape_json_string(&make_request_id("cmd")),
             escape_json_string(&opts.caller)
         );
         let todo_req = format!(
             r#"{{"id":{},"method":"list_todos","params":{{"status":"pending","caller":{}}}}}"#,
-            escape_json_string(&next_request_id()),
+            escape_json_string(&make_request_id("cmd")),
             escape_json_string(&opts.caller)
         );
         let mut lines = vec![

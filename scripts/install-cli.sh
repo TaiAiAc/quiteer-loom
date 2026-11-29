@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
 # 一键安装 Quiteer Loom 的 Rust 原生 shadow-check CLI（macOS / Linux）
-# 用法：SHADOW_REPO="Quiteer/quiteer-loom" sh install-cli.sh
+# 用法：SHADOW_REPO="TaiAiAc/quiteer-loom" sh install-cli.sh
 
 set -eu
 
-REPO="${SHADOW_REPO:-Quiteer/quiteer-loom}"
+REPO="${SHADOW_REPO:-TaiAiAc/quiteer-loom}"
 INSTALL_DIR="${SHADOW_INSTALL_DIR:-$HOME/.local/bin}"
 
 OS="$(uname -s)"

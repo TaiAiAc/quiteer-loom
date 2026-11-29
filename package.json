@@ -17,7 +17,7 @@
     "build:ts": "npm run build:protocol && npm run build:toolchain",
     "build:cli": "cargo build --release -p shadow-check",
     "build:desktop": "npm --workspace=@shadow/desktop run tauri:build",
-    "build:docs": "npm --workspace=@quiteer/docs run build",
+    "build:docs": "npm --workspace @quiteer/docs run build",
     "build:all": "npm run build:ts && npm run build:cli && npm run build:docs",
     "dev:desktop": "npm --workspace=@shadow/desktop run tauri:dev",
     "dev:ui": "npm --workspace=@shadow/desktop run dev",
@@ -26,6 +26,12 @@
     "test:rust": "cargo test -p shadow-core -p shadow-check",
     "test:all": "npm run test:ts && npm run test:rust",
     "prepare:sidecars": "node scripts/prepare-sidecars.mjs",
-    "doctor": "node scripts/doctor.mjs"
-  }
+    "doctor": "node scripts/doctor.mjs",
+    "docs:dev": "npm --workspace @quiteer/docs run dev"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TaiAiAc/quiteer-loom.git"
+  },
+  "homepage": "https://taiaiac.github.io/quiteer-loom/"
 }

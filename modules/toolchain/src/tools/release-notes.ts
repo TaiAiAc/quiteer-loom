@@ -81,7 +81,7 @@ export function generateReleaseNotes(
       lines.push(`- [待办 ${t.id}] ${t.title}`);
     }
     for (const tk of tasks.slice(0, 8)) {
-      lines.push(`- [任务 ${tk.taskId}] ${tk.title}（迭代 ${tk.releaseVersion ?? '未标注'} · ${tk.latestRev}）`);
+      lines.push(`- [任务 ${tk.taskId}] ${tk.title}（版本 r${tk.currentVersion} · 共 ${tk.versionCount} 批）`);
     }
   }
 
