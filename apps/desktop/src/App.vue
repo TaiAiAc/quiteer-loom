@@ -745,7 +745,7 @@ async function handleDeleteSource(alias: string): Promise<void> {
   });
 }
 
-async function refreshTodos(): Promise<void> {async function refreshTodos(): Promise<void> {
+async function refreshTodos(): Promise<void> {
   hasTodoDraft.value = Boolean(localStorage.getItem(todoDraftKey.value));
   const list = await queryWorkspaceTodos(projectRoot.value);
   if (list.length > 0) todos.value = list;
