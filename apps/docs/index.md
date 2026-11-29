@@ -40,7 +40,6 @@ features:
 - feishu-bugs-240 [feishu-table] (v2.4.0) — 2.4.0 结算迭代 Bug 表
 - lanhu-prd-240   [lanhu]        (v2.4.0) — 主工作台与设置页原型
 [Workspace Todos: 2 pending — run shadow-check todo to review]
-
 $ shadow-check skim src/views/SettingsModal.vue
 [Skim: src/views/SettingsModal.vue (216 -> 18 lines, ~91% smaller)]</code></pre>
     </div>
