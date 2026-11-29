@@ -503,8 +503,7 @@ export async function queryTaskPacket(
         '',
         'Local Assets (no auth required):',
         `- ~/.cache/shadow-toolchain/a1b2c3d4e5f60718/tasks/${taskId}/assets/shot-1.png`,
-      ].join('
-'),
+      ].join('\n'),
     };
   }
   const raw = await invoke<string>('query_task_packet', { projectRoot, taskId });
