@@ -179,6 +179,12 @@ const INTEGRATION_SWITCHES: Array<{ key: keyof Required<AgentBundleOptions>; lab
   { key: 'includeMacPeekaboo', label: 'macOS 桌面操控 (Peekaboo)', desc: 'openclaw/Peekaboo · 24 个原生 macOS 无障碍与截图操控工具', tag: 'macOS' },
 ];
 const runtimePrereqs = ref<RuntimePrereqs>({ node: true, npx: true, uvx: false, bundledSidecar: true });
+const darkMode = ref(localStorage.getItem('quiteer-loom:theme') === 'dark');
+function toggleDarkMode(): void {
+  darkMode.value = !darkMode.value;
+  document.documentElement.setAttribute('data-theme', darkMode.value ? 'dark' : 'light');
+  localStorage.setItem('quiteer-loom:theme', darkMode.value ? 'dark' : 'light');
+}
 const selfCheck = ref<StartupSelfCheckResult | null>(null);
 const confirmDialog = ref<{
   open: boolean;
@@ -851,7 +857,7 @@ const currentDetailTitle = computed(() => {
   if (activeTab.value === 'workspaces') return '工作区配置';
   if (activeTab.value === 'todos') return '工作区待办';
   if (activeTab.value === 'setup') return '一键接入 AI 工具';
-  return DESKTOP_MODULES.find((m) => m.id === activeTab.value)?.name ?? '工作台总览';
+  return DESKTOP_MODULES.find((m) => m.id === activeTab.value)?.name ?? '总览';
 });
 
 async function handlePopoutCurrent(): Promise<void> {
@@ -890,6 +896,7 @@ onMounted(async () => {
   installedAgents.value = await detectInstalledAgents();
   runtimePrereqs.value = await detectRuntimePrereqs();
   void triggerSelfCheck(false);
+  document.documentElement.setAttribute('data-theme', darkMode.value ? 'dark' : 'light');
   void initWorkspaces();
   void refreshFeishuSession();
   installedSkills.value = await listInstalledSkills(projectRoot.value);
@@ -993,7 +1000,7 @@ onUnmounted(() => {
           :class="{ active: activeTab === 'overview' }"
           @click="switchTab('overview')"
         >
-          <span>工作台总览</span>
+          <span>总览</span>
           <span class="pill pill-green">首页</span>
         </button>
         <button
@@ -1045,6 +1052,10 @@ onUnmounted(() => {
       </nav>
 
       <div class="sidebar-footer">
+        <button class="notify-toggle" type="button" @click="toggleDarkMode">
+          <span>{{ darkMode ? '☀ 切换浅色模式' : '☾ 切换夜间模式' }}</span>
+          <span class="pill" :class="darkMode ? 'pill-green' : 'pill-muted'">{{ darkMode ? '夜间' : '浅色' }}</span>
+        </button>
         <button
           class="notify-toggle"
           :title="notificationsEnabled ? '点击静音系统通知' : '点击开启系统通知'"
