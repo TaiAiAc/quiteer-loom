@@ -5,14 +5,22 @@ use std::time::Duration;
 
 const DEFAULT_TIMEOUT_MS: u64 = 1500;
 
-#[cfg(unix)]
 pub fn send_ndjson_request(socket_path: &str, request_json: &str) -> Result<String, String> {
+    send_ndjson_request_with_timeout(socket_path, request_json, DEFAULT_TIMEOUT_MS)
+}
+
+#[cfg(unix)]
+pub fn send_ndjson_request_with_timeout(
+    socket_path: &str,
+    request_json: &str,
+    timeout_ms: u64,
+) -> Result<String, String> {
     use std::os::unix::net::UnixStream;
 
     let mut stream = UnixStream::connect(socket_path)
         .map_err(|e| format!("Failed to connect to {}: {}", socket_path, e))?;
 
-    let timeout = Some(Duration::from_millis(DEFAULT_TIMEOUT_MS));
+    let timeout = Some(Duration::from_millis(timeout_ms));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
 
@@ -35,7 +43,11 @@ pub fn send_ndjson_request(socket_path: &str, request_json: &str) -> Result<Stri
 }
 
 #[cfg(windows)]
-pub fn send_ndjson_request(socket_path: &str, request_json: &str) -> Result<String, String> {
+pub fn send_ndjson_request_with_timeout(
+    socket_path: &str,
+    request_json: &str,
+    _timeout_ms: u64,
+) -> Result<String, String> {
     use std::fs::OpenOptions;
 
     let mut pipe = OpenOptions::new()

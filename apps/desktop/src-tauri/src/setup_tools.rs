@@ -2,6 +2,7 @@ use shadow_core::json::escape_json_string;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn home_dir() -> PathBuf {
@@ -21,6 +22,73 @@ fn expand_target_path(raw: &str, project_root: &str) -> PathBuf {
     } else {
         Path::new(project_root).join(p)
     }
+}
+
+/// 兼容 macOS Finder / GUI 启动 PATH 缺失的场景，探测可执行文件是否可用
+fn resolve_executable(cmd: &str) -> Option<PathBuf> {
+    let runnable = |program: &Path| -> bool {
+        Command::new(program)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+
+    if runnable(Path::new(cmd)) {
+        return Some(PathBuf::from(cmd));
+    }
+
+    let home = home_dir();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = env::var("APPDATA") {
+            candidates.push(PathBuf::from(&appdata).join("npm").join(format!("{}.cmd", cmd)));
+        }
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(&local).join("Volta").join("bin").join(format!("{}.exe", cmd)));
+        }
+        candidates.push(home.join(".cargo").join("bin").join(format!("{}.exe", cmd)));
+        candidates.push(PathBuf::from(r"C:\Program Files\nodejs").join(format!("{}.exe", cmd)));
+        candidates.push(PathBuf::from(r"C:\Program Files\nodejs").join(format!("{}.cmd", cmd)));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/bin").join(cmd));
+        candidates.push(PathBuf::from("/usr/local/bin").join(cmd));
+        candidates.push(home.join(".volta").join("bin").join(cmd));
+        candidates.push(home.join(".local").join("bin").join(cmd));
+        candidates.push(home.join(".cargo").join("bin").join(cmd));
+
+        // 兼容 nvm 安装的 node/npx
+        let nvm_dir = home.join(".nvm").join("versions").join("node");
+        if let Ok(entries) = fs::read_dir(nvm_dir) {
+            let mut versions: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin").join(cmd))
+                .filter(|p| p.exists())
+                .collect();
+            versions.sort();
+            versions.reverse();
+            candidates.extend(versions);
+        }
+    }
+
+    for candidate in candidates {
+        if candidate.exists() && runnable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// 探测随包内置或开发态的 daemon-cli.js 是否存在（与 Start Daemon 共用同一查找逻辑）
+fn has_bundled_toolchain() -> bool {
+    crate::daemon_manager::find_daemon_cli_script().is_some()
 }
 
 /// 自动探测本机已安装的 4 端 AI Coding 工具
@@ -75,7 +143,7 @@ pub fn write_agent_config_with_backup(
 /// 宿主项目环境体检（Preflight）：检测框架栈、ESLint 版本与 TS 7.1 / vue-tsc 就绪情况
 pub fn run_project_preflight(project_root: &str) -> String {
     let root = Path::new(project_root);
-    let exists = root.exists();
+    let exists = !project_root.trim().is_empty() && root.exists();
     let pkg_raw = fs::read_to_string(root.join("package.json")).unwrap_or_default();
 
     let has_vue = pkg_raw.contains("\"vue\"");
@@ -129,21 +197,11 @@ pub fn run_project_preflight(project_root: &str) -> String {
     )
 }
 
-
 /// 探测本机外部生态运行前提（npx / uvx）与内置 sidecar 状态
 pub fn detect_runtime_prereqs() -> String {
-    let has_cmd = |cmd: &str| -> bool {
-        std::process::Command::new(cmd)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    };
-    let has_node = has_cmd("node");
-    let has_npx = has_cmd("npx");
-    let has_uvx = has_cmd("uvx");
+    let has_node = resolve_executable("node").is_some();
+    let has_npx = resolve_executable("npx").is_some();
+    let has_uvx = resolve_executable("uvx").is_some();
     let has_bundled_sidecar = env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("shadow-check").exists() || d.join("shadow-check.exe").exists()))
@@ -154,39 +212,29 @@ pub fn detect_runtime_prereqs() -> String {
     )
 }
 
-
-/// 每次启动桌面端自动执行的轻量自检（毫秒级，不阻塞界面）
+/// 每次启动桌面端自动执行的轻量自检（全部 4 项均通过才返回 ok: true，杜绝 3/4 误报通过）
 pub fn run_startup_self_check() -> String {
-    let has_cmd = |cmd: &str| -> bool {
-        std::process::Command::new(cmd)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    };
     let exe_dir = env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let sidecar_ok = exe_dir
         .as_ref()
         .map(|d| d.join("shadow-check").exists() || d.join("shadow-check.exe").exists())
         .unwrap_or(false)
-        || has_cmd("shadow-check");
-    let bundled_tc_ok = exe_dir
-        .as_ref()
-        .map(|d| {
-            d.join("resources/toolchain/dist/cli/daemon-cli.js").exists()
-                || d.join("../Resources/resources/toolchain/dist/cli/daemon-cli.js").exists()
-        })
-        .unwrap_or(false)
-        || env::current_dir()
-            .map(|d| d.join("modules/toolchain/dist/cli/daemon-cli.js").exists())
-            .unwrap_or(false);
+        || resolve_executable("shadow-check").is_some();
+    let node_ok = resolve_executable("node").is_some();
+    let bundled_tc_ok = has_bundled_toolchain() && node_ok;
     let cache_dir = home_dir().join(".cache").join("shadow-toolchain");
     let cache_ok = fs::create_dir_all(&cache_dir).is_ok();
-    let npx_ok = has_cmd("npx");
-    let uvx_ok = has_cmd("uvx");
-    let all_core_ok = sidecar_ok && cache_ok && npx_ok;
+    let npx_ok = resolve_executable("npx").is_some();
+    let uvx_ok = resolve_executable("uvx").is_some();
+    let all_core_ok = sidecar_ok && bundled_tc_ok && cache_ok && npx_ok;
+
+    let tc_detail = if bundled_tc_ok {
+        "内置 daemon-cli 与 Oxlint 已就绪"
+    } else if !node_ok {
+        "未检测到 Node.js，内置守护进程无法启动"
+    } else {
+        "未找到内置 daemon-cli.js（请执行 npm run build:ts && node scripts/prepare-sidecars.mjs）"
+    };
 
     format!(
         r#"{{"ok":{},"items":[{{"id":"cli","label":"Rust shadow-check","ok":{},"detail":{}}},{{"id":"toolchain","label":"内置守护进程与 Oxlint","ok":{},"detail":{}}},{{"id":"cache","label":"影子缓存可写性","ok":{},"detail":{}}},{{"id":"runners","label":"外部运行器 (npx/uvx)","ok":{},"detail":{}}}]}}"#,
@@ -194,14 +242,13 @@ pub fn run_startup_self_check() -> String {
         sidecar_ok,
         escape_json_string(if sidecar_ok { "Sidecar / CLI 就绪" } else { "未检测到 shadow-check，请先构建" }),
         bundled_tc_ok,
-        escape_json_string(if bundled_tc_ok { "已就绪" } else { "开发态按需启动" }),
+        escape_json_string(tc_detail),
         cache_ok,
         escape_json_string(&cache_dir.to_string_lossy()),
         npx_ok,
         escape_json_string(&format!("npx={}, uvx={}", if npx_ok { "就绪" } else { "缺失" }, if uvx_ok { "就绪" } else { "未装" }))
     )
 }
-
 
 fn workspaces_registry_path() -> PathBuf {
     home_dir().join(".config").join("quiteer-loom").join("workspaces.json")
@@ -210,7 +257,7 @@ fn workspaces_registry_path() -> PathBuf {
 /// 调起系统原生文件夹选择器，读取用户选中的工作区目录（不侵入宿主仓库）
 pub fn pick_workspace_directory() -> Result<String, String> {
     #[cfg(target_os = "macos")]
-    let output = std::process::Command::new("osascript")
+    let output = Command::new("osascript")
         .args([
             "-e",
             "POSIX path of (choose folder with prompt \"选择 Quiteer Loom 托管工作区目录\")",
@@ -219,7 +266,7 @@ pub fn pick_workspace_directory() -> Result<String, String> {
         .map_err(|e| format!("无法打开 macOS 目录选择器: {}", e))?;
 
     #[cfg(target_os = "windows")]
-    let output = std::process::Command::new("powershell")
+    let output = Command::new("powershell")
         .args([
             "-NoProfile",
             "-Command",
@@ -229,7 +276,7 @@ pub fn pick_workspace_directory() -> Result<String, String> {
         .map_err(|e| format!("无法打开 Windows 目录选择器: {}", e))?;
 
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    let output = std::process::Command::new("zenity")
+    let output = Command::new("zenity")
         .args(["--file-selection", "--directory", "--title=选择工作区目录"])
         .output()
         .map_err(|e| format!("无法打开目录选择器: {}", e))?;
@@ -267,72 +314,80 @@ pub fn write_workspaces_registry(json_str: &str) -> Result<String, String> {
     Ok(format!(r#"{{"saved":true,"path":{}}}"#, escape_json_string(&p.to_string_lossy())))
 }
 
-
-fn feishu_session_file() -> PathBuf {
-    home_dir().join(".config").join("quiteer-loom").join("secrets").join("feishu-session.json")
+fn feishu_session_path() -> PathBuf {
+    home_dir()
+        .join(".config")
+        .join("quiteer-loom")
+        .join("secrets")
+        .join("feishu-session.json")
 }
 
-/// 读取已保存的飞书扫码登录状态（无需填 App ID / Secret）
+/// 读取飞书 OAuth 登录态（不包含敏感 token 明文，仅返回状态与用户名）
 pub fn get_feishu_session_status() -> String {
-    let p = feishu_session_file();
-    if let Ok(raw) = fs::read_to_string(&p) {
-        if raw.contains("accessToken") {
-            return format!(r#"{{"loggedIn":true,"sessionPath":{},"raw":{}}}"#, escape_json_string(&p.to_string_lossy()), raw);
-        }
+    let p = feishu_session_path();
+    let Ok(raw) = fs::read_to_string(&p) else {
+        return r#"{"loggedIn":false}"#.to_string();
+    };
+    let logged_in = raw.contains("\"accessToken\"") && !raw.contains("\"accessToken\":\"\"");
+    if !logged_in {
+        return r#"{"loggedIn":false}"#.to_string();
     }
-    r#"{"loggedIn":false}"#.to_string()
+    let user_name = raw
+        .split("\"userName\"")
+        .nth(1)
+        .and_then(|s| s.split('"').nth(1))
+        .unwrap_or("飞书用户");
+    format!(
+        r#"{{"loggedIn":true,"userName":{}}}"#,
+        escape_json_string(user_name)
+    )
 }
 
-fn locate_feishu_cli() -> Option<PathBuf> {
+/// 启动内置飞书 OAuth 扫码登录脚本（本地 127.0.0.1:41928 回调并自动续期）
+pub fn start_feishu_qr_login() -> Result<String, String> {
+    let mut script_candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for rel in [
-                "resources/plugins/feishu-tables/src/cli.mjs",
-                "../Resources/resources/plugins/feishu-tables/src/cli.mjs",
-            ] {
-                let p = dir.join(rel);
-                if p.exists() {
-                    return Some(p);
-                }
-            }
+        if let Some(exe_dir) = exe.parent() {
+            script_candidates.push(exe_dir.join("resources/plugins/feishu-tables/src/oauth-login.mjs"));
+            script_candidates.push(exe_dir.join("../Resources/resources/plugins/feishu-tables/src/oauth-login.mjs"));
+            script_candidates.push(exe_dir.join("../Resources/plugins/feishu-tables/src/oauth-login.mjs"));
         }
     }
-    if let Ok(mut cur) = env::current_dir() {
+    if let Ok(mut dir) = env::current_dir() {
         for _ in 0..5 {
-            let p = cur.join("modules/plugins/feishu-tables/src/cli.mjs");
-            if p.exists() {
-                return Some(p);
-            }
-            if !cur.pop() {
+            script_candidates.push(dir.join("modules/plugins/feishu-tables/src/oauth-login.mjs"));
+            if !dir.pop() {
                 break;
             }
         }
     }
-    None
-}
+    let script = script_candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or_else(|| "未找到内置飞书扫码登录模块（feishu-tables/src/oauth-login.mjs）".to_string())?;
 
-/// 真实拉起内置飞书 OAuth 扫码登录（打开系统浏览器扫码 + 127.0.0.1:41928 回调换取真实 token 并落盘）
-pub fn start_feishu_qr_login() -> Result<String, String> {
-    let cli = locate_feishu_cli()
-        .ok_or_else(|| "未找到内置飞书模块 cli.mjs，请确认已执行 prepare-sidecars 构建".to_string())?;
-    let out = std::process::Command::new("node")
-        .arg(cli)
-        .arg("qr-login")
+    let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
+    let output = Command::new(node_bin)
+        .arg(&script)
         .output()
-        .map_err(|e| format!("无法启动飞书扫码登录进程: {}", e))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return Err(if !stderr.is_empty() { stderr } else { stdout });
+        .map_err(|e| format!("启动飞书扫码登录失败: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "飞书扫码登录未完成或已超时".to_string()
+        } else {
+            stderr
+        });
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(get_feishu_session_status())
 }
 
-/// 退出飞书登录并清除本地会话文件
+/// 退出飞书登录并清除本地持久化会话文件
 pub fn logout_feishu_session() -> Result<String, String> {
-    let p = feishu_session_file();
+    let p = feishu_session_path();
     if p.exists() {
-        fs::remove_file(&p).map_err(|e| format!("清除飞书登录态失败: {}", e))?;
+        fs::remove_file(&p).map_err(|e| format!("删除飞书会话文件失败: {}", e))?;
     }
     Ok(r#"{"loggedIn":false}"#.to_string())
 }
