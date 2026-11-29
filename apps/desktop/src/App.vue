@@ -79,9 +79,12 @@ const poppedModules = ref<string[]>([]);
 // 主窗口默认展示清爽「总览首页 (overview)」，点击卡片进入详情页；独立窗口直接渲染对应详情页
 const activeTab = ref<string>(popoutModuleId.value || 'overview');
 const activeAgent = ref<AgentAdapterId>('claude-code');
-const projectRoot = ref(
-  urlParams.get('project') || localStorage.getItem('quiteer_last_project') || '/path/to/your-vue-desktop-app',
-);
+const rawSavedProject = localStorage.getItem('quiteer_last_project') || '';
+const sanitizedSavedProject = rawSavedProject === '/path/to/your-vue-desktop-app' ? '' : rawSavedProject;
+if (rawSavedProject === '/path/to/your-vue-desktop-app') {
+  localStorage.removeItem('quiteer_last_project');
+}
+const projectRoot = ref(urlParams.get('project') || sanitizedSavedProject);
 const notificationsEnabled = ref(localStorage.getItem('quiteer_notify') !== '0');
 
 const health = ref<DaemonHealthResult | null>(null);
@@ -285,8 +288,37 @@ function showToast(msg: string): void {
   }, 2600);
 }
 
+async function handlePickTopbarDir(): Promise<void> {
+  const picked = await pickWorkspaceDirectory();
+  if (picked.cancelled || !picked.path) return;
+  projectRoot.value = picked.path;
+  localStorage.setItem('quiteer_last_project', picked.path);
+  const existing = workspaces.value.find((w) => w.path === picked.path);
+  if (existing) {
+    selectedWorkspaceId.value = existing.id;
+  } else {
+    const ws: RegisteredWorkspace = {
+      id: `ws-${Date.now().toString(36)}`,
+      name: picked.name || picked.path.split(/[\\/]/).pop() || 'workspace',
+      path: picked.path,
+      sources: [],
+    };
+    workspaces.value.unshift(ws);
+    selectedWorkspaceId.value = ws.id;
+    await saveWorkspacesRegistry(workspaces.value);
+  }
+  await connectAndStart();
+  void refreshTodos();
+  void refreshShieldState();
+}
+
 async function connectAndStart(): Promise<void> {
-  localStorage.setItem('quiteer_last_project', projectRoot.value);
+  const targetRoot = projectRoot.value.trim();
+  if (!targetRoot) {
+    showToast('请先点击顶部「选择目录」或粘贴真实的本地项目路径');
+    return;
+  }
+  localStorage.setItem('quiteer_last_project', targetRoot);
   loading.value = true;
   errorMsg.value = null;
   try {
@@ -513,17 +545,7 @@ async function handleWriteConfig(targetPath: string, content: string): Promise<v
 }
 
 // 工作区人类待办队列（独立 Tiptap 富文本弹窗 + 剪贴板贴图 + 草稿自动保存）
-const todos = ref<WorkspaceTodoItem[]>([
-  {
-    id: 'T-01',
-    title: '核对设置页弹窗在低分辨率下的遮挡问题',
-    note: '刚才反重力正忙着修表格导出，先记在工作区待办，空闲时让它接着改。',
-    contentHtml: '<p>刚才反重力正忙着修表格导出，先记在工作区待办，<strong>空闲时让它接着改</strong>。</p>',
-    priority: 'high',
-    status: 'pending',
-    createdAt: new Date().toISOString(),
-  },
-]);
+const todos = ref<WorkspaceTodoItem[]>([]);
 const todoFilter = ref<'all' | 'pending' | 'in-progress' | 'done'>('all');
 const todoSearch = ref('');
 const todoModalOpen = ref(false);
@@ -547,29 +569,8 @@ const filteredTodos = computed(() => {
 });
 
 // 多工作区配置中心（支持选择目录新增工作区，每个工作区聚合多条飞书/蓝湖/MasterGo 链接及版本号备注）
-const workspaces = ref<RegisteredWorkspace[]>([
-  {
-    id: 'ws-desktop',
-    name: 'desktop-vue-app',
-    path: '/Users/quiteer/projects/desktop-vue-app',
-    sources: [
-      { alias: 'feishu-bugs-240', label: '2.4.0 结算迭代 Bug 表', kind: 'feishu-table', pluginId: 'quiteer-plugin-feishu-tables', url: 'https://your-org.feishu.cn/base/appToken240?table=tblBugs', releaseVersion: 'v2.4.0' },
-      { alias: 'feishu-bugs-250', label: '2.5.0 预研需求与缺陷表', kind: 'feishu-table', pluginId: 'quiteer-plugin-feishu-tables', url: 'https://your-org.feishu.cn/base/appToken250?table=tblBugs', releaseVersion: 'v2.5.0-beta' },
-      { alias: 'lanhu-prd-240', label: '蓝湖 · 主工作台与设置页原型', kind: 'lanhu', pluginId: 'quiteer-plugin-lanhu', url: 'https://lanhuapp.com/web/#/item/project/stage?pid=desktop-v240', releaseVersion: 'v2.4.0' },
-      { alias: 'mastergo-ui-240', label: 'MasterGo · 关键页面视觉稿', kind: 'mastergo', pluginId: 'quiteer-plugin-mastergo', url: 'https://mastergo.com/file/desktop-app?page_id=12:8', releaseVersion: 'v2.4.0' },
-    ],
-  },
-  {
-    id: 'ws-admin',
-    name: 'ops-admin-web',
-    path: '/Users/quiteer/projects/ops-admin-web',
-    sources: [
-      { alias: 'feishu-ops-18', label: '运营后台 1.8.0 缺陷跟踪表', kind: 'feishu-table', pluginId: 'quiteer-plugin-feishu-tables', url: 'https://your-org.feishu.cn/base/appTokenOps?table=tblOps', releaseVersion: 'v1.8.0' },
-      { alias: 'lanhu-ops-18', label: '蓝湖 · 运营后台权限改版原型', kind: 'lanhu', pluginId: 'quiteer-plugin-lanhu', url: 'https://lanhuapp.com/web/#/item/project/stage?pid=ops-v18', releaseVersion: 'v1.8.0' },
-    ],
-  },
-]);
-const selectedWorkspaceId = ref('ws-desktop');
+const workspaces = ref<RegisteredWorkspace[]>([]);
+const selectedWorkspaceId = ref('');
 const feishuSession = ref<FeishuSessionState>({ loggedIn: false });
 const feishuQrModalOpen = ref(false);
 async function refreshFeishuSession(): Promise<void> {
@@ -633,7 +634,7 @@ const sourceDraft = ref<WorkspaceSourceItem>({
   kind: 'feishu-table',
   pluginId: 'quiteer-plugin-feishu-tables',
   url: '',
-  releaseVersion: 'v2.4.0',
+  releaseVersion: '',
 });
 
 const selectedWorkspace = computed(
@@ -690,15 +691,15 @@ async function handlePickWorkspaceDir(): Promise<void> {
 
 function activateWorkspace(ws: RegisteredWorkspace): void {
   projectRoot.value = ws.path;
+  localStorage.setItem('quiteer_last_project', ws.path);
   selectedWorkspaceId.value = ws.id;
   showToast(`已切换当前激活工作区：${ws.name}`);
+  void connectAndStart();
+  void refreshTodos();
+  void refreshShieldState();
 }
 
 async function handleDeleteWorkspace(id: string): Promise<void> {
-  if (workspaces.value.length <= 1) {
-    showToast('至少保留一个工作区');
-    return;
-  }
   const target = workspaces.value.find((w) => w.id === id);
   requestConfirm({
     title: `移除工作区「${target?.name ?? id}」？`,
@@ -709,6 +710,11 @@ async function handleDeleteWorkspace(id: string): Promise<void> {
       workspaces.value = workspaces.value.filter((w) => w.id !== id);
       if (selectedWorkspaceId.value === id) {
         selectedWorkspaceId.value = workspaces.value[0]?.id ?? '';
+      }
+      if (target && projectRoot.value === target.path) {
+        projectRoot.value = workspaces.value[0]?.path ?? '';
+        if (projectRoot.value) localStorage.setItem('quiteer_last_project', projectRoot.value);
+        else localStorage.removeItem('quiteer_last_project');
       }
       await saveWorkspacesRegistry(workspaces.value);
       showToast('已移除该工作区配置');
@@ -781,8 +787,12 @@ async function handleDeleteSource(alias: string): Promise<void> {
 
 async function refreshTodos(): Promise<void> {
   hasTodoDraft.value = Boolean(localStorage.getItem(todoDraftKey.value));
+  if (!projectRoot.value.trim()) {
+    todos.value = [];
+    return;
+  }
   const list = await queryWorkspaceTodos(projectRoot.value);
-  if (list.length > 0) todos.value = list;
+  todos.value = list;
 }
 
 function openCreateTodoModal(): void {
@@ -926,9 +936,16 @@ onMounted(async () => {
   runtimePrereqs.value = await detectRuntimePrereqs();
   void triggerSelfCheck(false);
   document.documentElement.setAttribute('data-theme', darkMode.value ? 'dark' : 'light');
-  void initWorkspaces();
+  await initWorkspaces();
+  if (!projectRoot.value.trim() && workspaces.value.length > 0) {
+    projectRoot.value = workspaces.value[0].path;
+    localStorage.setItem('quiteer_last_project', projectRoot.value);
+  }
   void refreshFeishuSession();
-  installedSkills.value = await listInstalledSkills(projectRoot.value);
+  if (projectRoot.value.trim()) {
+    installedSkills.value = await listInstalledSkills(projectRoot.value);
+    void refreshTodos();
+  }
   unlistenTray = await listenTrayEvents({
     onQuickScan: () => void runLintNow(),
     onQuickSnapshot: () => void handleCreateSnapshot(),
@@ -940,7 +957,9 @@ onMounted(async () => {
     switchTab(modId);
     showToast('独立窗口已回归主工作台详情页');
   });
-  await connectAndStart();
+  if (projectRoot.value.trim()) {
+    await connectAndStart();
+  }
   if (popoutModuleId.value) {
     switchTab(popoutModuleId.value);
   }
@@ -1126,10 +1145,13 @@ onUnmounted(() => {
         <input
           v-model="projectRoot"
           class="project-input"
-          placeholder="粘贴宿主 Vue / Electron / Tauri 项目绝对路径，按回车一键托管"
+          placeholder="未选择项目 — 点击「选择目录」或粘贴本地项目绝对路径"
           @keyup.enter="connectAndStart"
         />
-        <button class="btn btn-primary" :disabled="loading" @click="connectAndStart">
+        <button class="btn btn-soft" type="button" title="打开系统目录选择器选择本地项目" @click="handlePickTopbarDir">
+          选择目录
+        </button>
+        <button class="btn btn-primary" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
           {{ loading ? '启动中...' : health ? '刷新同步' : '一键启动并连接' }}
         </button>
         <button v-if="health" class="btn" title="停止当前项目后台守护进程" @click="stopCurrentDaemon">
@@ -1380,6 +1402,25 @@ onUnmounted(() => {
       </section>
 
       <section v-else-if="activeTab === 'toolchain'" class="content">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">影子守护进程（shadow-daemon）控制台</div>
+              <div class="card-meta">
+                {{ health ? `运行中 · PID ${health.pid} · Socket ${health.socketPath}` : '尚未连接守护进程；选择真实项目目录后点击右侧按钮启动。' }}
+              </div>
+            </div>
+            <div class="header-actions">
+              <span class="pill" :class="health ? 'pill-green' : 'pill-muted'">{{ health ? '已就绪' : '未连接' }}</span>
+              <button class="btn btn-primary btn-sm" type="button" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
+                {{ loading ? '启动中...' : health ? '重新同步' : '启动守护进程' }}
+              </button>
+              <button v-if="health" class="btn btn-sm" type="button" @click="runLintNow">增量 Lint</button>
+              <button v-if="health" class="btn btn-sm" type="button" @click="stopCurrentDaemon">停止</button>
+            </div>
+          </div>
+        </div>
+
         <div v-if="errorMsg" class="tip-banner tip-neutral">
           <div class="tip-title">守护进程连接提示</div>
           <div class="tip-body">{{ errorMsg }}</div>
@@ -1475,6 +1516,9 @@ onUnmounted(() => {
               <div class="card-title">工作区列表 ({{ workspaces.length }})</div>
               <button class="btn btn-primary btn-sm" type="button" @click="handlePickWorkspaceDir">+ 选择目录</button>
             </div>
+            <div v-if="workspaces.length === 0" class="empty-hint">
+              尚未添加本地工作区，点击右上角「+ 选择目录」接入你的第一个真实项目
+            </div>
             <div
               v-for="ws in workspaces"
               :key="ws.id"
@@ -1549,10 +1593,19 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
+
+          <div v-else class="card">
+            <div class="card-header">
+              <div class="card-title">还没有选中的工作区</div>
+            </div>
+            <div class="empty-hint" style="padding: 28px 16px">
+              请先点击左侧「+ 选择目录」添加本地项目目录；添加后即可按项目隔离管理飞书表格、蓝湖原型与 MasterGo 链接，零污染宿主仓库。
+            </div>
+          </div>
         </div>
       </section>
 
-      <section v-else-if="activeTab === 'plugins-hub'" class="content">
+      <section v-else-if="activeTab === 'todos'" class="content">
         <div class="tip-banner">
           <div class="tip-title">工作区待办队列 · 独立 Tiptap 富文本弹窗录入（0 污染宿主仓库）</div>
           <div class="tip-body">
@@ -1611,6 +1664,264 @@ onUnmounted(() => {
 
         <div v-if="lightboxSrc" class="lightbox-mask" @click="lightboxSrc = null">
           <img :src="lightboxSrc" class="lightbox-img" alt="预览截图" />
+        </div>
+      </section>
+
+      <section v-else-if="activeTab === 'plugins-hub'" class="content">
+        <div class="tip-banner tip-sage">
+          <div class="tip-title">插件底座与任务包归档中心（飞书 / 蓝湖 / MasterGo）</div>
+          <div class="tip-body">
+            自动发现随包内置与用户扩展插件，将外部表格或设计稿清洗为极简任务包；支持版本固定、历史清理与智能分块派发给 Codex / 反重力。
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">已发现插件 ({{ externalPlugins.length }})</div>
+              <div class="card-meta">内置飞书表格模块随安装包自动加载，更多插件可放入 ~/.config/quiteer-loom/plugins/</div>
+            </div>
+            <button class="btn btn-sm" type="button" @click="refreshPluginsAndTasks">刷新插件与任务包</button>
+          </div>
+          <div v-if="externalPlugins.length === 0" class="empty-hint">暂未发现外部插件，点击右上角刷新或在「工作区配置」中完成飞书扫码后拉取任务</div>
+          <div v-for="plg in externalPlugins" :key="plg.id" class="todo-row">
+            <div style="flex: 1; min-width: 0">
+              <div class="todo-title-line">
+                <strong>{{ plg.name }}</strong>
+                <code>{{ plg.id }}</code>
+                <span class="pill pill-green">v{{ plg.version }}</span>
+              </div>
+              <div class="todo-rich-body">{{ plg.description }}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-workbench">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">任务包列表 ({{ taskList.length }})</div>
+            </div>
+            <div v-if="taskList.length === 0" class="empty-hint">当前工作区暂无已拉取的任务包</div>
+            <div
+              v-for="item in taskList"
+              :key="item.taskId"
+              class="task-row"
+              :class="{ active: selectedTask?.taskId === item.taskId }"
+              style="cursor: pointer"
+              @click="selectTaskItem(item.taskId)"
+            >
+              <div class="task-row-top">
+                <strong>{{ item.title || item.taskId }}</strong>
+                <span class="pill pill-green">{{ item.kind }}</span>
+              </div>
+              <div class="task-row-meta mono">{{ item.taskId }} · {{ item.sourcePlugin }} · ~{{ item.estimatedTokens }}t</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div v-if="!selectedTask" class="empty-hint" style="padding: 28px 16px">选择左侧任务包查看清洗后的条目详情与分块派发指令</div>
+            <template v-else>
+              <div class="card-header">
+                <div>
+                  <div class="card-title">{{ selectedTask.title || selectedTask.taskId }} (v{{ selectedTask.version }})</div>
+                  <div class="card-meta">共 {{ parsedTaskRows.length }} 条 · 累计占用 {{ formatBytes(selectedTask.totalSizeBytes) }}</div>
+                </div>
+                <div class="header-actions">
+                  <button class="btn btn-sm" type="button" @click="autoChunkRows">智能勾选 3 条</button>
+                  <button class="btn btn-primary btn-sm" type="button" :disabled="selectedChunkIds.length === 0" @click="copyBatchDispatch">
+                    复制派发指令 ({{ selectedChunkIds.length }})
+                  </button>
+                  <button class="btn btn-sm" type="button" @click="handleVersionAction(selectedTask.versions.find((v) => v.version === selectedTask?.version)?.pinned ? 'unpin' : 'pin')">
+                    {{ selectedTask.versions.find((v) => v.version === selectedTask?.version)?.pinned ? '取消固定' : '固定版本' }}
+                  </button>
+                  <button class="btn btn-sm" type="button" @click="handleVersionAction('prune')">清理旧版</button>
+                </div>
+              </div>
+              <div class="header-actions" style="margin-bottom: 10px; justify-content: space-between; flex-wrap: wrap; gap: 8px">
+                <div class="header-actions">
+                  <button class="btn btn-sm" :class="{ 'btn-primary': taskViewMode === 'grid' }" @click="taskViewMode = 'grid'">卡片</button>
+                  <button class="btn btn-sm" :class="{ 'btn-primary': taskViewMode === 'list' }" @click="taskViewMode = 'list'">列表</button>
+                  <button class="btn btn-sm" :class="{ 'btn-primary': taskViewMode === 'raw' }" @click="taskViewMode = 'raw'">纯文本</button>
+                </div>
+                <input v-model="taskSearch" class="project-input" style="max-width: 220px" placeholder="筛选任务条目..." />
+              </div>
+              <pre v-if="taskViewMode === 'raw'" class="code-box">{{ selectedTask.compactText }}</pre>
+              <div v-else>
+                <div v-for="row in parsedTaskRows" :key="row.id" class="todo-row" style="cursor: pointer" @click="toggleChunkRow(row.id)">
+                  <span class="pill" :class="selectedChunkIds.includes(row.id) ? 'pill-green' : 'pill-muted'">
+                    {{ selectedChunkIds.includes(row.id) ? '✓ 已选' : '○' }}
+                  </span>
+                  <div style="flex: 1; min-width: 0">
+                    <div class="todo-title-line"><code>{{ row.id }}</code><strong>{{ row.title }}</strong></div>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </section>
+
+      <section v-else-if="activeTab === 'port-radar'" class="content">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">端口与进程雷达 ({{ ports.length }})</div>
+              <div class="card-meta">实时扫描本机开发监听端口，一键清理卡死的 Vite / Electron / Node 僵尸进程。</div>
+            </div>
+            <button class="btn btn-primary btn-sm" type="button" @click="refreshPorts">重新扫描端口</button>
+          </div>
+          <div v-if="ports.length === 0" class="empty-hint">暂无检测到开发监听端口，点击右上角「重新扫描端口」刷新</div>
+          <table v-else class="clean-table">
+            <thead>
+              <tr>
+                <th>端口</th>
+                <th>进程名</th>
+                <th>PID</th>
+                <th>监听地址</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="p in ports" :key="`${p.pid}-${p.port}`">
+                <td class="mono"><strong>:{{ p.port }}</strong></td>
+                <td>{{ p.command }}</td>
+                <td class="mono muted-cell">{{ p.pid }}</td>
+                <td class="mono muted-cell">{{ p.address }}</td>
+                <td>
+                  <button
+                    class="btn btn-sm"
+                    type="button"
+                    @click="requestConfirm({ title: `终止进程 ${p.command} (PID ${p.pid})？`, message: `将释放端口 :${p.port} 并结束对应本地开发进程。`, confirmLabel: '确认终止', danger: true, onConfirm: () => handleKillPid(p.pid) })"
+                  >
+                    释放端口
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section v-else-if="activeTab === 'skills-hub'" class="content">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">精选前端 Skills 白名单与 Token 预算监控</div>
+              <div class="card-meta">
+                常驻上下文估算：<strong>{{ skillBudget.alwaysOn }} Tokens</strong>（建议 ≤ 900） · 峰值触发：{{ skillBudget.peakTrigger }} Tokens
+              </div>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-sm" :class="{ 'btn-primary': skillGlobalScope }" type="button" @click="skillGlobalScope = true">全局安装（零侵入）</button>
+              <button class="btn btn-sm" :class="{ 'btn-primary': !skillGlobalScope }" type="button" @click="skillGlobalScope = false">当前项目安装</button>
+              <button class="btn btn-sm" type="button" @click="refreshInstalledSkills">刷新已装</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hub-grid">
+          <div v-for="skill in CURATED_SKILLS" :key="skill.id" class="card" style="margin-bottom: 0">
+            <div class="card-header">
+              <div>
+                <div class="card-title">{{ skill.name }}</div>
+                <div class="card-meta mono">{{ skill.source }}</div>
+              </div>
+              <span class="pill" :class="findInstalledSkill(skill.id, skill.skillFlag) ? 'pill-green' : 'pill-muted'">
+                {{ findInstalledSkill(skill.id, skill.skillFlag) ? '已安装' : skill.trustBadge }}
+              </span>
+            </div>
+            <p class="desc" style="margin: 6px 0 12px">{{ skill.description }}</p>
+            <div class="header-actions" style="justify-content: space-between">
+              <span class="card-meta">{{ skill.author }} · 占用 {{ skill.tokenFootprint }}</span>
+              <button
+                class="btn btn-sm"
+                :class="findInstalledSkill(skill.id, skill.skillFlag) ? '' : 'btn-primary'"
+                type="button"
+                :disabled="installingSkillId === skill.id"
+                @click="handleInstallSkill(skill)"
+              >
+                {{ installingSkillId === skill.id ? '安装中...' : findInstalledSkill(skill.id, skill.skillFlag) ? '重新安装' : '一键安装' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top: 14px">
+          <div class="card-header">
+            <div class="card-title">本机已安装 Skills ({{ installedSkills.length }})</div>
+          </div>
+          <div v-if="installedSkills.length === 0" class="empty-hint">暂未检测到已安装的 Skills，可从上方白名单一键安装</div>
+          <div v-for="s in installedSkills" :key="s.name" class="todo-row">
+            <div style="flex: 1; min-width: 0">
+              <div class="todo-title-line">
+                <strong>{{ s.name }}</strong>
+                <span class="pill pill-green">常驻 ~{{ s.alwaysOnTokens }}t</span>
+                <span class="pill pill-muted">触发 ~{{ s.triggerTokens }}t</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section v-else-if="activeTab === 'git-safety'" class="content">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">零侵入 Git 改前安全快照（refs/quiteer-snapshots/*）</div>
+              <div class="card-meta">在 AI 批量改代码前一键存盘，不产生多余 commit、不污染 git status 与分支历史。</div>
+            </div>
+            <button class="btn btn-sm" type="button" @click="refreshGitSafety">刷新快照与 Worktree</button>
+          </div>
+          <div class="header-actions" style="gap: 8px; flex-wrap: wrap">
+            <input v-model="snapshotLabel" class="project-input" style="max-width: 280px" placeholder="快照标签（如 before-refactor）" />
+            <button class="btn btn-primary btn-sm" type="button" :disabled="!projectRoot.trim()" @click="handleCreateSnapshot">
+              立即打安全快照
+            </button>
+          </div>
+        </div>
+
+        <div class="split-workbench">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">历史安全快照 ({{ snapshots.length }})</div>
+            </div>
+            <div v-if="snapshots.length === 0" class="empty-hint">
+              {{ projectRoot.trim() ? '当前仓库暂无安全快照，点击上方「立即打安全快照」创建' : '请先在顶部选择本地 Git 仓库目录' }}
+            </div>
+            <div v-for="snap in snapshots" :key="snap.refName" class="todo-row">
+              <div style="flex: 1; min-width: 0">
+                <div class="todo-title-line">
+                  <span class="pill pill-green mono">{{ snap.sha.slice(0, 8) }}</span>
+                  <strong>{{ snap.label }}</strong>
+                </div>
+                <div class="todo-rich-body mono">{{ snap.refName }}</div>
+              </div>
+              <button
+                class="btn btn-sm"
+                type="button"
+                @click="copyText('snap-' + snap.sha, `git checkout ${snap.sha} -- .`, '回滚命令')"
+              >
+                复制回滚命令
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">多分支 Git Worktree ({{ worktrees.length }})</div>
+            </div>
+            <div v-if="worktrees.length === 0" class="empty-hint">
+              {{ projectRoot.trim() ? '未检测到额外 Worktree，或当前目录非 Git 仓库' : '请先在顶部选择本地 Git 仓库目录' }}
+            </div>
+            <div v-for="wt in worktrees" :key="wt.path" class="todo-row">
+              <div style="flex: 1; min-width: 0">
+                <div class="todo-title-line">
+                  <span class="pill pill-green">{{ wt.branch || 'detached' }}</span>
+                  <strong class="mono">{{ wt.path }}</strong>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 

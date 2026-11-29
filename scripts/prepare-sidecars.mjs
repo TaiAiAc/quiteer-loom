@@ -13,6 +13,7 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tauriDir = path.join(rootDir, 'apps', 'desktop', 'src-tauri');
 const binDir = path.join(tauriDir, 'binaries');
 const resDir = path.join(tauriDir, 'resources', 'toolchain');
+const strictCi = process.env.CI === 'true' || process.argv.includes('--strict');
 
 function detectTargetTriple() {
   if (process.env.TAURI_TARGET_TRIPLE) return process.env.TAURI_TARGET_TRIPLE;
@@ -48,6 +49,8 @@ fs.mkdirSync(binDir, { recursive: true });
 fs.rmSync(resDir, { recursive: true, force: true });
 fs.mkdirSync(resDir, { recursive: true });
 
+let missingCritical = false;
+
 // 1. 复制纯 Rust shadow-check sidecar
 const rustCandidates = [
   path.join(rootDir, 'target', triple, 'release', `shadow-check${ext}`),
@@ -60,20 +63,23 @@ if (rustBin) {
   if (!isWin) fs.chmodSync(dest, 0o755);
   console.log(`[prepare-sidecars] Bundled Rust sidecar -> ${path.relative(rootDir, dest)}`);
 } else {
-  console.warn('[prepare-sidecars] Warning: shadow-check release binary not found; run `cargo build --release -p shadow-check` first.');
+  missingCritical = true;
+  console.error('[prepare-sidecars] Missing shadow-check release binary; run `cargo build --release -p shadow-check` first.');
 }
 
-// 2. 复制编译后的 toolchain dist 与核心运行时依赖（含 oxlint / @oxlint/migrate）
+// 2. 复制编译后的 toolchain dist（含 shadow-daemon / shadow-mcp）与核心运行时依赖（含 oxlint）
 const tcDist = path.join(rootDir, 'modules', 'toolchain', 'dist');
-if (fs.existsSync(tcDist)) {
+const daemonEntry = path.join(tcDist, 'cli', 'daemon-cli.js');
+if (fs.existsSync(daemonEntry)) {
   copyDir(tcDist, path.join(resDir, 'dist'));
   fs.copyFileSync(
     path.join(rootDir, 'modules', 'toolchain', 'package.json'),
     path.join(resDir, 'package.json'),
   );
-  console.log('[prepare-sidecars] Bundled toolchain dist -> resources/toolchain/dist');
+  console.log('[prepare-sidecars] Bundled toolchain dist (shadow-daemon + shadow-mcp) -> resources/toolchain/dist');
 } else {
-  console.warn('[prepare-sidecars] Warning: modules/toolchain/dist not found; run `npm run build:all` first.');
+  missingCritical = true;
+  console.error('[prepare-sidecars] Missing modules/toolchain/dist/cli/daemon-cli.js; run `npm run build:ts` first.');
 }
 
 const runtimePkgs = ['oxlint', '@oxlint', '@modelcontextprotocol', 'chokidar', 'zod'];
@@ -93,4 +99,9 @@ if (fs.existsSync(builtinPluginsSrc)) {
   fs.rmSync(builtinPluginsDst, { recursive: true, force: true });
   copyDir(builtinPluginsSrc, builtinPluginsDst);
   console.log('[prepare-sidecars] Bundled built-in plugins -> resources/plugins');
+}
+
+if (strictCi && missingCritical) {
+  console.error('[prepare-sidecars] Fatal: critical sidecar or daemon-cli.js missing in CI/strict mode.');
+  process.exit(1);
 }
