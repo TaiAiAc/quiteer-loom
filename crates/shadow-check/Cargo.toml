@@ -1,0 +1,12 @@
+[package]
+name = "shadow-check"
+version = "0.1.0"
+edition = "2021"
+description = "Sub-millisecond Rust Hook CLI client for Quiteer Loom / Shadow Toolchain Daemon"
+
+[[bin]]
+name = "shadow-check"
+path = "src/main.rs"
+
+[dependencies]
+shadow-core = { path = "../shadow-core" }

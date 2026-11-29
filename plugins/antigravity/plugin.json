@@ -1,0 +1,7 @@
+{
+  "name": "quiteer-loom-toolchain",
+  "version": "0.1.0",
+  "description": "Zero-intrusion AI Shadow Toolchain (oxlint + TS 7.1/@vue/content-mapper) for Electron/Tauri + Vue + TypeScript projects",
+  "mcpServers": "./mcp_config.json",
+  "hooks": "./hooks.json"
+}

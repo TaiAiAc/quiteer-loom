@@ -1,0 +1,162 @@
+import type { DiagnosticSeverity, DiagnosticSource, DiagnosticSummary, UnifiedDiagnostic } from './diagnostic.js';
+
+/**
+ * IPC 通信协议（NDJSON over Unix Domain Socket / Windows Named Pipe）
+ * 每条消息为单行 JSON + '\n'，确保毫秒级无缓冲开销。
+ */
+
+export type AgentCaller =
+  | 'codex'
+  | 'antigravity'
+  | 'claude-code'
+  | 'cursor'
+  | 'hook-cli'
+  | 'desktop'
+  | 'unknown';
+
+export type IpcMethod =
+  | 'health'
+  | 'get_diagnostics'
+  | 'trigger_lint'
+  | 'get_telemetry'
+  | 'get_project_context'
+  | 'get_file_impact'
+  | 'check_ipc_bridge'
+  | 'create_snapshot'
+  | 'list_tasks'
+  | 'get_task_packet'
+  | 'manage_task_version'
+  | 'list_sources'
+  | 'save_source'
+  | 'delete_source'
+  | 'pull_source'
+  | 'report_back_source'
+  | 'list_todos'
+  | 'add_todo'
+  | 'update_todo'
+  | 'update_todo_status'
+  | 'delete_todo'
+  | 'get_repo_map'
+  | 'read_code_skeleton'
+  | 'generate_release_notes'
+  | 'run_shadow_build'
+  | 'get_runtime_logs'
+  | 'shutdown';
+
+export interface IpcRequest<P = unknown> {
+  id: string;
+  method: IpcMethod;
+  params?: P;
+}
+
+export interface IpcError {
+  code: string;
+  message: string;
+}
+
+export interface IpcResponse<R = unknown> {
+  id: string;
+  ok: boolean;
+  result?: R;
+  error?: IpcError;
+}
+
+export interface GetDiagnosticsParams {
+  files?: string[];
+  severities?: DiagnosticSeverity[];
+  sources?: DiagnosticSource[];
+  maxItems?: number;
+  includeCompactText?: boolean;
+  caller?: AgentCaller;
+}
+
+export interface GetDiagnosticsResult {
+  summary: DiagnosticSummary;
+  diagnostics: UnifiedDiagnostic[];
+  compactText: string;
+  engineStatus: EngineHealthMap;
+}
+
+export interface TriggerLintParams {
+  files?: string[];
+  caller?: AgentCaller;
+}
+
+export interface TriggerLintResult {
+  scannedFiles: string[];
+  durationMs: number;
+}
+
+export interface EngineState {
+  name: string;
+  active: boolean;
+  status: 'idle' | 'running' | 'ready' | 'fallback' | 'error' | 'disabled';
+  lastUpdatedAt?: string;
+  detail?: string;
+}
+
+export interface EngineHealthMap {
+  lint: EngineState;
+  typecheck: EngineState;
+}
+
+export interface DaemonHealthResult {
+  pid: number;
+  projectRoot: string;
+  projectHash: string;
+  shadowDir: string;
+  socketPath: string;
+  uptimeMs: number;
+  engines: EngineHealthMap;
+  summary: DiagnosticSummary;
+}
+
+export interface ActivityEvent {
+  id: string;
+  timestamp: string;
+  caller: AgentCaller;
+  tool: string;
+  files: string[];
+  durationMs: number;
+  errorCount: number;
+  warningCount: number;
+  estimatedTokensSaved: number;
+  status: 'ok' | 'errors' | 'loop-warning';
+  note?: string;
+}
+
+export interface LoopAlert {
+  file: string;
+  code: string;
+  message: string;
+  repeatCount: number;
+  lastCaller: AgentCaller;
+  lastSeenAt: string;
+}
+
+export interface ConvergencePoint {
+  timestamp: string;
+  errorCount: number;
+  warningCount: number;
+}
+
+export interface TelemetrySnapshot {
+  totalCalls: number;
+  totalTokensSaved: number;
+  avgLatencyMs: number;
+  byCaller: Record<string, number>;
+  convergenceHistory: ConvergencePoint[];
+  loopAlerts: LoopAlert[];
+  recentEvents: ActivityEvent[];
+  acceptanceReady: boolean;
+}
+
+export interface ProjectContextSummary {
+  projectName: string;
+  projectRoot: string;
+  frameworks: string[];
+  keyDependencies: Record<string, string>;
+  pathAliases: Record<string, string[]>;
+  scripts: string[];
+  compactText: string;
+}

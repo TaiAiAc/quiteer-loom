@@ -1,0 +1,55 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export interface SnapshotResult {
+  refName: string;
+  label: string;
+  sha: string;
+  compactText: string;
+}
+
+/**
+ * 面向 Agent 的零污染 Git 安全快照工具：
+ * 使用 `git stash create` + `git update-ref refs/quiteer-snapshots/...`，
+ * 不污染 git log，也不改动 stash 列表。
+ */
+export async function createGitSafetySnapshot(
+  projectRoot: string,
+  rawLabel = 'agent-snapshot',
+): Promise<SnapshotResult> {
+  const absRoot = path.resolve(projectRoot);
+  const safeLabel =
+    rawLabel.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 32) || 'agent-snapshot';
+
+  let sha = '';
+  try {
+    const { stdout } = await execFileAsync('git', ['-C', absRoot, 'stash', 'create', safeLabel]);
+    sha = stdout.trim();
+  } catch {
+    // ignore
+  }
+
+  if (!sha) {
+    const { stdout } = await execFileAsync('git', ['-C', absRoot, 'rev-parse', 'HEAD']);
+    sha = stdout.trim();
+  }
+
+  if (!sha) {
+    throw new Error('Target directory is not a valid Git repository');
+  }
+
+  const ts = Math.floor(Date.now() / 1000);
+  const refName = `refs/quiteer-snapshots/${ts}-${safeLabel}`;
+  await execFileAsync('git', ['-C', absRoot, 'update-ref', refName, sha]);
+
+  const shortSha = sha.slice(0, 7);
+  return {
+    refName,
+    label: safeLabel,
+    sha: shortSha,
+    compactText: `OK: snapshot '${safeLabel}' (${shortSha}) -> ${refName}`,
+  };
+}

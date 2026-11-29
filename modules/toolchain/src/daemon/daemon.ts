@@ -1,0 +1,783 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  AgentCaller,
+  DaemonHealthResult,
+  GetDiagnosticsParams,
+  GetDiagnosticsResult,
+  TriggerLintParams,
+  TriggerLintResult,
+} from '@shadow/protocol';
+import { ensureShadowOxlintConfig } from '../config/oxlint-migrator.js';
+import { generateShadowTsconfig } from '../config/tsconfig-generator.js';
+import { inspectProjectContext } from '../context/project-context.js';
+import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
+import { DiagnosticsStore } from '../diagnostics/store.js';
+import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
+import { TypecheckEngine } from '../engines/typecheck-engine.js';
+import { IpcServer } from '../ipc/server.js';
+import { TelemetryTracker } from '../telemetry/tracker.js';
+import { analyzeFileImpact } from '../tools/file-impact.js';
+import { checkIpcBridge } from '../tools/ipc-bridge.js';
+import { createGitSafetySnapshot } from '../tools/snapshot.js';
+import { getTaskPacket, listTaskPackets, manageTaskVersion } from '../tools/task-packet.js';
+import { addWorkspaceTodo, deleteWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos, updateWorkspaceTodoStatus, type TodoAttachmentInput, type TodoPriority, type TodoStatus } from '../tools/todos.js';
+import { generateRepoMap, readCodeSkeleton } from '../tools/repo-map.js';
+import { generateReleaseNotes } from '../tools/release-notes.js';
+import { deleteConfiguredSource, formatSourcesCompact, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
+import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+
+export interface DaemonOptions {
+  projectRoot: string;
+  cacheBaseDir?: string;
+  enableLint?: boolean;
+  enableTypecheck?: boolean;
+  enableWatcher?: boolean;
+  oxlintBinary?: string;
+  ts7Binary?: string;
+  vueTscBinary?: string;
+}
+
+const LINT_CONFIG_NAMES = new Set([
+  'eslint.config.mjs',
+  'eslint.config.js',
+  'eslint.config.cjs',
+  'eslint.config.ts',
+  '.eslintrc.json',
+  '.eslintrc.js',
+  '.eslintrc.cjs',
+  '.eslintrc.yml',
+  '.eslintrc.yaml',
+  '.oxlintrc.json',
+]);
+
+const TS_CONFIG_NAMES = new Set([
+  'tsconfig.json',
+  'tsconfig.app.json',
+  'tsconfig.web.json',
+]);
+
+const IGNORED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'dist-electron',
+  'out',
+  'build',
+  '.cache',
+]);
+
+/**
+ * Quiteer Loom 后台守护进程主控制器：
+ * 编排影子工作区、双引擎监听、内存诊断池、AI 托管可观测遥测与 IPC 服务。
+ */
+export class ShadowToolchainDaemon {
+  public readonly workspace: ShadowWorkspace;
+  public readonly store: DiagnosticsStore;
+  public readonly telemetry: TelemetryTracker;
+  private readonly options: DaemonOptions;
+  private readonly ipcServer: IpcServer;
+  private readonly oxlintEngine: OxlintEngine;
+  private typecheckEngine: TypecheckEngine | null = null;
+  private watcherClose: (() => Promise<void>) | null = null;
+  private configReloadTimer: NodeJS.Timeout | null = null;
+  private startedAt = 0;
+  private running = false;
+
+  constructor(options: DaemonOptions) {
+    this.options = options;
+    this.workspace = new ShadowWorkspace(options.projectRoot, options.cacheBaseDir);
+    this.store = new DiagnosticsStore(this.workspace.paths.projectRoot);
+    this.telemetry = new TelemetryTracker();
+    this.ipcServer = new IpcServer(this.workspace.paths.socketPath);
+    this.oxlintEngine = new OxlintEngine(this.workspace, this.store, {
+      binaryPath: options.oxlintBinary,
+    });
+
+    this.registerIpcHandlers();
+  }
+
+  public async start(): Promise<DaemonHealthResult> {
+    if (this.running) {
+      return this.getHealth();
+    }
+
+    this.startedAt = Date.now();
+    this.workspace.ensureInitialized();
+    this.workspace.writePid(process.pid);
+
+    if (this.options.enableLint !== false) {
+      await ensureShadowOxlintConfig(this.workspace);
+    }
+
+    let sourceTsconfigPath: string | null = null;
+    if (this.options.enableTypecheck !== false) {
+      const tsRes = generateShadowTsconfig(this.workspace);
+      sourceTsconfigPath = tsRes.sourceConfigPath;
+    }
+
+    await this.ipcServer.start();
+    this.running = true;
+
+    if (this.options.enableLint !== false) {
+      this.oxlintEngine.start();
+      void this.oxlintEngine.lintFiles();
+    }
+
+    if (this.options.enableTypecheck !== false) {
+      this.typecheckEngine = new TypecheckEngine(this.workspace, this.store, {
+        ts7Binary: this.options.ts7Binary,
+        vueTscBinary: this.options.vueTscBinary,
+        fallbackTsconfigPath: sourceTsconfigPath,
+      });
+      this.typecheckEngine.start();
+    }
+
+    if (this.options.enableWatcher !== false && this.options.enableLint !== false) {
+      await this.startFileWatcher();
+    }
+
+    return this.getHealth();
+  }
+
+  public async stop(): Promise<void> {
+    if (!this.running) return;
+    this.running = false;
+
+    if (this.configReloadTimer) {
+      clearTimeout(this.configReloadTimer);
+      this.configReloadTimer = null;
+    }
+    if (this.watcherClose) {
+      await this.watcherClose();
+      this.watcherClose = null;
+    }
+
+    this.oxlintEngine.stop();
+    this.typecheckEngine?.stop();
+    await this.ipcServer.stop();
+    this.workspace.clearPid();
+  }
+
+  public getHealth(): DaemonHealthResult {
+    return {
+      pid: process.pid,
+      projectRoot: this.workspace.paths.projectRoot,
+      projectHash: this.workspace.paths.projectHash,
+      shadowDir: this.workspace.paths.rootDir,
+      socketPath: this.workspace.paths.socketPath,
+      uptimeMs: this.startedAt > 0 ? Date.now() - this.startedAt : 0,
+      engines: {
+        lint: this.oxlintEngine.getState(),
+        typecheck: this.typecheckEngine?.getState() ?? {
+          name: 'ts7',
+          active: false,
+          status: 'disabled',
+        },
+      },
+      summary: this.store.summarize(),
+    };
+  }
+
+  private registerIpcHandlers(): void {
+    this.ipcServer.register('health', () => this.getHealth());
+
+    this.ipcServer.register('get_diagnostics', (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as GetDiagnosticsParams;
+      const allMatched = this.store.query({
+        files: params.files,
+        severities: params.severities,
+        sources: params.sources,
+        maxItems: 0,
+      });
+      const maxItems = params.maxItems ?? 100;
+      const sliced = maxItems > 0 ? allMatched.slice(0, maxItems) : allMatched;
+      const summary = this.store.summarize(allMatched);
+      let compactText =
+        params.includeCompactText === false
+          ? ''
+          : formatDiagnosticsCompact(sliced, {
+              totalBeforeTruncation: allMatched.length,
+            });
+
+      // 被动提醒机制：仅在当前 0 错误（Agent 空闲可收尾）且存在工作区待办时，附带 1 行极简提示
+      if (params.includeCompactText !== false && params.caller !== 'desktop' && summary.errorCount === 0) {
+        const pendingTodos = listWorkspaceTodos(this.workspace, 'pending');
+        if (pendingTodos.length > 0) {
+          compactText += `\n[Workspace Todos: ${pendingTodos.length} pending — run \`shadow-check todo\` and ask the user if they want to handle them next]`;
+        }
+      }
+
+      // 非桌面端轮询时记入 AI 调用轨迹，确保驾驶舱真实反映 Agent 使用情况
+      if (params.caller !== 'desktop') {
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'get_diagnostics',
+          files: params.files,
+          durationMs: Date.now() - t0,
+          diagnostics: allMatched,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: compactText.length,
+        });
+      }
+
+      const result: GetDiagnosticsResult = {
+        summary,
+        diagnostics: sliced,
+        compactText,
+        engineStatus: {
+          lint: this.oxlintEngine.getState(),
+          typecheck: this.typecheckEngine?.getState() ?? {
+            name: 'ts7',
+            active: false,
+            status: 'disabled',
+          },
+        },
+      };
+      return result;
+    });
+
+    this.ipcServer.register('trigger_lint', async (rawParams) => {
+      const params = (rawParams ?? {}) as TriggerLintParams;
+      const res: TriggerLintResult = await this.oxlintEngine.lintFiles(params.files);
+      const summary = this.store.summarize();
+      if (params.caller !== 'desktop') {
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'trigger_lint',
+          files: res.scannedFiles,
+          durationMs: res.durationMs,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('get_project_context', (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as { caller?: AgentCaller };
+      const ctx = inspectProjectContext(this.workspace.paths.projectRoot);
+      if (params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller ?? 'unknown',
+          tool: 'get_project_context',
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: ctx.compactText.length,
+          note: ctx.frameworks.join(' + '),
+        });
+      }
+      return ctx;
+    });
+
+    this.ipcServer.register('get_file_impact', (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as { file?: string; caller?: AgentCaller };
+      if (!params.file) throw new Error('Missing required param: file');
+      const res = analyzeFileImpact(this.workspace.paths.projectRoot, params.file);
+      if (params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'get_file_impact',
+          files: [res.targetFile],
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: res.compactText.length,
+          note: `${res.importers.length} importers`,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('check_ipc_bridge', (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as { caller?: AgentCaller };
+      const res = checkIpcBridge(this.workspace.paths.projectRoot);
+      if (params.caller !== 'desktop') {
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'check_ipc_bridge',
+          durationMs: Date.now() - t0,
+          errorCount: res.missingInBackend.length,
+          warningCount: res.unusedInFrontend.length,
+          compactTextLength: res.compactText.length,
+          note: `${res.matchedCount} aligned`,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('create_snapshot', async (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as { label?: string; caller?: AgentCaller };
+      const res = await createGitSafetySnapshot(this.workspace.paths.projectRoot, params.label);
+      if (params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'create_snapshot',
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: res.compactText.length,
+          note: `${res.label} (${res.sha})`,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('list_tasks', (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as { caller?: AgentCaller };
+      const items = listTaskPackets(this.workspace);
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'list_tasks',
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          note: `${items.length} tasks`,
+        });
+      }
+      return items;
+    });
+
+    this.ipcServer.register('get_task_packet', (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as { taskId?: string; version?: number; caller?: AgentCaller };
+      if (!params.taskId) throw new Error('Missing required param: taskId');
+      const packet = getTaskPacket(this.workspace, params.taskId, params.version);
+      if (!packet) throw new Error(`Task packet not found: ${params.taskId}`);
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'get_task_packet',
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: packet.compactText.length,
+          note: `${packet.taskId} (${packet.assets.length} assets)`,
+        });
+      }
+      return packet;
+    });
+
+    this.ipcServer.register('manage_task_version', (rawParams) => {
+      const params = (rawParams ?? {}) as {
+        taskId: string;
+        action: 'pin' | 'unpin' | 'delete' | 'prune';
+        version?: number;
+        maxVersions?: number;
+      };
+      if (!params.taskId || !params.action) {
+        throw new Error('Missing taskId or action');
+      }
+      return manageTaskVersion(this.workspace, params);
+    });
+
+    this.ipcServer.register('list_sources', (rawParams) => {
+      const params = (rawParams ?? {}) as { caller?: AgentCaller };
+      const sources = listConfiguredSources(this.workspace);
+      const compactText = formatSourcesCompact(sources);
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'list_sources',
+          durationMs: 1,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: compactText.length,
+          note: `${sources.length} sources`,
+        });
+      }
+      return { sources, compactText };
+    });
+
+    this.ipcServer.register('save_source', (rawParams) => {
+      const source = rawParams as ConfiguredDataSource;
+      return saveConfiguredSource(this.workspace, source);
+    });
+
+    this.ipcServer.register('delete_source', (rawParams) => {
+      const params = (rawParams ?? {}) as { alias: string };
+      return deleteConfiguredSource(this.workspace, params.alias);
+    });
+
+    this.ipcServer.register('pull_source', async (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as { query?: string; caller?: AgentCaller };
+      if (!params.query) throw new Error('Missing required param: query (source alias or keyword)');
+      const res = await pullConfiguredSource(this.workspace, params.query);
+      if (params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'pull_source',
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: res.compactText.length,
+          note: `${res.source.alias} (${res.source.releaseVersion})`,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('report_back_source', async (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as {
+        query?: string;
+        recordId?: string;
+        status?: string;
+        note?: string;
+        statusField?: string;
+        noteField?: string;
+        caller?: AgentCaller;
+      };
+      if (!params.query || !params.recordId) {
+        throw new Error('Missing required params: query, recordId');
+      }
+      const res = await reportBackConfiguredSource(this.workspace, {
+        query: params.query,
+        recordId: params.recordId,
+        status: params.status,
+        note: params.note,
+        statusField: params.statusField,
+        noteField: params.noteField,
+      });
+      if (params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'report_back_source',
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: res.compactText.length,
+          note: `${res.source.alias} · ${params.recordId} -> ${params.status ?? 'updated'}`,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('list_todos', (rawParams) => {
+      const params = (rawParams ?? {}) as { status?: TodoStatus | 'all'; caller?: AgentCaller };
+      const todos = listWorkspaceTodos(this.workspace, params.status ?? 'all');
+      const compactText = formatTodosCompact(todos);
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'list_todos',
+          durationMs: 1,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: compactText.length,
+          note: `${todos.filter((t) => t.status !== 'done').length} pending`,
+        });
+      }
+      return { todos, compactText };
+    });
+
+    this.ipcServer.register('add_todo', (rawParams) => {
+      const params = (rawParams ?? {}) as {
+        title?: string;
+        note?: string;
+        contentHtml?: string;
+        attachments?: TodoAttachmentInput[];
+        priority?: TodoPriority;
+      };
+      if (!params.title?.trim()) throw new Error('Missing todo title');
+      return addWorkspaceTodo(this.workspace, {
+        title: params.title,
+        note: params.note,
+        contentHtml: params.contentHtml,
+        attachments: params.attachments,
+        priority: params.priority,
+      });
+    });
+
+    this.ipcServer.register('update_todo', (rawParams) => {
+      const params = (rawParams ?? {}) as {
+        id?: string;
+        title?: string;
+        note?: string;
+        contentHtml?: string;
+        attachments?: TodoAttachmentInput[];
+        keepAttachmentIds?: string[];
+        priority?: TodoPriority;
+        status?: TodoStatus;
+        caller?: AgentCaller;
+      };
+      if (!params.id) throw new Error('Missing todo id');
+      const updated = editWorkspaceTodo(this.workspace, {
+        id: params.id,
+        title: params.title,
+        note: params.note,
+        contentHtml: params.contentHtml,
+        attachments: params.attachments,
+        keepAttachmentIds: params.keepAttachmentIds,
+        priority: params.priority,
+        status: params.status,
+      });
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'update_todo',
+          durationMs: 1,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          note: `${updated.id} (${updated.status})`,
+        });
+      }
+      return updated;
+    });
+
+    this.ipcServer.register('update_todo_status', (rawParams) => {
+      const params = (rawParams ?? {}) as { id?: string; status?: TodoStatus; caller?: AgentCaller };
+      if (!params.id || !params.status) throw new Error('Missing id or status');
+      const updated = updateWorkspaceTodoStatus(this.workspace, params.id, params.status);
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'update_todo_status',
+          durationMs: 1,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          note: `${updated.id} -> ${updated.status}`,
+        });
+      }
+      return updated;
+    });
+
+    this.ipcServer.register('get_repo_map', (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as {
+        focus?: string[];
+        tokenBudget?: number;
+        maxDepth?: number;
+        caller?: AgentCaller;
+      };
+      const res = generateRepoMap(this.options.projectRoot, {
+        focus: params.focus,
+        tokenBudget: params.tokenBudget,
+        maxDepth: params.maxDepth,
+      });
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'get_repo_map',
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: res.compactText.length,
+          note: `${res.shownFiles}/${res.totalFiles} files`,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('read_code_skeleton', (rawParams) => {
+      const t0 = Date.now();
+      const params = (rawParams ?? {}) as { file?: string; caller?: AgentCaller };
+      if (!params.file) throw new Error('Missing file parameter');
+      const res = readCodeSkeleton(this.options.projectRoot, params.file);
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'read_code_skeleton',
+          durationMs: Date.now() - t0,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: res.compactText.length,
+          note: `-${res.reductionPercent}% lines`,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('generate_release_notes', (rawParams) => {
+      const params = (rawParams ?? {}) as { baseRef?: string; caller?: AgentCaller };
+      const res = generateReleaseNotes(this.options.projectRoot, this.workspace, params.baseRef);
+      if (params.caller && params.caller !== 'desktop') {
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller,
+          tool: 'generate_release_notes',
+          durationMs: 5,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          compactTextLength: res.markdown.length,
+          note: `${res.changedFiles.length} files`,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('delete_todo', (rawParams) => {
+      const params = (rawParams ?? {}) as { id?: string };
+      if (!params.id) throw new Error('Missing id');
+      return deleteWorkspaceTodo(this.workspace, params.id);
+    });
+
+    this.ipcServer.register('get_telemetry', () => {
+      const summary = this.store.summarize();
+      return this.telemetry.getSnapshot(summary.errorCount);
+    });
+
+    this.ipcServer.register('run_shadow_build', () => ({
+      implemented: false,
+      phase: 'Phase 2',
+      shadowBuildDir: this.workspace.paths.buildDir,
+      message: 'Shadow Build (vite.shadow.mjs / electron-vite) is scheduled for Phase 2.',
+    }));
+
+    this.ipcServer.register('get_runtime_logs', () => ({
+      implemented: false,
+      phase: 'Phase 3',
+      shadowRuntimeDir: this.workspace.paths.runtimeDir,
+      message: 'Shadow Dev runtime ring-buffer logs are scheduled for Phase 3.',
+    }));
+
+    this.ipcServer.register('shutdown', () => {
+      setImmediate(() => {
+        void this.stop();
+      });
+      return { stopping: true };
+    });
+  }
+
+  /**
+   * 统一文件与配置热监听：
+   * - 业务代码变动（.ts/.js/.vue）-> 触发快通道增量 oxlint（TS 由常驻 --watch 自动感知）
+   * - 宿主配置变动（eslint/tsconfig/package.json）-> 防抖热重载影子配置并同步重启对应引擎，上报驾驶舱
+   */
+  private handleFileEvent(filePath: string): void {
+    const baseName = path.basename(filePath);
+    const isRootConfig = path.dirname(path.resolve(filePath)) === this.workspace.paths.projectRoot;
+
+    if (
+      isRootConfig &&
+      (LINT_CONFIG_NAMES.has(baseName) || TS_CONFIG_NAMES.has(baseName) || baseName === 'package.json')
+    ) {
+      this.scheduleConfigReload(baseName);
+      return;
+    }
+
+    if (isLintableFile(filePath)) {
+      this.oxlintEngine.scheduleIncrementalLint(filePath);
+    }
+  }
+
+  private scheduleConfigReload(changedConfig: string): void {
+    if (this.configReloadTimer) {
+      clearTimeout(this.configReloadTimer);
+    }
+    this.configReloadTimer = setTimeout(() => {
+      this.configReloadTimer = null;
+      void this.reloadShadowConfigs(changedConfig);
+    }, 250);
+  }
+
+  private async reloadShadowConfigs(changedConfig: string): Promise<void> {
+    const t0 = Date.now();
+    const actions: string[] = [];
+
+    if (LINT_CONFIG_NAMES.has(changedConfig) && this.options.enableLint !== false) {
+      await ensureShadowOxlintConfig(this.workspace);
+      await this.oxlintEngine.lintFiles();
+      actions.push('oxlintrc reloaded');
+    }
+
+    if (
+      (TS_CONFIG_NAMES.has(changedConfig) || changedConfig === 'package.json') &&
+      this.options.enableTypecheck !== false
+    ) {
+      const tsRes = generateShadowTsconfig(this.workspace);
+      if (this.typecheckEngine) {
+        this.typecheckEngine.stop();
+      }
+      this.typecheckEngine = new TypecheckEngine(this.workspace, this.store, {
+        ts7Binary: this.options.ts7Binary,
+        vueTscBinary: this.options.vueTscBinary,
+        fallbackTsconfigPath: tsRes.sourceConfigPath,
+      });
+      this.typecheckEngine.start();
+      actions.push('tsconfig.shadow reloaded');
+    }
+
+    if (changedConfig === 'package.json') {
+      actions.push('project context refreshed');
+    }
+
+    const summary = this.store.summarize();
+    this.telemetry.record({
+      caller: 'desktop',
+      tool: 'config_hot_reload',
+      files: [changedConfig],
+      durationMs: Date.now() - t0,
+      errorCount: summary.errorCount,
+      warningCount: summary.warningCount,
+      note: actions.join(' · ') || 'config updated',
+    });
+  }
+
+  private async startFileWatcher(): Promise<void> {
+    const projectRoot = this.workspace.paths.projectRoot;
+    try {
+      const chokidar = await import('chokidar');
+      const watcher = chokidar.watch(projectRoot, {
+        ignoreInitial: true,
+        ignored: (targetPath: string) => {
+          const rel = path.relative(projectRoot, targetPath);
+          if (!rel) return false;
+          const firstSeg = rel.split(path.sep)[0];
+          return IGNORED_DIRS.has(firstSeg);
+        },
+      });
+      watcher.on('add', (p: string) => this.handleFileEvent(p));
+      watcher.on('change', (p: string) => this.handleFileEvent(p));
+      watcher.on('unlink', (p: string) => this.store.removeFile(p));
+      this.watcherClose = async () => {
+        await watcher.close();
+      };
+      return;
+    } catch {
+      // fallback to native fs.watch
+    }
+
+    try {
+      const nativeWatcher = fs.watch(projectRoot, { recursive: true }, (_event, filename) => {
+        if (!filename) return;
+        const firstSeg = filename.split(path.sep)[0];
+        if (IGNORED_DIRS.has(firstSeg)) return;
+        const full = path.join(projectRoot, filename);
+        if (!fs.existsSync(full)) {
+          this.store.removeFile(full);
+        } else {
+          this.handleFileEvent(full);
+        }
+      });
+      this.watcherClose = async () => {
+        nativeWatcher.close();
+      };
+    } catch {
+      this.watcherClose = null;
+    }
+  }
+}

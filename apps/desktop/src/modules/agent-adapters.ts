@@ -1,0 +1,335 @@
+export type AgentAdapterId = 'claude-code' | 'cursor' | 'antigravity' | 'codex';
+
+export interface AgentBundleOptions {
+  /** 影子实时诊断（oxlint 快通道 + TS 7.1 / vue-tsc 热通道与 Post-Edit Hook） */
+  enableDiagnostics?: boolean;
+  /** Rust 仓库地图与源码骨架读取（shadow-check map / skim） */
+  enableRepoMap?: boolean;
+  /** IPC 桥校验与文件影响面分析 */
+  enableIpcAndImpact?: boolean;
+  /** 工作区待办队列与 0 报错提醒 */
+  enableWorkspaceTodos?: boolean;
+  /** 零侵入 Git 安全快照 */
+  enableGitSnapshots?: boolean;
+  /** 外部插件与任务包底座 */
+  enablePluginsHub?: boolean;
+  /** 是否同时注入 Google Chrome DevTools MCP（让 Agent 查看 DOM / Console / 网络与 Electron 渲染页） */
+  includeChromeDevTools: boolean;
+  /** 是否附带 Google Modern Web Guidance Skill 安装命令（约束现代 CSS/JS 最佳实践） */
+  includeModernWebGuidance: boolean;
+  /** Windows 桌面原生操作 MCP（CursorTouch/Windows-MCP，基于 UI Automation 无障碍树） */
+  includeWindowsMcp?: boolean;
+  /** macOS 桌面原生操作 MCP（openclaw/Peekaboo，24 个 Accessibility 与截图工具） */
+  includeMacPeekaboo?: boolean;
+}
+
+export const DEFAULT_AGENT_BUNDLE_OPTIONS: Required<AgentBundleOptions> = {
+  enableDiagnostics: true,
+  enableRepoMap: true,
+  enableIpcAndImpact: true,
+  enableWorkspaceTodos: true,
+  enableGitSnapshots: true,
+  enablePluginsHub: true,
+  includeChromeDevTools: true,
+  includeModernWebGuidance: true,
+  includeWindowsMcp: true,
+  includeMacPeekaboo: true,
+};
+
+function computeDisabledCapabilities(options: AgentBundleOptions): string[] {
+  const merged = { ...DEFAULT_AGENT_BUNDLE_OPTIONS, ...options };
+  const disabled: string[] = [];
+  if (!merged.enableDiagnostics) disabled.push('diagnostics');
+  if (!merged.enableRepoMap) disabled.push('repo-map');
+  if (!merged.enableIpcAndImpact) disabled.push('ipc-impact');
+  if (!merged.enableWorkspaceTodos) disabled.push('todos');
+  if (!merged.enableGitSnapshots) disabled.push('snapshots');
+  if (!merged.enablePluginsHub) disabled.push('plugins');
+  return disabled;
+}
+
+export interface AgentConfigBlock {
+  key: string;
+  title: string;
+  targetPath: string;
+  format: 'JSON' | 'TOML' | 'CLI';
+  description: string;
+  content: string;
+}
+
+export interface AgentAdapterGuide {
+  id: AgentAdapterId;
+  name: string;
+  tag: string;
+  tipTitle: string;
+  tipBody: string;
+  blocks: AgentConfigBlock[];
+}
+
+function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): Record<string, unknown> {
+  const disabled = computeDisabledCapabilities(options);
+  const shadowArgs = ['--project', safePath];
+  if (disabled.length > 0) {
+    shadowArgs.push(`--disable=${disabled.join(',')}`);
+  }
+  const servers: Record<string, unknown> = {
+    'shadow-toolchain': {
+      command: 'shadow-mcp',
+      args: shadowArgs,
+    },
+  };
+  if (options.includeChromeDevTools) {
+    servers['chrome-devtools'] = {
+      command: 'npx',
+      args: ['-y', 'chrome-devtools-mcp@latest'],
+    };
+  }
+  if (options.includeWindowsMcp ?? true) {
+    servers['windows-mcp'] = {
+      command: 'uvx',
+      args: ['windows-mcp', 'serve'],
+    };
+  }
+  if (options.includeMacPeekaboo ?? true) {
+    servers['peekaboo'] = {
+      command: 'npx',
+      args: ['-y', '@steipete/peekaboo', 'mcp'],
+    };
+  }
+  return servers;
+}
+
+function buildModernWebGuidanceBlock(): AgentConfigBlock {
+  return {
+    key: 'modern-web-guidance',
+    title: '可选增强：安装 Modern Web Guidance Skill',
+    targetPath: 'Terminal (项目根目录)',
+    format: 'CLI',
+    description: 'Chrome 团队维护的现代 Web 平台最佳实践规则集，减少 AI 生成过时 CSS/JS 写法。',
+    content: 'npx skills add GoogleChrome/modern-web-guidance -g -y',
+  };
+}
+
+export function buildAgentAdapterGuides(
+  projectRoot: string,
+  options: AgentBundleOptions = DEFAULT_AGENT_BUNDLE_OPTIONS,
+): AgentAdapterGuide[] {
+  const safePath = projectRoot.trim() || '/path/to/your-vue-desktop-app';
+  const disabled = computeDisabledCapabilities(options);
+  const jsonServers = buildJsonMcpServers(safePath, options);
+  const mwgBlocks = options.includeModernWebGuidance ? [buildModernWebGuidanceBlock()] : [];
+
+  const codexArgs = ['--project', safePath, '--agent', 'codex'];
+  if (disabled.length > 0) {
+    codexArgs.push(`--disable=${disabled.join(',')}`);
+  }
+  const codexTomlLines = [
+    '[mcp_servers.shadow-toolchain]',
+    'command = "shadow-mcp"',
+    `args = [${codexArgs.map((a) => JSON.stringify(a)).join(', ')}]`,
+  ];
+  if (options.includeChromeDevTools) {
+    codexTomlLines.push(
+      '',
+      '[mcp_servers.chrome-devtools]',
+      'command = "npx"',
+      'args = ["-y", "chrome-devtools-mcp@latest"]',
+    );
+  }
+  if (options.includeWindowsMcp ?? true) {
+    codexTomlLines.push(
+      '',
+      '[mcp_servers.windows-mcp]',
+      'command = "uvx"',
+      'args = ["windows-mcp", "serve"]',
+    );
+  }
+  if (options.includeMacPeekaboo ?? true) {
+    codexTomlLines.push(
+      '',
+      '[mcp_servers.peekaboo]',
+      'command = "npx"',
+      'args = ["-y", "@steipete/peekaboo", "mcp"]',
+    );
+  }
+
+  return [
+    {
+      id: 'claude-code',
+      name: 'Claude Code',
+      tag: 'Hook + MCP',
+      tipTitle: '零打扰反馈机制',
+      tipBody:
+        '无报错时 shadow-check 完全静默放行；有报错时以退出码 2 自动把极简错误喂回对话。勾选 Chrome DevTools MCP 后，Agent 还能直接看浏览器控制台与 DOM。',
+      blocks: [
+        {
+          key: 'claude-hook',
+          title: '1. Post-Edit Hook（自动实时质检）',
+          targetPath: '~/.claude/settings.json',
+          format: 'JSON',
+          description: '粘贴或自动写入 settings.json，每次 Edit / Write 后毫秒级触发。',
+          content: JSON.stringify(
+            {
+              hooks: {
+                SessionStart: [
+                  {
+                    hooks: [{ type: 'command', command: 'shadow-check bootstrap --agent claude-code' }],
+                  },
+                ],
+                PreToolUse: [
+                  {
+                    matcher: 'Bash',
+                    hooks: [{ type: 'command', command: 'shadow-check guard --agent claude-code' }],
+                  },
+                ],
+                PostToolUse: [
+                  {
+                    matcher: 'Edit|Write|MultiEdit',
+                    hooks: [{ type: 'command', command: 'shadow-check --fresh --agent claude-code' }],
+                  },
+                ],
+              },
+            },
+            null,
+            2,
+          ),
+        },
+        {
+          key: 'claude-mcp',
+          title: options.includeChromeDevTools
+            ? '2. MCP Server（Quiteer 影子诊断 + Chrome DevTools）'
+            : '2. MCP Server（Quiteer 影子诊断）',
+          targetPath: '~/.claude/mcp.json',
+          format: 'JSON',
+          description: '已自动填入当前项目路径，支持一键自动写入（自动留 .bak 备份）。',
+          content: JSON.stringify({ mcpServers: jsonServers }, null, 2),
+        },
+        ...mwgBlocks,
+      ],
+    },
+    {
+      id: 'antigravity',
+      name: 'Antigravity 反重力',
+      tag: 'Plugin / MCP + Hook',
+      tipTitle: '反重力双文件分离提示',
+      tipBody:
+        'Antigravity 将 MCP 与 Hooks 拆在两个独立 JSON 中（settings.json 不会加载 hooks）；也可以直接用仓库内置插件目录一行安装。',
+      blocks: [
+        {
+          key: 'agy-plugin',
+          title: '推荐：一行命令安装内置插件（免手改 JSON）',
+          targetPath: 'Terminal (agy CLI)',
+          format: 'CLI',
+          description: '一次性注册 MCP Server 与 PostToolUse Hook。',
+          content: 'agy plugin install ./plugins/antigravity',
+        },
+        {
+          key: 'agy-mcp',
+          title: options.includeChromeDevTools
+            ? '手动方式 A：MCP Server（影子诊断 + Chrome DevTools）'
+            : '手动方式 A：MCP Server 配置',
+          targetPath: '~/.gemini/config/mcp_config.json',
+          format: 'JSON',
+          description: '也可放在项目内 <workspace>/.agents/mcp_config.json（仅对当前项目生效）。',
+          content: JSON.stringify({ mcpServers: jsonServers }, null, 2),
+        },
+        {
+          key: 'agy-hooks',
+          title: '手动方式 B：PostToolUse 钩子配置',
+          targetPath: '~/.gemini/config/hooks.json',
+          format: 'JSON',
+          description: '也可放在项目内 <workspace>/.agents/hooks.json，支持通过 /hooks 管理开关。',
+          content: JSON.stringify(
+            {
+              hooks: {
+                PostToolUse: [
+                  {
+                    matcher: 'Edit|Write|MultiEdit|replace_file_content|write_to_file',
+                    hooks: [{ type: 'command', command: 'shadow-check --fresh --agent antigravity' }],
+                  },
+                ],
+              },
+            },
+            null,
+            2,
+          ),
+        },
+        ...mwgBlocks,
+      ],
+    },
+    {
+      id: 'codex',
+      name: 'OpenAI Codex',
+      tag: 'TOML + apply_patch',
+      tipTitle: 'Codex 格式与 apply_patch 提示',
+      tipBody:
+        'Codex 的 MCP 配置是 TOML 格式（不是 JSON），需写入 config.toml；shadow-check 已内置 apply_patch 路径解析，修改文件后可直接定位报错。',
+      blocks: [
+        {
+          key: 'codex-mcp',
+          title: options.includeChromeDevTools
+            ? '1. MCP Server 配置（TOML：影子诊断 + Chrome DevTools）'
+            : '1. MCP Server 配置（TOML 格式）',
+          targetPath: '~/.codex/config.toml',
+          format: 'TOML',
+          description: '也可写入受信任仓库的 .codex/config.toml，保存后在 Codex 内运行 /mcp 验证。',
+          content: codexTomlLines.join('\n'),
+        },
+        {
+          key: 'codex-hooks',
+          title: '2. PostToolUse Hook（拦截 apply_patch 文件变更）',
+          targetPath: '~/.codex/hooks.json',
+          format: 'JSON',
+          description: 'Codex 默认已启用 Hooks，首次添加非托管命令 Hook 时在 /hooks 中确认信任即可。',
+          content: JSON.stringify(
+            {
+              hooks: {
+                SessionStart: [
+                  {
+                    hooks: [{ type: 'command', command: 'shadow-check bootstrap --agent codex' }],
+                  },
+                ],
+                PreToolUse: [
+                  {
+                    matcher: 'shell|exec_command',
+                    hooks: [{ type: 'command', command: 'shadow-check guard --agent codex' }],
+                  },
+                ],
+                PostToolUse: [
+                  {
+                    matcher: 'apply_patch',
+                    hooks: [{ type: 'command', command: 'shadow-check --fresh --agent codex' }],
+                  },
+                ],
+              },
+            },
+            null,
+            2,
+          ),
+        },
+        ...mwgBlocks,
+      ],
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      tag: 'MCP',
+      tipTitle: 'Cursor 项目级自动识别',
+      tipBody:
+        '将下方配置写入项目根目录 .cursor/mcp.json 后，Cursor 会自动加载所选 MCP 套装，AI 改完代码可直接查诊断与浏览器控制台。',
+      blocks: [
+        {
+          key: 'cursor-mcp',
+          title: options.includeChromeDevTools
+            ? '1. Cursor MCP 套装（影子诊断 + Chrome DevTools）'
+            : '1. Cursor MCP Server 配置',
+          targetPath: '~/.cursor/mcp.json',
+          format: 'JSON',
+          description: '已自动填充当前项目路径，保存后在 Cursor Settings → MCP 中刷新即可。',
+          content: JSON.stringify({ mcpServers: jsonServers }, null, 2),
+        },
+        ...mwgBlocks,
+      ],
+    },
+  ];
+}

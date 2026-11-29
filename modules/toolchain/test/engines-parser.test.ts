@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { extractFilesFromHookPayload } from '../src/cli/shadow-check.js';
+import { parseOxlintJsonOutput } from '../src/engines/oxlint-engine.js';
+import { TscWatchStreamParser } from '../src/engines/typecheck-engine.js';
+
+test('parseOxlintJsonOutput parses standard oxlint JSON diagnostics', () => {
+  const sample = JSON.stringify({
+    diagnostics: [
+      {
+        filename: 'src/utils/math.ts',
+        code: 'eslint(no-debugger)',
+        message: '`debugger` statement is not allowed',
+        severity: 'error',
+        labels: [{ span: { line: 5, column: 3 } }],
+      },
+    ],
+  });
+
+  const res = parseOxlintJsonOutput(sample, '/repo');
+  assert.equal(res.length, 1);
+  assert.equal(res[0].file, 'src/utils/math.ts');
+  assert.equal(res[0].line, 5);
+  assert.equal(res[0].column, 3);
+  assert.equal(res[0].code, 'eslint(no-debugger)');
+  assert.equal(res[0].severity, 'error');
+});
+
+test('TscWatchStreamParser parses multi-chunk TS 7.1 watch output and detects fallback codes', () => {
+  const parser = new TscWatchStreamParser('/repo', 'ts7');
+
+  const b1 = parser.feed(
+    [
+      '[20:10:01] Starting compilation in watch mode...',
+      "src/App.vue(12,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+      "  Type 'string' is not assignable to type 'number'.",
+      '[20:10:01] Found 1 error. Watching for file changes.',
+      '',
+    ].join('\n'),
+  );
+
+  assert.equal(b1.length, 1);
+  assert.equal(b1[0].requiresFallback, false);
+  assert.equal(b1[0].diagnostics.length, 1);
+  assert.equal(b1[0].diagnostics[0].file, 'src/App.vue');
+  assert.equal(b1[0].diagnostics[0].code, 'TS2322');
+
+  // 测试 TS18075 触发降级标志
+  const b2 = parser.feed(
+    [
+      '[20:10:05] File change detected. Starting incremental compilation...',
+      "tsconfig.shadow.json(9,18): error TS18075: The content mapper package '@vue/content-mapper' could not be resolved.",
+      '[20:10:05] Found 1 error. Watching for file changes.',
+      '',
+    ].join('\n'),
+  );
+
+  assert.equal(b2.length, 1);
+  assert.equal(b2[0].requiresFallback, true);
+  assert.match(b2[0].fallbackReason ?? '', /TS18075/);
+});
+
+test('extractFilesFromHookPayload supports Claude Code and Cursor hook JSON shapes', () => {
+  const files = extractFilesFromHookPayload(
+    JSON.stringify({
+      tool_name: 'Edit',
+      tool_input: { file_path: 'src/components/Header.vue' },
+    }),
+  );
+  assert.deepEqual(files, ['src/components/Header.vue']);
+});

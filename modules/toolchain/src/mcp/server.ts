@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { AgentCaller, ProjectContextSummary } from '@shadow/protocol';
+import { z } from 'zod';
+import { IpcClient } from '../ipc/client.js';
+import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+
+function parseArgValue(argv: string[], flag: string): string | undefined {
+  const idx = argv.indexOf(flag);
+  return idx !== -1 && argv[idx + 1] ? argv[idx + 1] : undefined;
+}
+
+export function createShadowMcpServer(
+  projectRoot: string,
+  caller: AgentCaller = 'unknown',
+  cacheBaseDir?: string,
+): McpServer {
+  const workspace = new ShadowWorkspace(projectRoot, cacheBaseDir);
+  const client = new IpcClient(workspace.paths.socketPath);
+
+  const disabledCaps = new Set<string>();
+  for (const arg of process.argv.slice(2)) {
+    if (arg.startsWith('--disable=')) {
+      for (const item of arg.slice('--disable='.length).split(',')) {
+        const k = item.trim().toLowerCase();
+        if (k) disabledCaps.add(k);
+      }
+    }
+  }
+  const isEnabled = (cap: string): boolean => !disabledCaps.has(cap);
+
+  const server = new McpServer({
+    name: 'quiteer-loom-toolchain',
+    version: '0.1.0',
+  });
+
+  // 1. 核心诊断查询接口
+  server.tool(
+    'get_diagnostics',
+    'Query aggregated lint (oxlint) and typecheck (TS 7.1 / vue-tsc) diagnostics from Quiteer Loom in ultra-compact plain text.',
+    {
+      files: z.array(z.string()).optional().describe('Optional file paths to filter diagnostics.'),
+      severities: z.array(z.enum(['error', 'warning', 'info'])).optional(),
+      sources: z.array(z.enum(['oxlint', 'oxfmt', 'ts7', 'vue-tsc'])).optional(),
+      maxItems: z.number().int().min(1).max(500).optional(),
+      refreshLint: z.boolean().optional(),
+    },
+    async ({ files, severities, sources, maxItems, refreshLint }) => {
+      try {
+        if (refreshLint) {
+          await client.triggerLint({ files, caller });
+        }
+        const res = await client.getDiagnostics({
+          files,
+          severities,
+          sources,
+          maxItems,
+          includeCompactText: true,
+          caller,
+        });
+        return { content: [{ type: 'text', text: res.compactText }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Quiteer Loom Daemon unreachable (${err instanceof Error ? err.message : String(err)}).`,
+            },
+          ],
+        };
+      }
+    },
+  );
+
+  // 2. 面向 Codex / Antigravity 的只读项目上下文速查工具
+  server.tool(
+    'get_project_context',
+    'Get a compact summary of the host project stack (Vue/Electron/Tauri versions, key dependencies, tsconfig path aliases, and scripts) in one call without reading multiple config files.',
+    {},
+    async () => {
+      try {
+        const ctx = await client.call<ProjectContextSummary>('get_project_context', { caller });
+        return { content: [{ type: 'text', text: ctx.compactText }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Failed to fetch project context: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    },
+  );
+
+  // 2.1 变更影响面查询（防改一处崩一片）
+  server.tool(
+    'get_file_impact',
+    'Statically find all files importing the target file and its exported symbols before editing shared components or stores.',
+    { file: z.string().describe('Relative or absolute path of the file to inspect.') },
+    async ({ file }) => {
+      const res = await client.call<{ compactText: string }>('get_file_impact', { file, caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  // 2.2 Electron / Tauri 跨进程 IPC 对齐检查
+  server.tool(
+    'check_ipc_bridge',
+    'Statically verify that frontend invoke()/ipcRenderer calls align with Electron ipcMain.handle() or Tauri #[tauri::command] handlers.',
+    {},
+    async () => {
+      const res = await client.call<{ compactText: string }>('check_ipc_bridge', { caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  // 2.3 改前零污染 Git 安全快照
+  server.tool(
+    'create_snapshot',
+    'Create a non-intrusive Git safety snapshot under refs/quiteer-snapshots/* before a multi-file refactor without touching git log or stash.',
+    { label: z.string().optional().describe('Short descriptive label, e.g. before-refactor.') },
+    async ({ label }) => {
+      const res = await client.call<{ compactText: string }>('create_snapshot', { label, caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  // 2.4 读取外部插件生成的标准化 Agent 任务包（含本地免鉴权截图与精简 DSL）
+  server.tool(
+    'get_task_packet',
+    'Read a standardized Agent-friendly task packet (task.md, local auth-free screenshots, and compact design DSL) materialized by an external plugin.',
+    { taskId: z.string().describe('Task packet ID, e.g. BUG-1042 or UI-208.') },
+    async ({ taskId }) => {
+      const res = await client.call<{ compactText: string }>('get_task_packet', { taskId, caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  // 2.5 列出当前项目预配置的外部数据源（飞书表格 / 蓝湖原型 / MasterGo 设计稿）
+  server.tool(
+    'list_sources',
+    'List pre-configured external data sources (Feishu tables, Lanhu prototypes, MasterGo designs) for this project so you know what aliases can be pulled.',
+    {},
+    async () => {
+      const res = await client.call<{ compactText: string }>('list_sources', { caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  // 2.6 按别名或关键词触发外部插件拉取并直接返回极简任务包与本地免鉴权截图
+  server.tool(
+    'pull_source',
+    'Pull the latest data from a pre-configured external source (e.g. "feishu-bugs", "飞书", "mastergo", "蓝湖") using stored credentials, archive it with deduplicated local screenshots, and return the compact task packet.',
+    { query: z.string().describe('Configured source alias or keyword (e.g. feishu-bugs, 飞书, mastergo, 蓝湖).') },
+    async ({ query }) => {
+      const res = await client.call<{ compactText: string }>('pull_source', { query, caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  // 2.7 修复完成后回填外部表格（如飞书多维表格）的状态与备注
+  server.tool(
+    'report_back_source',
+    'Write back fix status and remarks to a pre-configured external table (e.g. Feishu Bitable) by record_id after verification passes.',
+    {
+      query: z.string().describe('Configured source alias or keyword (e.g. feishu-bugs, 飞书).'),
+      recordId: z.string().describe('Target record_id from the pulled task packet.'),
+      status: z.string().optional().describe('New status value, e.g. 待验证 / 已修复.'),
+      note: z.string().optional().describe('Short fix summary or remarks.'),
+      statusField: z.string().optional().describe('Optional custom status column name (default: 状态).'),
+      noteField: z.string().optional().describe('Optional custom note column name (default: 备注).'),
+    },
+    async ({ query, recordId, status, note, statusField, noteField }) => {
+      const res = await client.call<{ compactText: string }>('report_back_source', {
+        query,
+        recordId,
+        status,
+        note,
+        statusField,
+        noteField,
+        caller,
+      });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  // 2.75 低 Token 仓库地图与源码骨架读取（吸收 atlas / rskim 思想）
+  if (isEnabled('repo-map')) {
+  server.tool(
+    'get_repo_map',
+    'Return a token-budgeted repository directory & exported symbol map (respects .gitignore). Use before scanning files to locate relevant modules fast.',
+    {
+      focus: z.array(z.string()).optional().describe('Optional directory or file prefixes to prioritize, e.g. ["src/views/orders"].'),
+      tokenBudget: z.number().optional().describe('Approximate token budget (default 1200).'),
+      maxDepth: z.number().optional().describe('Max directory depth (default 6).'),
+    },
+    async ({ focus, tokenBudget, maxDepth }) => {
+      const res = await client.call<{ compactText: string }>('get_repo_map', {
+        focus,
+        tokenBudget,
+        maxDepth,
+        caller,
+      });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  server.tool(
+    'read_code_skeleton',
+    'Read a compact structural skeleton of a TS/JS/Vue/Rust file (strips implementation bodies, preserves imports, types, props/emits, and signatures with line numbers).',
+    {
+      file: z.string().describe('Relative or absolute path to the source file.'),
+    },
+    async ({ file }) => {
+      const res = await client.call<{ compactText: string }>('read_code_skeleton', {
+        file,
+        caller,
+      });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  }
+
+  // 2.78 提测回归清单（纯静态汇总 git diff + 已完成待办 + 任务包）
+  server.tool(
+    'generate_release_notes',
+    'Generate a clean QA handoff / release regression checklist in Markdown from git diff, completed workspace todos, and archived task packets.',
+    { baseRef: z.string().optional().describe('Optional git base ref, e.g. origin/main or v2.3.0.') },
+    async ({ baseRef }) => {
+      const res = await client.call<{ markdown: string }>('generate_release_notes', { baseRef, caller });
+      return { content: [{ type: 'text', text: res.markdown }] };
+    },
+  );
+
+  // 2.8 工作区人类待办队列（主动查询“还有什么没做”或被动看到待办提示后拉取，含本地截图附件路径）
+  if (isEnabled('todos')) {
+  server.tool(
+    'list_todos',
+    'List deferred human tasks queued for this workspace (distinct from AI memory). Call this when the user asks what is left to do, or when you see a [Workspace Todos: N pending] nudge.',
+    { status: z.enum(['all', 'pending', 'in-progress', 'done']).optional() },
+    async ({ status }) => {
+      const res = await client.call<{ compactText: string }>('list_todos', { status: status ?? 'all', caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  server.tool(
+    'add_todo',
+    'Add a new deferred human task to the current workspace todo queue.',
+    {
+      title: z.string().describe('Short task title.'),
+      note: z.string().optional().describe('Optional details or context.'),
+      priority: z.enum(['high', 'normal']).optional(),
+    },
+    async ({ title, note, priority }) => {
+      const res = await client.call<{ id: string; title: string }>('add_todo', { title, note, priority, caller });
+      return { content: [{ type: 'text', text: `OK: added ${res.id} ${res.title}` }] };
+    },
+  );
+
+  server.tool(
+    'update_todo',
+    'Edit an existing workspace todo (title, note, priority, or status).',
+    {
+      id: z.string().describe('Todo ID, e.g. T-01.'),
+      title: z.string().optional(),
+      note: z.string().optional(),
+      priority: z.enum(['high', 'normal']).optional(),
+      status: z.enum(['pending', 'in-progress', 'done']).optional(),
+    },
+    async ({ id, title, note, priority, status }) => {
+      const res = await client.call<{ id: string; status: string }>('update_todo', { id, title, note, priority, status, caller });
+      return { content: [{ type: 'text', text: `OK: updated ${res.id} (${res.status})` }] };
+    },
+  );
+
+  server.tool(
+    'delete_todo',
+    'Delete a workspace todo by ID.',
+    { id: z.string().describe('Todo ID, e.g. T-01.') },
+    async ({ id }) => {
+      await client.call('delete_todo', { id, caller });
+      return { content: [{ type: 'text', text: `OK: deleted ${id}` }] };
+    },
+  );
+
+  server.tool(
+    'update_todo_status',
+    'Mark a workspace todo as in-progress or done after confirming with the user and completing it.',
+    {
+      id: z.string().describe('Todo ID, e.g. T-01.'),
+      status: z.enum(['pending', 'in-progress', 'done']),
+    },
+    async ({ id, status }) => {
+      const res = await client.call<{ id: string; status: string }>('update_todo_status', { id, status, caller });
+      return { content: [{ type: 'text', text: `OK: ${res.id} -> ${res.status}` }] };
+    },
+  );
+
+  }
+
+  // 3. 守护进程健康状态查询
+  server.tool(
+    'get_daemon_status',
+    'Inspect Quiteer Loom Daemon status, active engines, shadow workspace path, and diagnostic summary.',
+    {},
+    async () => {
+      try {
+        const health = await client.health();
+        return { content: [{ type: 'text', text: JSON.stringify(health, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Daemon not running: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    'run_shadow_build',
+    'Run an isolated shadow build into the shadow cache directory (Phase 2).',
+    { mode: z.string().optional() },
+    async ({ mode }) => {
+      const res = await client.call('run_shadow_build', { mode, caller });
+      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+    },
+  );
+
+  server.tool(
+    'get_runtime_logs',
+    'Retrieve clean error and crash stacks from the isolated Shadow Dev ring buffer (Phase 3).',
+    { lines: z.number().int().min(1).max(500).optional() },
+    async ({ lines }) => {
+      const res = await client.call('get_runtime_logs', { lines, caller });
+      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+    },
+  );
+
+  return server;
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const projectRoot =
+    parseArgValue(argv, '--project') ?? process.env.SHADOW_TOOLCHAIN_PROJECT ?? process.cwd();
+  const caller =
+    (parseArgValue(argv, '--agent') as AgentCaller | undefined) ??
+    (process.env.SHADOW_AGENT as AgentCaller | undefined) ??
+    'unknown';
+  const server = createShadowMcpServer(projectRoot, caller);
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'))) {
+  void main();
+}

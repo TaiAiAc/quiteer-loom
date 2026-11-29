@@ -1,0 +1,33 @@
+{
+  "name": "@shadow/module-toolchain",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "shadow-daemon": "./dist/cli/daemon-cli.js",
+    "shadow-check-node": "./dist/cli/shadow-check.js",
+    "shadow-mcp": "./dist/mcp/server.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsx --test test/**/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@shadow/protocol": "0.1.0",
+    "chokidar": "^4.0.3",
+    "zod": "^3.24.2",
+    "oxlint": "^1.0.0",
+    "@oxlint/migrate": "^1.0.0"
+  },
+  "optionalDependencies": {
+    "oxfmt": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.8.0"
+  }
+}

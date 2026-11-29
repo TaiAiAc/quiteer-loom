@@ -1,0 +1,852 @@
+mod repo_map;
+
+use shadow_core::ipc::send_ndjson_request;
+use shadow_core::json::{escape_json_string, parse_json};
+use shadow_core::workspace::resolve_workspace_endpoint;
+use std::collections::HashSet;
+use std::env;
+use std::io::{self, IsTerminal, Read};
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(PartialEq, Eq)]
+enum Subcommand {
+    Check,
+    Context,
+    Status,
+    Impact,
+    IpcCheck,
+    Snapshot,
+    Task,
+    Sources,
+    Pull,
+    Todo,
+    Map,
+    Skim,
+    ReleaseNotes,
+    Guard,
+    Bootstrap,
+    Help,
+}
+
+struct CliOptions {
+    subcommand: Subcommand,
+    project_root: String,
+    cache_dir: Option<String>,
+    files: Vec<String>,
+    fresh_lint: bool,
+    strict: bool,
+    json_output: bool,
+    error_exit_code: u8,
+    caller: String,
+    focus: Vec<String>,
+    budget: usize,
+    max_depth: usize,
+}
+
+fn print_agent_help() {
+    println!(
+        "shadow-check (Quiteer Loom Agent CLI)
+Usage:
+  shadow-check [check] [files...] [--fresh] [--agent <name>] [--project <dir>] [--json]
+  shadow-check context [--agent <name>] [--project <dir>] [--json]
+  shadow-check status  [--project <dir>] [--json]
+  shadow-check impact <file> [--agent <name>] [--project <dir>]
+  shadow-check ipc-check [--agent <name>] [--project <dir>]
+  shadow-check snapshot [label] [--agent <name>] [--project <dir>]
+  shadow-check task [task-id] [--agent <name>] [--project <dir>]
+  shadow-check sources [--agent <name>] [--project <dir>]
+  shadow-check pull <alias-or-keyword> [--agent <name>] [--project <dir>]
+  shadow-check map [--focus <dir>] [--budget <tokens>] [--depth <n>] [--project <dir>]
+  shadow-check skim <file> [--project <dir>]
+  shadow-check release-notes [base-ref] [--project <dir>]
+  shadow-check guard                     (PreToolUse Hook: redirect slow eslint/vue-tsc to shadow-check)
+  shadow-check bootstrap [--project <dir>] (SessionStart Hook: inject compact workspace sources & todos)
+  shadow-check todo [done <T-01> | add <title> | rm <T-01>] [--agent <name>] [--project <dir>]
+
+Subcommands (designed for AI Coding Agents — ultra-compact plain-text output):
+  check    Query aggregated oxlint + TS 7.1/vue-tsc diagnostics (default; reads Hook JSON from stdin)
+  context  Print host project stack, key dependency versions, path aliases, and scripts
+  status    Print 1-line daemon & engine health summary
+  impact    List exported symbols and all files importing <file>
+  ipc-check Verify Electron/Tauri frontend invoke() vs backend handlers
+  snapshot  Save a non-intrusive Git safety snapshot before refactoring
+  task      List or read plugin-materialized Agent task packets (task.md + local screenshots)"
+    );
+}
+
+fn parse_cli_args() -> CliOptions {
+    let mut project_root = env::var("SHADOW_TOOLCHAIN_PROJECT").unwrap_or_else(|_| {
+        env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| ".".to_string())
+    });
+    let mut cache_dir: Option<String> = None;
+    let mut files = Vec::new();
+    let mut fresh_lint = false;
+    let mut strict = false;
+    let mut json_output = false;
+    let mut error_exit_code: u8 = 2;
+    let mut caller = env::var("SHADOW_AGENT").unwrap_or_else(|_| "hook-cli".to_string());
+    let mut focus: Vec<String> = Vec::new();
+    let mut budget: usize = 1200;
+    let mut max_depth: usize = 6;
+    let mut subcommand = Subcommand::Check;
+
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut i = 0;
+
+    if let Some(first) = args.first() {
+        match first.as_str() {
+            "check" => {
+                subcommand = Subcommand::Check;
+                i = 1;
+            }
+            "context" => {
+                subcommand = Subcommand::Context;
+                i = 1;
+            }
+            "status" => {
+                subcommand = Subcommand::Status;
+                i = 1;
+            }
+            "impact" => {
+                subcommand = Subcommand::Impact;
+                i = 1;
+            }
+            "ipc-check" => {
+                subcommand = Subcommand::IpcCheck;
+                i = 1;
+            }
+            "snapshot" => {
+                subcommand = Subcommand::Snapshot;
+                i = 1;
+            }
+            "task" => {
+                subcommand = Subcommand::Task;
+                i = 1;
+            }
+            "sources" => {
+                subcommand = Subcommand::Sources;
+                i = 1;
+            }
+            "pull" => {
+                subcommand = Subcommand::Pull;
+                i = 1;
+            }
+            "todo" => {
+                subcommand = Subcommand::Todo;
+                i = 1;
+            }
+            "map" => {
+                subcommand = Subcommand::Map;
+                i = 1;
+            }
+            "skim" => {
+                subcommand = Subcommand::Skim;
+                i = 1;
+            }
+            "release-notes" => {
+                subcommand = Subcommand::ReleaseNotes;
+                i = 1;
+            }
+            "guard" => {
+                subcommand = Subcommand::Guard;
+                i = 1;
+            }
+            "bootstrap" => {
+                subcommand = Subcommand::Bootstrap;
+                i = 1;
+            }
+            "--help" | "-h" | "help" => {
+                subcommand = Subcommand::Help;
+                i = 1;
+            }
+            _ => {}
+        }
+    }
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project" if i + 1 < args.len() => {
+                i += 1;
+                project_root = args[i].clone();
+            }
+            "--cache-dir" if i + 1 < args.len() => {
+                i += 1;
+                cache_dir = Some(args[i].clone());
+            }
+            "--agent" if i + 1 < args.len() => {
+                i += 1;
+                caller = args[i].clone();
+            }
+            "--fresh" => fresh_lint = true,
+            "--strict" => strict = true,
+            "--focus" if i + 1 < args.len() => {
+                i += 1;
+                focus.push(args[i].clone());
+            }
+            "--budget" if i + 1 < args.len() => {
+                i += 1;
+                if let Ok(n) = args[i].parse::<usize>() {
+                    budget = n;
+                }
+            }
+            "--depth" if i + 1 < args.len() => {
+                i += 1;
+                if let Ok(n) = args[i].parse::<usize>() {
+                    max_depth = n;
+                }
+            }
+            "--json" => json_output = true,
+            "--help" | "-h" => subcommand = Subcommand::Help,
+            "--exit-code" if i + 1 < args.len() => {
+                i += 1;
+                if let Ok(code) = args[i].parse::<u8>() {
+                    error_exit_code = code;
+                }
+            }
+            other if !other.starts_with('-') => {
+                files.push(other.to_string());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    CliOptions {
+        subcommand,
+        project_root,
+        cache_dir,
+        files,
+        fresh_lint,
+        strict,
+        json_output,
+        error_exit_code,
+        caller,
+        focus,
+        budget,
+        max_depth,
+    }
+}
+
+/// 从 Codex `apply_patch` 或标准 unified diff 文本中提取被修改的文件路径
+fn extract_files_from_patch_text(patch: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for line in patch.lines() {
+        let trimmed = line.trim();
+        for prefix in [
+            "*** Update File:",
+            "*** Add File:",
+            "*** Move to:",
+            "+++ b/",
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let candidate = rest.trim();
+                if !candidate.is_empty() && candidate != "/dev/null" {
+                    files.push(candidate.to_string());
+                }
+            }
+        }
+    }
+    files
+}
+
+fn extract_files_from_hook_payload(raw_stdin: &str) -> Vec<String> {
+    let trimmed = raw_stdin.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(val) = parse_json(trimmed) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_unique = |s: &str| {
+        let s = s.trim();
+        if !s.is_empty() && seen.insert(s.to_string()) {
+            out.push(s.to_string());
+        }
+    };
+
+    for key in ["file_path", "path", "target_file"] {
+        if let Some(s) = val.get(key).and_then(|v| v.as_str()) {
+            push_unique(s);
+        }
+    }
+    if let Some(tool_input) = val.get("tool_input") {
+        for key in ["file_path", "path", "target_file", "TargetFile"] {
+            if let Some(s) = tool_input.get(key).and_then(|v| v.as_str()) {
+                push_unique(s);
+            }
+        }
+        for patch_key in ["patch", "input", "diff"] {
+            if let Some(patch_str) = tool_input.get(patch_key).and_then(|v| v.as_str()) {
+                for f in extract_files_from_patch_text(patch_str) {
+                    push_unique(&f);
+                }
+            }
+        }
+    }
+    if let Some(patch_str) = val.get("patch").and_then(|v| v.as_str()) {
+        for f in extract_files_from_patch_text(patch_str) {
+            push_unique(&f);
+        }
+    }
+    if let Some(arr) = val.get("files").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                push_unique(s);
+            }
+        }
+    }
+
+    out
+}
+
+fn read_stdin_if_piped() -> String {
+    if io::stdin().is_terminal() {
+        return String::new();
+    }
+    let mut buf = String::new();
+    let _ = io::stdin().read_to_string(&mut buf);
+    buf
+}
+
+fn make_request_id(suffix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("rs-{}-{}", nanos, suffix)
+}
+
+fn encode_string_array(items: &[String]) -> String {
+    let escaped: Vec<String> = items.iter().map(|s| escape_json_string(s)).collect();
+    format!("[{}]", escaped.join(","))
+}
+
+fn build_trigger_lint_req(files: &[String], caller: &str) -> String {
+    format!(
+        r#"{{"id":{},"method":"trigger_lint","params":{{"files":{},"caller":{}}}}}"#,
+        escape_json_string(&make_request_id("lint")),
+        encode_string_array(files),
+        escape_json_string(caller)
+    )
+}
+
+fn build_get_diagnostics_req(files: &[String], caller: &str) -> String {
+    let id = escape_json_string(&make_request_id("diag"));
+    let c = escape_json_string(caller);
+    if files.is_empty() {
+        format!(
+            r#"{{"id":{},"method":"get_diagnostics","params":{{"includeCompactText":true,"caller":{}}}}}"#,
+            id, c
+        )
+    } else {
+        format!(
+            r#"{{"id":{},"method":"get_diagnostics","params":{{"files":{},"includeCompactText":true,"caller":{}}}}}"#,
+            id,
+            encode_string_array(files),
+            c
+        )
+    }
+}
+
+fn run_context_cmd(socket_path: &str, caller: &str, json_output: bool, strict: bool) -> ExitCode {
+    let req = format!(
+        r#"{{"id":{},"method":"get_project_context","params":{{"caller":{}}}}}"#,
+        escape_json_string(&make_request_id("ctx")),
+        escape_json_string(caller)
+    );
+    let raw = match send_ndjson_request(socket_path, &req) {
+        Ok(r) => r,
+        Err(e) => return handle_unreachable(strict, &e),
+    };
+    if json_output {
+        println!("{}", raw);
+        return ExitCode::SUCCESS;
+    }
+    if let Ok(v) = parse_json(&raw) {
+        if let Some(text) = v
+            .get("result")
+            .and_then(|r| r.get("compactText"))
+            .and_then(|t| t.as_str())
+        {
+            println!("{}", text);
+            return ExitCode::SUCCESS;
+        }
+    }
+    eprintln!("[shadow-check] Failed to parse project context response");
+    ExitCode::from(1)
+}
+
+fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, strict: bool) -> ExitCode {
+    let raw = match send_ndjson_request(socket_path, req) {
+        Ok(r) => r,
+        Err(e) => return handle_unreachable(strict, &e),
+    };
+    if json_output {
+        println!("{}", raw);
+        return ExitCode::SUCCESS;
+    }
+    if let Ok(v) = parse_json(&raw) {
+        if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+            let msg = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()).unwrap_or("Daemon error");
+            eprintln!("[shadow-check] {}", msg);
+            return ExitCode::from(1);
+        }
+        if let Some(text) = v.get("result").and_then(|r| r.get("compactText")).and_then(|t| t.as_str()) {
+            println!("{}", text);
+            return ExitCode::SUCCESS;
+        }
+    }
+    println!("{}", raw);
+    ExitCode::SUCCESS
+}
+
+fn run_status_cmd(socket_path: &str, json_output: bool) -> ExitCode {
+    let req = format!(
+        r#"{{"id":{},"method":"health"}}"#,
+        escape_json_string(&make_request_id("status"))
+    );
+    let raw = match send_ndjson_request(socket_path, &req) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("OFFLINE ({})", e);
+            return ExitCode::from(1);
+        }
+    };
+    if json_output {
+        println!("{}", raw);
+        return ExitCode::SUCCESS;
+    }
+    if let Ok(v) = parse_json(&raw) {
+        if let Some(r) = v.get("result") {
+            let pid = r.get("pid").and_then(|x| x.as_u64()).unwrap_or(0);
+            let hash = r.get("projectHash").and_then(|x| x.as_str()).unwrap_or("-");
+            let errs = r
+                .get("summary")
+                .and_then(|s| s.get("errorCount"))
+                .and_then(|n| n.as_u64())
+                .unwrap_or(0);
+            let warns = r
+                .get("summary")
+                .and_then(|s| s.get("warningCount"))
+                .and_then(|n| n.as_u64())
+                .unwrap_or(0);
+            let lint_st = r
+                .get("engines")
+                .and_then(|e| e.get("lint"))
+                .and_then(|l| l.get("status"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("unknown");
+            let ts_name = r
+                .get("engines")
+                .and_then(|e| e.get("typecheck"))
+                .and_then(|t| t.get("name"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("ts7");
+            let ts_st = r
+                .get("engines")
+                .and_then(|e| e.get("typecheck"))
+                .and_then(|t| t.get("status"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("unknown");
+            println!(
+                "OK pid={} hash={} lint=oxlint({}) typecheck={}({}) errors={} warnings={}",
+                pid, hash, lint_st, ts_name, ts_st, errs, warns
+            );
+            return ExitCode::SUCCESS;
+        }
+    }
+    println!("{}", raw);
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let opts = parse_cli_args();
+    if opts.subcommand == Subcommand::Map {
+        let out = repo_map::generate_repo_map(
+            &opts.project_root,
+            &opts.focus,
+            opts.budget,
+            opts.max_depth,
+        );
+        if opts.json_output {
+            println!(r#"{{"ok":true,"compactText":{}}}"#, escape_json_string(&out));
+        } else {
+            println!("{}", out);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if opts.subcommand == Subcommand::Skim {
+        let Some(target) = opts.files.first() else {
+            eprintln!("Usage: shadow-check skim <file> [--project <dir>]");
+            return ExitCode::from(1);
+        };
+        match repo_map::skim_file_skeleton(&opts.project_root, target) {
+            Ok(out) => {
+                if opts.json_output {
+                    println!(r#"{{"ok":true,"compactText":{}}}"#, escape_json_string(&out));
+                } else {
+                    println!("{}", out);
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("[shadow-check] {}", err);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    if opts.subcommand == Subcommand::ReleaseNotes {
+        let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
+        let base_part = opts
+            .files
+            .first()
+            .map(|b| format!(r#","baseRef":{}"#, escape_json_string(b)))
+            .unwrap_or_default();
+        let req = format!(
+            r#"{{"id":{},"method":"generate_release_notes","params":{{"caller":{}{}}}}}"#,
+            escape_json_string(&next_request_id()),
+            escape_json_string(&opts.caller),
+            base_part
+        );
+        match send_ndjson_request(&ep.socket_path, &req) {
+            Ok(raw) => {
+                if opts.json_output {
+                    println!("{}", raw);
+                } else if let Ok(v) = parse_json(&raw) {
+                    if let Some(md) = v.get("result").and_then(|r| r.get("markdown")).and_then(|m| m.as_str()) {
+                        println!("{}", md);
+                    }
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => return handle_unreachable(opts.strict, &err),
+        }
+    }
+
+    if opts.subcommand == Subcommand::Guard {
+        let mut stdin_buf = String::new();
+        if !io::stdin().is_terminal() {
+            let _ = io::stdin().read_to_string(&mut stdin_buf);
+        }
+        let lower = stdin_buf.to_lowercase();
+        let redundant = [
+            "npm run lint",
+            "pnpm lint",
+            "pnpm run lint",
+            "yarn lint",
+            "npx eslint",
+            "npx vue-tsc",
+            "vue-tsc --noemit",
+            "tsc --noemit",
+        ];
+        if redundant.iter().any(|pat| lower.contains(pat)) {
+            eprintln!("[Quiteer Loom Guard] Skip slow full lint/tsc; use `shadow-check --fresh` or MCP `get_diagnostics` instead.");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if opts.subcommand == Subcommand::Bootstrap {
+        let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
+        let src_req = format!(
+            r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
+            escape_json_string(&next_request_id()),
+            escape_json_string(&opts.caller)
+        );
+        let todo_req = format!(
+            r#"{{"id":{},"method":"list_todos","params":{{"status":"pending","caller":{}}}}}"#,
+            escape_json_string(&next_request_id()),
+            escape_json_string(&opts.caller)
+        );
+        let mut lines = vec![
+            "[Quiteer Loom · Workspace Session Bound (0-intrusion)]".to_string(),
+            "- Explore code: prefer `shadow-check map --focus <dir>` / `skim <file>` (or MCP get_repo_map / read_code_skeleton).".to_string(),
+            "- After edits: PostToolUse hook runs `shadow-check --fresh`; before QA handoff use `generate_release_notes`.".to_string(),
+        ];
+        if let Ok(raw) = send_ndjson_request(&ep.socket_path, &src_req) {
+            if let Ok(v) = parse_json(&raw) {
+                if let Some(txt) = v.get("result").and_then(|r| r.get("compactText")).and_then(|t| t.as_str()) {
+                    if !txt.trim().is_empty() {
+                        lines.push(txt.trim().to_string());
+                    }
+                }
+            }
+        }
+        if let Ok(raw) = send_ndjson_request(&ep.socket_path, &todo_req) {
+            if let Ok(v) = parse_json(&raw) {
+                if let Some(txt) = v.get("result").and_then(|r| r.get("compactText")).and_then(|t| t.as_str()) {
+                    if !txt.trim().is_empty() && !txt.contains("0 items") {
+                        lines.push(txt.trim().to_string());
+                    }
+                }
+            }
+        }
+        println!("{}", lines.join("
+"));
+        return ExitCode::SUCCESS;
+    }
+
+    if opts.subcommand == Subcommand::Help {
+        print_agent_help();
+        return ExitCode::SUCCESS;
+    }
+
+    let endpoint = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
+
+    if opts.subcommand == Subcommand::Status {
+        return run_status_cmd(&endpoint.socket_path, opts.json_output);
+    }
+    if opts.subcommand == Subcommand::Impact {
+        let Some(file) = opts.files.first() else {
+            eprintln!("Usage: shadow-check impact <file>");
+            return ExitCode::from(1);
+        };
+        let req = format!(
+            r#"{{"id":{},"method":"get_file_impact","params":{{"file":{},"caller":{}}}}}"#,
+            escape_json_string(&make_request_id("impact")),
+            escape_json_string(file),
+            escape_json_string(&opts.caller)
+        );
+        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+    }
+    if opts.subcommand == Subcommand::IpcCheck {
+        let req = format!(
+            r#"{{"id":{},"method":"check_ipc_bridge","params":{{"caller":{}}}}}"#,
+            escape_json_string(&make_request_id("ipc")),
+            escape_json_string(&opts.caller)
+        );
+        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+    }
+    if opts.subcommand == Subcommand::Snapshot {
+        let label = opts.files.first().map(|s| s.as_str()).unwrap_or("agent-snapshot");
+        let req = format!(
+            r#"{{"id":{},"method":"create_snapshot","params":{{"label":{},"caller":{}}}}}"#,
+            escape_json_string(&make_request_id("snap")),
+            escape_json_string(label),
+            escape_json_string(&opts.caller)
+        );
+        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+    }
+    if opts.subcommand == Subcommand::Task {
+        if let Some(task_id) = opts.files.first() {
+            let req = format!(
+                r#"{{"id":{},"method":"get_task_packet","params":{{"taskId":{},"caller":{}}}}}"#,
+                escape_json_string(&make_request_id("task")),
+                escape_json_string(task_id),
+                escape_json_string(&opts.caller)
+            );
+            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        } else {
+            let req = format!(
+                r#"{{"id":{},"method":"list_tasks","params":{{"caller":{}}}}}"#,
+                escape_json_string(&make_request_id("tasks")),
+                escape_json_string(&opts.caller)
+            );
+            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        }
+    }
+    if opts.subcommand == Subcommand::Sources {
+        let req = format!(
+            r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
+            escape_json_string(&make_request_id("sources")),
+            escape_json_string(&opts.caller)
+        );
+        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+    }
+    if opts.subcommand == Subcommand::Pull {
+        let Some(query) = opts.files.first() else {
+            eprintln!("Usage: shadow-check pull <alias-or-keyword>");
+            return ExitCode::from(1);
+        };
+        let req = format!(
+            r#"{{"id":{},"method":"pull_source","params":{{"query":{},"caller":{}}}}}"#,
+            escape_json_string(&make_request_id("pull")),
+            escape_json_string(query),
+            escape_json_string(&opts.caller)
+        );
+        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+    }
+    if opts.subcommand == Subcommand::Todo {
+        let first = opts.files.first().map(|s| s.as_str());
+        if first == Some("rm") || first == Some("delete") {
+            let Some(id) = opts.files.get(1) else {
+                eprintln!("Usage: shadow-check todo rm <T-01>");
+                return ExitCode::from(1);
+            };
+            let req = format!(
+                r#"{{"id":{},"method":"delete_todo","params":{{"id":{}}}}}"#,
+                escape_json_string(&make_request_id("todo")),
+                escape_json_string(id)
+            );
+            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        }
+        if first == Some("done") {
+            let Some(id) = opts.files.get(1) else {
+                eprintln!("Usage: shadow-check todo done <T-01>");
+                return ExitCode::from(1);
+            };
+            let req = format!(
+                r#"{{"id":{},"method":"update_todo_status","params":{{"id":{},"status":"done","caller":{}}}}}"#,
+                escape_json_string(&make_request_id("todo")),
+                escape_json_string(id),
+                escape_json_string(&opts.caller)
+            );
+            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        }
+        if first == Some("add") {
+            let title = opts.files.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
+            if title.is_empty() {
+                eprintln!("Usage: shadow-check todo add <title>");
+                return ExitCode::from(1);
+            }
+            let req = format!(
+                r#"{{"id":{},"method":"add_todo","params":{{"title":{}}}}}"#,
+                escape_json_string(&make_request_id("todo")),
+                escape_json_string(&title)
+            );
+            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        }
+        let req = format!(
+            r#"{{"id":{},"method":"list_todos","params":{{"status":"all","caller":{}}}}}"#,
+            escape_json_string(&make_request_id("todo")),
+            escape_json_string(&opts.caller)
+        );
+        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+    }
+    if opts.subcommand == Subcommand::Context {
+        return run_context_cmd(
+            &endpoint.socket_path,
+            &opts.caller,
+            opts.json_output,
+            opts.strict,
+        );
+    }
+
+    // Default: check
+    let raw_stdin = read_stdin_if_piped();
+    let effective_caller = if opts.caller == "hook-cli" && raw_stdin.contains("apply_patch") {
+        "codex".to_string()
+    } else {
+        opts.caller.clone()
+    };
+    let stdin_files = extract_files_from_hook_payload(&raw_stdin);
+
+    let mut target_files = Vec::new();
+    let mut seen = HashSet::new();
+    for f in opts.files.into_iter().chain(stdin_files.into_iter()) {
+        if seen.insert(f.clone()) {
+            target_files.push(f);
+        }
+    }
+
+    if opts.fresh_lint && !target_files.is_empty() {
+        let lint_req = build_trigger_lint_req(&target_files, &effective_caller);
+        if let Err(err) = send_ndjson_request(&endpoint.socket_path, &lint_req) {
+            return handle_unreachable(opts.strict, &err);
+        }
+    }
+
+    let diag_req = build_get_diagnostics_req(&target_files, &effective_caller);
+    let raw_resp = match send_ndjson_request(&endpoint.socket_path, &diag_req) {
+        Ok(resp) => resp,
+        Err(err) => return handle_unreachable(opts.strict, &err),
+    };
+
+    if opts.json_output {
+        println!("{}", raw_resp);
+    }
+
+    let parsed = match parse_json(&raw_resp) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("[shadow-check] Invalid daemon response: {}", err);
+            return ExitCode::from(if opts.strict { 1 } else { 0 });
+        }
+    };
+
+    if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let msg = parsed
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("Unknown daemon error");
+        eprintln!("[shadow-check] Daemon error: {}", msg);
+        return ExitCode::from(if opts.strict { 1 } else { 0 });
+    }
+
+    let result = parsed.get("result");
+    let error_count = result
+        .and_then(|r| r.get("summary"))
+        .and_then(|s| s.get("errorCount"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0);
+    let diag_count = result
+        .and_then(|r| r.get("diagnostics"))
+        .and_then(|d| d.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+
+    if !opts.json_output && diag_count > 0 {
+        if let Some(text) = result.and_then(|r| r.get("compactText")).and_then(|t| t.as_str()) {
+            if !text.is_empty() && text != "OK: 0 diagnostics" {
+                eprintln!("{}", text);
+            }
+        }
+    }
+
+    if error_count > 0 {
+        ExitCode::from(opts.error_exit_code)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn handle_unreachable(strict: bool, err: &str) -> ExitCode {
+    if strict {
+        eprintln!("[shadow-check] Daemon unavailable: {}", err);
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_claude_code_hook_file_path() {
+        let payload = r#"{"tool_name":"Edit","tool_input":{"file_path":"src/App.vue"}}"#;
+        assert_eq!(
+            extract_files_from_hook_payload(payload),
+            vec!["src/App.vue".to_string()]
+        );
+    }
+
+    #[test]
+    fn extracts_codex_apply_patch_paths() {
+        let payload = r#"{"tool_name":"apply_patch","tool_input":{"input":"*** Begin Patch\n*** Update File: src/App.vue\n@@\n*** Add File: src/utils/new.ts\n*** End Patch"}}"#;
+        assert_eq!(
+            extract_files_from_hook_payload(payload),
+            vec!["src/App.vue".to_string(), "src/utils/new.ts".to_string()]
+        );
+    }
+
+    #[test]
+    fn builds_valid_get_diagnostics_ndjson() {
+        let req = build_get_diagnostics_req(&["src/App.vue".to_string()], "codex");
+        let parsed = parse_json(&req).expect("request must be valid json");
+        assert_eq!(
+            parsed.get("method").and_then(|m| m.as_str()),
+            Some("get_diagnostics")
+        );
+    }
+}
