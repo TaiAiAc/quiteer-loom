@@ -1,11 +1,27 @@
 #!/usr/bin/env sh
 # 一键安装 Quiteer Loom 的 Rust 原生 shadow-check CLI（macOS / Linux）
-# 用法：SHADOW_REPO="TaiAiAc/quiteer-loom" sh install-cli.sh
+# 支持附加参数：--setup（安装后自动配置本机 AI 工具）与 --ui（安装后拉起桌面工作台）
+# 用法：curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh | sh -s -- --setup
 
 set -eu
 
 REPO="${SHADOW_REPO:-TaiAiAc/quiteer-loom}"
 INSTALL_DIR="${SHADOW_INSTALL_DIR:-$HOME/.local/bin}"
+AUTO_SETUP=0
+AUTO_UI=0
+PROJECT_DIR="$(pwd)"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --setup) AUTO_SETUP=1 ;;
+    --ui) AUTO_UI=1 ;;
+    --project)
+      shift
+      PROJECT_DIR="${1:-$(pwd)}"
+      ;;
+  esac
+  shift
+done
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -33,6 +49,15 @@ mv "${TMP_DIR}/shadow-check" "${INSTALL_DIR}/shadow-check"
 chmod +x "${INSTALL_DIR}/shadow-check"
 
 echo "安装完成: ${INSTALL_DIR}/shadow-check"
+
+if [ "$AUTO_SETUP" = "1" ]; then
+  "${INSTALL_DIR}/shadow-check" setup all --project "$PROJECT_DIR"
+fi
+
+if [ "$AUTO_UI" = "1" ]; then
+  "${INSTALL_DIR}/shadow-check" ui --project "$PROJECT_DIR"
+fi
+
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *) echo "提示: 请将 ${INSTALL_DIR} 加入你的 PATH（例如 export PATH=\"\$HOME/.local/bin:\$PATH\"）" ;;
