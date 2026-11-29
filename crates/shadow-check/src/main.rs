@@ -26,6 +26,8 @@ enum Subcommand {
     ReleaseNotes,
     Guard,
     Bootstrap,
+    Locks,
+    Overlaps,
     Help,
 }
 
@@ -156,6 +158,14 @@ fn parse_cli_args() -> CliOptions {
             }
             "bootstrap" => {
                 subcommand = Subcommand::Bootstrap;
+                i = 1;
+            }
+            "locks" => {
+                subcommand = Subcommand::Locks;
+                i = 1;
+            }
+            "overlaps" => {
+                subcommand = Subcommand::Overlaps;
                 i = 1;
             }
             "--help" | "-h" | "help" => {
@@ -551,6 +561,32 @@ fn main() -> ExitCode {
             eprintln!("[Quiteer Loom Guard] Skip slow full lint/tsc; use `shadow-check --fresh` or MCP `get_diagnostics` instead.");
             return ExitCode::from(2);
         }
+        // v0.2.0 跨会话文件互斥锁校验：若目标文件被其他活跃会话锁定，毫秒级硬拦截（退出码 2）
+        let target_files = extract_files_from_hook_payload(&stdin_buf);
+        if !target_files.is_empty() {
+            let session_id = env::var("SHADOW_SESSION_ID")
+                .or_else(|_| env::var("CODEX_THREAD_ID"))
+                .or_else(|_| env::var("CLAUDE_SESSION_ID"))
+                .unwrap_or_else(|_| opts.caller.clone());
+            let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
+            let req = format!(
+                r#"{{"id":{},"method":"acquire_file_locks","params":{{"sessionId":{},"caller":{},"files":{}}}}}"#,
+                escape_json_string(&make_request_id("lockacq")),
+                escape_json_string(&session_id),
+                escape_json_string(&opts.caller),
+                encode_string_array(&target_files)
+            );
+            if let Ok(raw) = send_ndjson_request(&ep.socket_path, &req) {
+                if let Ok(v) = parse_json(&raw) {
+                    if v.get("result").and_then(|r| r.get("ok")).and_then(|b| b.as_bool()) == Some(false) {
+                        if let Some(msg) = v.get("result").and_then(|r| r.get("compactText")).and_then(|s| s.as_str()) {
+                            eprintln!("{}", msg);
+                        }
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -592,6 +628,38 @@ fn main() -> ExitCode {
         println!("{}", lines.join("
 "));
         return ExitCode::SUCCESS;
+    }
+
+    if opts.subcommand == Subcommand::Locks {
+        let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
+        let first = opts.files.first().map(|s| s.as_str());
+        if first == Some("unlock") {
+            let file_arg = opts.files.get(1);
+            let params = match file_arg {
+                Some(f) => format!(r#"{{"file":{}}}"#, escape_json_string(f)),
+                None => r#"{"all":true}"#.to_string(),
+            };
+            let req = format!(
+                r#"{{"id":{},"method":"release_file_locks","params":{}}}"#,
+                escape_json_string(&make_request_id("unlock")),
+                params
+            );
+            return run_simple_compact_cmd(&ep.socket_path, &req, opts.json_output, opts.strict);
+        }
+        let req = format!(
+            r#"{{"id":{},"method":"list_file_locks","params":{{}}}}"#,
+            escape_json_string(&make_request_id("locks"))
+        );
+        return run_simple_compact_cmd(&ep.socket_path, &req, opts.json_output, opts.strict);
+    }
+
+    if opts.subcommand == Subcommand::Overlaps {
+        let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
+        let req = format!(
+            r#"{{"id":{},"method":"scan_branch_overlaps","params":{{}}}}"#,
+            escape_json_string(&make_request_id("overlaps"))
+        );
+        return run_simple_compact_cmd(&ep.socket_path, &req, opts.json_output, opts.strict);
     }
 
     if opts.subcommand == Subcommand::Help {

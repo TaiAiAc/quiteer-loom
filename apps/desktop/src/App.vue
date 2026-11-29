@@ -57,6 +57,11 @@ import {
   startRealFeishuQrLogin,
   logoutFeishu,
   type FeishuSessionState,
+  queryFileLocks,
+  unlockFileLock,
+  queryBranchOverlaps,
+  type FileLockEntry,
+  type BranchOverlapEntry,
   type RuntimePrereqs,
   type StartupSelfCheckResult,
   type WorkspaceTodoItem,
@@ -570,6 +575,29 @@ const feishuQrModalOpen = ref(false);
 async function refreshFeishuSession(): Promise<void> {
   feishuSession.value = await getFeishuSessionStatus();
 }
+const fileLocks = ref<FileLockEntry[]>([]);
+const branchOverlaps = ref<BranchOverlapEntry[]>([]);
+async function refreshShieldState(): Promise<void> {
+  const [locks, overlaps] = await Promise.all([
+    queryFileLocks(projectRoot.value),
+    queryBranchOverlaps(projectRoot.value),
+  ]);
+  fileLocks.value = locks;
+  branchOverlaps.value = overlaps;
+}
+function handleForceUnlock(file?: string, all = false): void {
+  requestConfirm({
+    title: all ? '释放全部活跃文件锁？' : `强制解锁 ${file}？`,
+    message: '解锁后其他并行 AI 会话可立即修改对应文件，请确认原会话已结束写入。',
+    confirmLabel: all ? '全部解锁' : '确认解锁',
+    danger: true,
+    onConfirm: async () => {
+      await unlockFileLock(projectRoot.value, file, all);
+      await refreshShieldState();
+      showToast(all ? '已释放全部活跃文件锁' : `已强制解锁 ${file}`);
+    },
+  });
+}
 const feishuLoggingIn = ref(false);
 async function handleStartFeishuQr(): Promise<void> {
   feishuLoggingIn.value = true;
@@ -884,6 +912,7 @@ async function handleDockBack(): Promise<void> {
 function switchTab(id: string): void {
   activeTab.value = id;
   if (id === 'todos') void refreshTodos();
+  if (id === 'cockpit') void refreshShieldState();
   if (id === 'workspaces') void initWorkspaces();
   if (id === 'plugins-hub') void refreshPluginsAndTasks();
   if (id === 'port-radar') void refreshPorts();
@@ -1203,6 +1232,43 @@ onUnmounted(() => {
 
       <!-- 0. AI 托管驾驶舱详情页 -->
       <section v-else-if="activeTab === 'cockpit'" class="content">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">v0.2.0 跨会话文件互斥锁（PreToolUse 毫秒级硬拦截）</div>
+              <div class="card-meta">单目录多开会话时自动持有 10 分钟文件租约，其他会话试图改同一文件将被 <code>shadow-check guard</code> 以退出码 2 拦截。</div>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-sm" type="button" @click="refreshShieldState">刷新锁表</button>
+              <button v-if="fileLocks.length > 0" class="btn btn-sm" type="button" @click="handleForceUnlock(undefined, true)">全部解锁</button>
+            </div>
+          </div>
+          <div v-if="fileLocks.length === 0" class="empty-hint">当前无活跃文件锁，所有文件均可安全编辑</div>
+          <div v-for="lk in fileLocks" :key="lk.file" class="todo-row">
+            <div style="flex: 1; min-width: 0">
+              <div class="todo-title-line">
+                <span class="pill pill-green">{{ lk.caller }}:{{ lk.sessionId }}</span>
+                <strong class="mono">{{ lk.file }}</strong>
+              </div>
+            </div>
+            <button class="btn btn-sm" type="button" @click="handleForceUnlock(lk.file, false)">强制解锁</button>
+          </div>
+        </div>
+
+        <div v-if="branchOverlaps.length > 0" class="card">
+          <div class="card-header">
+            <div class="card-title">多分支 / Worktree 重叠文件红灯表 ({{ branchOverlaps.length }})</div>
+          </div>
+          <div v-for="ov in branchOverlaps" :key="ov.file" class="todo-row">
+            <div style="flex: 1; min-width: 0">
+              <div class="todo-title-line">
+                <span class="pill" style="background: rgba(220,38,38,0.12); color: #dc2626">⚠ 重叠风险</span>
+                <strong class="mono">{{ ov.file }}</strong>
+              </div>
+              <div class="todo-rich-body">同时修改方：{{ ov.branches.join(' × ') }}</div>
+            </div>
+          </div>
+        </div>
         <div v-if="telemetry?.loopAlerts.length" class="tip-banner tip-alert">
           <div class="tip-title">死循环预警 · 检测到 Agent 在同一错误上连续打转</div>
           <div v-for="a in telemetry.loopAlerts" :key="`${a.file}-${a.code}`" class="tip-body">

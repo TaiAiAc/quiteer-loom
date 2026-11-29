@@ -39,6 +39,11 @@ export type IpcMethod =
   | 'get_repo_map'
   | 'read_code_skeleton'
   | 'generate_release_notes'
+  | 'list_file_locks'
+  | 'check_file_locks'
+  | 'acquire_file_locks'
+  | 'release_file_locks'
+  | 'scan_branch_overlaps'
   | 'run_shadow_build'
   | 'get_runtime_logs'
   | 'shutdown';

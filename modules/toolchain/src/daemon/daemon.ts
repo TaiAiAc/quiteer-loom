@@ -24,6 +24,7 @@ import { getTaskPacket, listTaskPackets, manageTaskVersion } from '../tools/task
 import { addWorkspaceTodo, deleteWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos, updateWorkspaceTodoStatus, type TodoAttachmentInput, type TodoPriority, type TodoStatus } from '../tools/todos.js';
 import { generateRepoMap, readCodeSkeleton } from '../tools/repo-map.js';
 import { generateReleaseNotes } from '../tools/release-notes.js';
+import { acquireFileLocks, checkFileLockConflicts, formatLocksCompact, listActiveFileLocks, releaseFileLocks, scanBranchFileOverlaps } from '../tools/file-locks.js';
 import { deleteConfiguredSource, formatSourcesCompact, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
@@ -244,6 +245,13 @@ export class ShadowToolchainDaemon {
       const res: TriggerLintResult = await this.oxlintEngine.lintFiles(params.files);
       const summary = this.store.summarize();
       if (params.caller !== 'desktop') {
+        if (res.scannedFiles.length > 0) {
+          acquireFileLocks(this.workspace, {
+            sessionId: (params as { sessionId?: string }).sessionId || params.caller || 'hook-cli',
+            caller: params.caller ?? 'hook-cli',
+            files: res.scannedFiles,
+          });
+        }
         this.telemetry.record({
           caller: params.caller ?? 'hook-cli',
           tool: 'trigger_lint',
@@ -609,6 +617,73 @@ export class ShadowToolchainDaemon {
         });
       }
       return res;
+    });
+
+    this.ipcServer.register('list_file_locks', () => {
+      const locks = listActiveFileLocks(this.workspace);
+      return { locks, compactText: formatLocksCompact(locks) };
+    });
+
+    this.ipcServer.register('check_file_locks', (rawParams) => {
+      const params = (rawParams ?? {}) as { sessionId?: string; files?: string[] };
+      const res = checkFileLockConflicts(this.workspace, {
+        sessionId: params.sessionId || 'unknown',
+        files: params.files ?? [],
+      });
+      if (!res.ok) {
+        const lines = res.conflicts.map(
+          (c) =>
+            `[Quiteer Loom File Lock] BLOCKED: ${c.file} is currently being edited by ${c.ownerCaller}:${c.ownerSessionId} (${Math.ceil(c.remainingSeconds / 60)}m left). Do NOT overwrite — ask the user or wait.`,
+        );
+        return { ...res, compactText: lines.join('\n') };
+      }
+      return { ...res, compactText: 'OK' };
+    });
+
+    this.ipcServer.register('acquire_file_locks', (rawParams) => {
+      const params = (rawParams ?? {}) as {
+        sessionId?: string;
+        caller?: AgentCaller;
+        files?: string[];
+        taskHint?: string;
+        ttlMs?: number;
+      };
+      const sessionId = params.sessionId || params.caller || 'default-session';
+      const res = acquireFileLocks(this.workspace, {
+        sessionId,
+        caller: params.caller || 'unknown',
+        files: params.files ?? [],
+        taskHint: params.taskHint,
+        ttlMs: params.ttlMs,
+      });
+      if (!res.ok) {
+        const lines = res.conflicts.map(
+          (c) =>
+            `[Quiteer Loom File Lock] BLOCKED: ${c.file} is currently being edited by ${c.ownerCaller}:${c.ownerSessionId} (${Math.ceil(c.remainingSeconds / 60)}m left). Do NOT overwrite — ask the user or wait.`,
+        );
+        const summary = this.store.summarize();
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'file_lock_blocked',
+          files: res.conflicts.map((c) => c.file),
+          durationMs: 1,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          note: `blocked by ${res.conflicts[0]?.ownerSessionId ?? 'other'}`,
+        });
+        return { ...res, compactText: lines.join('\n') };
+      }
+      return { ...res, compactText: 'OK' };
+    });
+
+    this.ipcServer.register('release_file_locks', (rawParams) => {
+      const params = (rawParams ?? {}) as { file?: string; sessionId?: string; all?: boolean };
+      const locks = releaseFileLocks(this.workspace, params);
+      return { locks, compactText: formatLocksCompact(locks) };
+    });
+
+    this.ipcServer.register('scan_branch_overlaps', () => {
+      return scanBranchFileOverlaps(this.options.projectRoot);
     });
 
     this.ipcServer.register('generate_release_notes', (rawParams) => {

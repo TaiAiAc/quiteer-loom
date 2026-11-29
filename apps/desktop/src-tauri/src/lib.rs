@@ -336,6 +336,44 @@ fn query_task_packet(project_root: String, task_id: String, version: Option<u32>
 }
 
 #[tauri::command]
+fn query_file_locks(project_root: String) -> Result<String, String> {
+    let ep = resolve_workspace_endpoint(&project_root, None);
+    let req = format!(
+        r#"{{"id":{},"method":"list_file_locks","params":{{}}}}"#,
+        escape_json_string(&next_id("locks"))
+    );
+    send_ndjson_request(&ep.socket_path, &req)
+}
+
+#[tauri::command]
+fn unlock_file_lock(project_root: String, file: Option<String>, all: Option<bool>) -> Result<String, String> {
+    let ep = resolve_workspace_endpoint(&project_root, None);
+    let params = if all.unwrap_or(false) {
+        r#"{"all":true}"#.to_string()
+    } else if let Some(f) = file {
+        format!(r#"{{"file":{}}}"#, escape_json_string(&f))
+    } else {
+        r#"{"all":true}"#.to_string()
+    };
+    let req = format!(
+        r#"{{"id":{},"method":"release_file_locks","params":{}}}"#,
+        escape_json_string(&next_id("unlock")),
+        params
+    );
+    send_ndjson_request(&ep.socket_path, &req)
+}
+
+#[tauri::command]
+fn query_branch_overlaps(project_root: String) -> Result<String, String> {
+    let ep = resolve_workspace_endpoint(&project_root, None);
+    let req = format!(
+        r#"{{"id":{},"method":"scan_branch_overlaps","params":{{}}}}"#,
+        escape_json_string(&next_id("overlaps"))
+    );
+    send_ndjson_request(&ep.socket_path, &req)
+}
+
+#[tauri::command]
 fn query_sources(project_root: String) -> Result<String, String> {
     let ep = resolve_workspace_endpoint(&project_root, None);
     let req = format!(
@@ -606,6 +644,9 @@ pub fn run() {
             query_tasks,
             query_task_packet,
             manage_task_version,
+            query_file_locks,
+            unlock_file_lock,
+            query_branch_overlaps,
             query_sources,
             save_workspace_source,
             remove_workspace_source,

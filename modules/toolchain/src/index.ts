@@ -20,3 +20,4 @@ export * from './tools/sources-registry.js';
 export * from './tools/todos.js';
 export * from './tools/repo-map.js';
 export * from './tools/release-notes.js';
+export * from './tools/file-locks.js';
