@@ -1,3 +1,4 @@
+mod admin_ops;
 mod repo_map;
 
 use shadow_core::ipc::{send_ndjson_request, send_ndjson_request_with_timeout};
@@ -28,6 +29,18 @@ enum Subcommand {
     Bootstrap,
     Locks,
     Overlaps,
+    Setup,
+    Rules,
+    Daemon,
+    Ui,
+    Doctor,
+    Ports,
+    Skills,
+    Worktrees,
+    Workspaces,
+    Feishu,
+    Telemetry,
+    Plugins,
     Help,
 }
 
@@ -62,9 +75,23 @@ Usage:
   shadow-check map [--focus <dir>] [--budget <tokens>] [--depth <n>] [--project <dir>]
   shadow-check skim <file> [--project <dir>]
   shadow-check release-notes [base-ref] [--project <dir>]
-  shadow-check guard                     (PreToolUse Hook: redirect slow eslint/vue-tsc to shadow-check)
+  shadow-check guard                     (PreToolUse Hook: redirect slow eslint/vue-tsc + enforce file locks)
   shadow-check bootstrap [--project <dir>] (SessionStart Hook: inject compact workspace sources & todos)
   shadow-check todo [done <T-01> | add <title> | rm <T-01>] [--agent <name>] [--project <dir>]
+  shadow-check locks [unlock [file]] [--project <dir>]
+  shadow-check overlaps [--project <dir>]
+  shadow-check setup [all|claude-code|antigravity|codex|cursor] [--disable=...] [--project <dir>]
+  shadow-check rules [show|sync]
+  shadow-check daemon [start|stop|status] [--project <dir>]
+  shadow-check ui [--popout <module>] [--project <dir>]
+  shadow-check doctor [--project <dir>] [--json]
+  shadow-check ports [list|kill <pid>] [--json]
+  shadow-check skills [list|install <id-or-source>] [--project <dir>]
+  shadow-check worktrees [--project <dir>]
+  shadow-check workspaces [list|add <path> [name]]
+  shadow-check feishu [status|login|logout]
+  shadow-check plugins [--project <dir>]
+  shadow-check telemetry [--project <dir>] [--json]
 
 Subcommands (designed for AI Coding Agents — ultra-compact plain-text output):
   check    Query aggregated oxlint + TS 7.1/vue-tsc diagnostics (default; reads Hook JSON from stdin)
@@ -168,6 +195,54 @@ fn parse_cli_args() -> CliOptions {
                 subcommand = Subcommand::Overlaps;
                 i = 1;
             }
+            "setup" => {
+                subcommand = Subcommand::Setup;
+                i = 1;
+            }
+            "rules" => {
+                subcommand = Subcommand::Rules;
+                i = 1;
+            }
+            "daemon" => {
+                subcommand = Subcommand::Daemon;
+                i = 1;
+            }
+            "ui" => {
+                subcommand = Subcommand::Ui;
+                i = 1;
+            }
+            "doctor" => {
+                subcommand = Subcommand::Doctor;
+                i = 1;
+            }
+            "ports" => {
+                subcommand = Subcommand::Ports;
+                i = 1;
+            }
+            "skills" => {
+                subcommand = Subcommand::Skills;
+                i = 1;
+            }
+            "worktrees" => {
+                subcommand = Subcommand::Worktrees;
+                i = 1;
+            }
+            "workspaces" => {
+                subcommand = Subcommand::Workspaces;
+                i = 1;
+            }
+            "feishu" => {
+                subcommand = Subcommand::Feishu;
+                i = 1;
+            }
+            "telemetry" => {
+                subcommand = Subcommand::Telemetry;
+                i = 1;
+            }
+            "plugins" => {
+                subcommand = Subcommand::Plugins;
+                i = 1;
+            }
             "--help" | "-h" | "help" => {
                 subcommand = Subcommand::Help;
                 i = 1;
@@ -216,7 +291,7 @@ fn parse_cli_args() -> CliOptions {
                     error_exit_code = code;
                 }
             }
-            other if !other.starts_with('-') => {
+            other if !other.starts_with('-') || other.starts_with("--disable=") || other == "--no-rules" || other == "--popout" => {
                 files.push(other.to_string());
             }
             _ => {}
@@ -664,6 +739,114 @@ fn main() -> ExitCode {
         return run_simple_compact_cmd(&ep.socket_path, &req, opts.json_output, opts.strict);
     }
 
+    if opts.subcommand == Subcommand::Setup {
+        return match admin_ops::run_setup(&opts.project_root, &opts.files, opts.json_output) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check setup] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Rules {
+        return match admin_ops::run_rules(&opts.files, opts.json_output) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check rules] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Daemon {
+        return match admin_ops::run_daemon(&opts.project_root, &opts.files) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check daemon] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Ui {
+        return match admin_ops::run_ui(&opts.project_root, &opts.files) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check ui] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Doctor {
+        return match admin_ops::run_doctor(&opts.project_root, opts.json_output) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check doctor] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Ports {
+        return match admin_ops::run_ports(&opts.files, opts.json_output) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check ports] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Skills {
+        return match admin_ops::run_skills(&opts.project_root, &opts.files) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check skills] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Worktrees {
+        return match admin_ops::run_worktrees(&opts.project_root) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check worktrees] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Workspaces {
+        return match admin_ops::run_workspaces(&opts.files) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check workspaces] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Feishu {
+        return match admin_ops::run_feishu(&opts.files) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[shadow-check feishu] {}", e);
+                ExitCode::from(1)
+            }
+        };
+    }
+    if opts.subcommand == Subcommand::Telemetry {
+        let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
+        let req = format!(
+            r#"{{"id":{},"method":"get_telemetry","params":{{}}}}"#,
+            escape_json_string(&make_request_id("tel"))
+        );
+        return run_simple_compact_cmd(&ep.socket_path, &req, true, opts.strict);
+    }
+    if opts.subcommand == Subcommand::Plugins {
+        let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
+        let req = format!(
+            r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
+            escape_json_string(&make_request_id("plg")),
+            escape_json_string(&opts.caller)
+        );
+        return run_simple_compact_cmd(&ep.socket_path, &req, opts.json_output, opts.strict);
+    }
+
     if opts.subcommand == Subcommand::Help {
         print_agent_help();
         return ExitCode::SUCCESS;
@@ -696,6 +879,15 @@ fn main() -> ExitCode {
         return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
     }
     if opts.subcommand == Subcommand::Snapshot {
+        if opts.files.first().map(|s| s.as_str()) == Some("list") {
+            return match admin_ops::run_list_snapshots(&opts.project_root) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("[shadow-check snapshot] {}", e);
+                    ExitCode::from(1)
+                }
+            };
+        }
         let label = opts.files.first().map(|s| s.as_str()).unwrap_or("agent-snapshot");
         let req = format!(
             r#"{{"id":{},"method":"create_snapshot","params":{{"label":{},"caller":{}}}}}"#,
@@ -724,6 +916,45 @@ fn main() -> ExitCode {
         }
     }
     if opts.subcommand == Subcommand::Sources {
+        let first = opts.files.first().map(|s| s.as_str());
+        if first == Some("add") {
+            let kind = opts.files.get(1).map(|s| s.as_str()).unwrap_or("feishu-table");
+            let alias = opts.files.get(2).map(|s| s.as_str()).unwrap_or("feishu-default");
+            let url = opts.files.get(3).map(|s| s.as_str()).unwrap_or("");
+            let ver = opts.files.get(4).map(|s| s.as_str()).unwrap_or("v1.0.0");
+            if url.is_empty() {
+                eprintln!("Usage: shadow-check sources add <feishu-table|lanhu|mastergo> <alias> <url> [version]");
+                return ExitCode::from(1);
+            }
+            let plugin_id = match kind {
+                "lanhu" => "quiteer-plugin-lanhu",
+                "mastergo" => "quiteer-plugin-mastergo",
+                _ => "quiteer-plugin-feishu-tables",
+            };
+            let req = format!(
+                r#"{{"id":{},"method":"save_source","params":{{"source":{{"alias":{},"label":{},"kind":{},"pluginId":{},"url":{},"releaseVersion":{}}}}}}}"#,
+                escape_json_string(&make_request_id("srcadd")),
+                escape_json_string(alias),
+                escape_json_string(alias),
+                escape_json_string(kind),
+                escape_json_string(plugin_id),
+                escape_json_string(url),
+                escape_json_string(ver)
+            );
+            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        }
+        if first == Some("rm") || first == Some("delete") {
+            let Some(alias) = opts.files.get(1) else {
+                eprintln!("Usage: shadow-check sources rm <alias>");
+                return ExitCode::from(1);
+            };
+            let req = format!(
+                r#"{{"id":{},"method":"delete_source","params":{{"alias":{}}}}}"#,
+                escape_json_string(&make_request_id("srcrm")),
+                escape_json_string(alias)
+            );
+            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        }
         let req = format!(
             r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
             escape_json_string(&make_request_id("sources")),
