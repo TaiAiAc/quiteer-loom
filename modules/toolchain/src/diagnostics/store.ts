@@ -7,6 +7,13 @@ import type {
   UnifiedDiagnostic,
 } from '@shadow/protocol';
 
+/** Sentinel path for compiler errors that have no filename or line number (e.g. TS2688). */
+export const PROJECT_DIAGNOSTIC_FILE = '<project>';
+
+export function isProjectLevelDiagnostic(file: string): boolean {
+  return file === PROJECT_DIAGNOSTIC_FILE || file === '' || file === '.';
+}
+
 const SEVERITY_RANK: Record<DiagnosticSeverity, number> = {
   error: 0,
   warning: 1,
@@ -107,7 +114,11 @@ export class DiagnosticsStore {
         continue;
       }
       for (const [file, list] of fileMap.entries()) {
-        if (allowedFiles && !allowedFiles.has(file)) {
+        if (
+          allowedFiles &&
+          !allowedFiles.has(file) &&
+          !isProjectLevelDiagnostic(file)
+        ) {
           continue;
         }
         for (const diag of list) {
@@ -169,6 +180,9 @@ export class DiagnosticsStore {
   }
 
   public normalizeFilePath(filePath: string): string {
+    if (isProjectLevelDiagnostic(filePath)) {
+      return PROJECT_DIAGNOSTIC_FILE;
+    }
     const abs = path.isAbsolute(filePath)
       ? path.resolve(filePath)
       : path.resolve(this.projectRoot, filePath);
@@ -177,12 +191,13 @@ export class DiagnosticsStore {
   }
 
   private normalizeDiagnostic(raw: UnifiedDiagnostic, source: DiagnosticSource): UnifiedDiagnostic {
+    const projectLevel = isProjectLevelDiagnostic(raw.file) || raw.line === 0;
     return {
       ...raw,
       source,
-      file: this.normalizeFilePath(raw.file),
-      line: Math.max(1, raw.line || 1),
-      column: Math.max(1, raw.column || 1),
+      file: projectLevel ? PROJECT_DIAGNOSTIC_FILE : this.normalizeFilePath(raw.file),
+      line: projectLevel ? 0 : Math.max(1, raw.line || 1),
+      column: projectLevel ? 0 : Math.max(1, raw.column || 1),
       message: raw.message.replace(/\s+/g, ' ').trim(),
     };
   }

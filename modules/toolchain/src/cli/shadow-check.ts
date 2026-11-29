@@ -95,7 +95,9 @@ async function main(): Promise<void> {
   const targetFiles = Array.from(new Set([...opts.files, ...stdinFiles]));
 
   const workspace = new ShadowWorkspace(opts.projectRoot, opts.cacheDir);
-  const client = new IpcClient(workspace.paths.socketPath, { timeoutMs: 1_500 });
+  const client = new IpcClient(workspace.paths.socketPath, {
+    timeoutMs: opts.freshLint ? 20_000 : 1_500,
+  });
 
   try {
     if (opts.freshLint && targetFiles.length > 0) {
@@ -105,6 +107,7 @@ async function main(): Promise<void> {
     const res = await client.getDiagnostics({
       files: targetFiles.length > 0 ? targetFiles : undefined,
       includeCompactText: true,
+      fresh: opts.freshLint || undefined,
     });
 
     if (opts.json) {

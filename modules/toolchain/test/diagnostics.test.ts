@@ -60,3 +60,40 @@ test('DiagnosticsStore isolates buckets by source, deduplicates, and formats com
   assert.equal(store.query().length, 1);
   assert.equal(store.query()[0].source, 'ts7');
 });
+
+test('DiagnosticsStore retains filename-less TS2688 as a project-level diagnostic', () => {
+  const store = new DiagnosticsStore('/repo');
+
+  store.replaceSourceDiagnostics('vue-tsc', [
+    {
+      file: '<project>',
+      line: 0,
+      column: 0,
+      code: 'TS2688',
+      message: "Cannot find type definition file for 'not-a-real-types-pkg-ql-verify'. The file is in the program because: Entry point of type library 'not-a-real-types-pkg-ql-verify' specified in compilerOptions",
+      severity: 'error',
+      source: 'vue-tsc',
+    },
+  ]);
+
+  const all = store.query({ maxItems: 0 });
+  assert.equal(all.length, 1);
+  assert.equal(all[0].file, '<project>');
+  assert.equal(all[0].line, 0);
+  assert.equal(all[0].column, 0);
+  assert.equal(all[0].code, 'TS2688');
+  assert.match(all[0].message, /not-a-real-types-pkg-ql-verify/);
+
+  const summary = store.summarize(all);
+  assert.equal(summary.errorCount, 1);
+
+  // Project-level errors remain visible even when a file filter is set
+  const filtered = store.query({ files: ['src/index.ts'] });
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].code, 'TS2688');
+
+  const compact = formatDiagnosticsCompact(all);
+  assert.match(compact, /TS2688/);
+  assert.match(compact, /not-a-real-types-pkg-ql-verify/);
+  assert.doesNotMatch(compact, /OK: 0 diagnostics/);
+});

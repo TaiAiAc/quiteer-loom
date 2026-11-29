@@ -1,4 +1,5 @@
 import type { UnifiedDiagnostic } from '@shadow/protocol';
+import { isProjectLevelDiagnostic } from './store.js';
 
 export interface FormatCompactOptions {
   /** 是否在顶部输出文件分组标题（默认 true） */
@@ -31,6 +32,9 @@ export function formatDiagnosticsCompact(
     const lines = diagnostics.map((d) => {
       const msg = truncateMessage(d.message, maxMessageLength);
       const sevTag = d.severity === 'warning' ? 'W ' : d.severity === 'info' ? 'I ' : '';
+      if (isProjectLevelDiagnostic(d.file) || d.line === 0) {
+        return `${d.file} ${sevTag}[${d.code}] ${msg}`;
+      }
       return `${d.file}:${d.line}:${d.column} ${sevTag}[${d.code}] ${msg}`;
     });
     appendTruncationNote(lines, diagnostics.length, options.totalBeforeTruncation);
@@ -56,6 +60,9 @@ export function formatDiagnosticsCompact(
     const rows = list.map((d) => {
       const msg = truncateMessage(d.message, maxMessageLength);
       const sevPrefix = d.severity === 'warning' ? '(warn) ' : d.severity === 'info' ? '(info) ' : '';
+      if (isProjectLevelDiagnostic(d.file) || d.line === 0) {
+        return `[${d.code}] ${sevPrefix}${msg}`;
+      }
       return `${d.line}:${d.column} [${d.code}] ${sevPrefix}${msg}`;
     });
 

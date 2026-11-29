@@ -15,6 +15,7 @@ import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
 import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
+import { collectTypecheckFreshCutoffMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
 import { TelemetryTracker } from '../telemetry/tracker.js';
 import { analyzeFileImpact } from '../tools/file-impact.js';
@@ -80,6 +81,7 @@ export class ShadowToolchainDaemon {
   private readonly ipcServer: IpcServer;
   private readonly oxlintEngine: OxlintEngine;
   private typecheckEngine: TypecheckEngine | null = null;
+  private readonly typecheckCycleGate = new FreshCycleGate();
   private watcherClose: (() => Promise<void>) | null = null;
   private configReloadTimer: NodeJS.Timeout | null = null;
   private startedAt = 0;
@@ -126,11 +128,16 @@ export class ShadowToolchainDaemon {
     }
 
     if (this.options.enableTypecheck !== false) {
-      this.typecheckEngine = new TypecheckEngine(this.workspace, this.store, {
-        ts7Binary: this.options.ts7Binary,
-        vueTscBinary: this.options.vueTscBinary,
-        fallbackTsconfigPath: sourceTsconfigPath,
-      });
+      this.typecheckEngine = new TypecheckEngine(
+        this.workspace,
+        this.store,
+        {
+          ts7Binary: this.options.ts7Binary,
+          vueTscBinary: this.options.vueTscBinary,
+          fallbackTsconfigPath: sourceTsconfigPath,
+        },
+        this.typecheckCycleGate,
+      );
       this.typecheckEngine.start();
     }
 
@@ -183,9 +190,21 @@ export class ShadowToolchainDaemon {
   private registerIpcHandlers(): void {
     this.ipcServer.register('health', () => this.getHealth());
 
-    this.ipcServer.register('get_diagnostics', (rawParams) => {
+    this.ipcServer.register('get_diagnostics', async (rawParams) => {
       const t0 = Date.now();
       const params = (rawParams ?? {}) as GetDiagnosticsParams;
+      if (params.fresh && this.options.enableTypecheck !== false) {
+        const state = this.typecheckEngine?.getState();
+        if (!state || (state.status !== 'disabled' && state.status !== 'error' && state.status !== 'idle')) {
+          const cutoff = collectTypecheckFreshCutoffMs(this.workspace.paths.projectRoot, params.files);
+          if (cutoff > 0) {
+            await this.typecheckCycleGate.waitForCutoff(
+              cutoff,
+              params.freshTimeoutMs ?? DEFAULT_FRESH_WAIT_TIMEOUT_MS,
+            );
+          }
+        }
+      }
       const allMatched = this.store.query({
         files: params.files,
         severities: params.severities,
@@ -787,11 +806,16 @@ export class ShadowToolchainDaemon {
       if (this.typecheckEngine) {
         this.typecheckEngine.stop();
       }
-      this.typecheckEngine = new TypecheckEngine(this.workspace, this.store, {
-        ts7Binary: this.options.ts7Binary,
-        vueTscBinary: this.options.vueTscBinary,
-        fallbackTsconfigPath: tsRes.sourceConfigPath,
-      });
+      this.typecheckEngine = new TypecheckEngine(
+        this.workspace,
+        this.store,
+        {
+          ts7Binary: this.options.ts7Binary,
+          vueTscBinary: this.options.vueTscBinary,
+          fallbackTsconfigPath: tsRes.sourceConfigPath,
+        },
+        this.typecheckCycleGate,
+      );
       this.typecheckEngine.start();
       actions.push('tsconfig.shadow reloaded');
     }

@@ -69,3 +69,50 @@ test('extractFilesFromHookPayload supports Claude Code and Cursor hook JSON shap
   );
   assert.deepEqual(files, ['src/components/Header.vue']);
 });
+
+test('TscWatchStreamParser reports a TS2322 wrong-edit typo', () => {
+  const parser = new TscWatchStreamParser('/repo', 'vue-tsc');
+  const batches = parser.feed(
+    [
+      'Starting compilation in watch mode...',
+      "src/index.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.",
+      'Found 1 error. Watching for file changes.',
+      '',
+    ].join('\n'),
+  );
+
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].diagnostics.length, 1);
+  assert.equal(batches[0].diagnostics[0].file, 'src/index.ts');
+  assert.equal(batches[0].diagnostics[0].line, 1);
+  assert.equal(batches[0].diagnostics[0].column, 14);
+  assert.equal(batches[0].diagnostics[0].code, 'TS2322');
+  assert.match(batches[0].diagnostics[0].message, /Type 'string' is not assignable to type 'number'/);
+  assert.equal(batches[0].diagnostics[0].severity, 'error');
+});
+
+test('TscWatchStreamParser keeps filename-less TS2688 as a project-level diagnostic', () => {
+  const parser = new TscWatchStreamParser('/repo', 'vue-tsc');
+  const batches = parser.feed(
+    [
+      'Starting compilation in watch mode...',
+      "error TS2688: Cannot find type definition file for 'not-a-real-types-pkg-ql-verify'.",
+      '  The file is in the program because:',
+      "    Entry point of type library 'not-a-real-types-pkg-ql-verify' specified in compilerOptions",
+      'Found 1 error. Watching for file changes.',
+      '',
+    ].join('\n'),
+  );
+
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].reportedErrorCount, 1);
+  assert.equal(batches[0].diagnostics.length, 1);
+  const diag = batches[0].diagnostics[0];
+  assert.equal(diag.file, '<project>');
+  assert.equal(diag.line, 0);
+  assert.equal(diag.column, 0);
+  assert.equal(diag.code, 'TS2688');
+  assert.equal(diag.severity, 'error');
+  assert.match(diag.message, /Cannot find type definition file for 'not-a-real-types-pkg-ql-verify'/);
+  assert.match(diag.message, /not-a-real-types-pkg-ql-verify/);
+});

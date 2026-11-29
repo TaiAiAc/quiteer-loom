@@ -86,30 +86,9 @@ fn resolve_executable(cmd: &str) -> Option<PathBuf> {
     None
 }
 
-/// 探测随包内置或开发态的 daemon-cli.js 是否存在
-fn has_bundled_toolchain(exe_dir: Option<&PathBuf>) -> bool {
-    if let Some(d) = exe_dir {
-        for rel in [
-            "resources/toolchain/dist/cli/daemon-cli.js",
-            "../Resources/resources/toolchain/dist/cli/daemon-cli.js",
-            "../Resources/toolchain/dist/cli/daemon-cli.js",
-        ] {
-            if d.join(rel).exists() {
-                return true;
-            }
-        }
-    }
-    if let Ok(mut dir) = env::current_dir() {
-        for _ in 0..5 {
-            if dir.join("modules/toolchain/dist/cli/daemon-cli.js").exists() {
-                return true;
-            }
-            if !dir.pop() {
-                break;
-            }
-        }
-    }
-    false
+/// 探测随包内置或开发态的 daemon-cli.js 是否存在（与 Start Daemon 共用同一查找逻辑）
+fn has_bundled_toolchain() -> bool {
+    crate::daemon_manager::find_daemon_cli_script().is_some()
 }
 
 /// 自动探测本机已安装的 4 端 AI Coding 工具
@@ -242,7 +221,7 @@ pub fn run_startup_self_check() -> String {
         .unwrap_or(false)
         || resolve_executable("shadow-check").is_some();
     let node_ok = resolve_executable("node").is_some();
-    let bundled_tc_ok = has_bundled_toolchain(exe_dir.as_ref()) && node_ok;
+    let bundled_tc_ok = has_bundled_toolchain() && node_ok;
     let cache_dir = home_dir().join(".cache").join("shadow-toolchain");
     let cache_ok = fs::create_dir_all(&cache_dir).is_ok();
     let npx_ok = resolve_executable("npx").is_some();

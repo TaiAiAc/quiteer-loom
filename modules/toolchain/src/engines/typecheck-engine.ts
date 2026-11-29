@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DiagnosticsStore } from '../diagnostics/store.js';
+import { PROJECT_DIAGNOSTIC_FILE, type DiagnosticsStore } from '../diagnostics/store.js';
 import type { DiagnosticSeverity, DiagnosticSource, UnifiedDiagnostic } from '@shadow/protocol';
 import type { EngineState } from '@shadow/protocol';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { DEFAULT_FRESH_WAIT_TIMEOUT_MS, FreshCycleGate } from './fresh-cycle-gate.js';
 
 /**
  * 匹配标准 tsc / tsgo / vue-tsc --pretty false 输出：
@@ -13,6 +14,7 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
  */
 const TSC_PAREN_RE = /^(.+?)\((\d+),(\d+)\):\s+(error|warning|message)\s+(TS\d+):\s+(.*)$/;
 const TSC_COLON_RE = /^(.+?):(\d+):(\d+)\s+-\s+(error|warning|message)\s+(TS\d+):\s+(.*)$/;
+const TSC_PROJECT_RE = /^(error|warning|message)\s+(TS\d+):\s+(.*)$/;
 const WATCH_START_RE = /(?:Starting compilation in watch mode|File change detected\. Starting incremental compilation)/i;
 const WATCH_DONE_RE = /Found\s+(\d+)\s+errors?\.\s+Watching for file changes/i;
 
@@ -24,6 +26,8 @@ export interface ParsedWatchBatch {
   reportedErrorCount: number;
   requiresFallback: boolean;
   fallbackReason?: string;
+  /** Wall-clock time when this watch cycle started (Date.now()). */
+  cycleStartedAt: number;
 }
 
 /**
@@ -38,6 +42,7 @@ export class TscWatchStreamParser {
   private lastDiag: UnifiedDiagnostic | null = null;
   private requiresFallback = false;
   private fallbackReason?: string;
+  private currentCycleStartedAt: number | null = null;
 
   constructor(projectRoot: string, source: DiagnosticSource) {
     this.projectRoot = path.resolve(projectRoot);
@@ -74,6 +79,7 @@ export class TscWatchStreamParser {
       this.lastDiag = null;
       this.requiresFallback = false;
       this.fallbackReason = undefined;
+      this.currentCycleStartedAt = Date.now();
       return null;
     }
 
@@ -85,11 +91,13 @@ export class TscWatchStreamParser {
         reportedErrorCount,
         requiresFallback: this.requiresFallback,
         fallbackReason: this.fallbackReason,
+        cycleStartedAt: this.currentCycleStartedAt ?? Date.now(),
       };
       this.currentBatch = [];
       this.lastDiag = null;
       this.requiresFallback = false;
       this.fallbackReason = undefined;
+      this.currentCycleStartedAt = null;
       return batch;
     }
 
@@ -106,6 +114,32 @@ export class TscWatchStreamParser {
         file: relFile,
         line: Number.parseInt(lineStr, 10),
         column: Number.parseInt(colStr, 10),
+        code,
+        message: message.trim(),
+        severity,
+        source: this.source,
+      };
+
+      if (FALLBACK_TRIGGER_CODES.has(code)) {
+        this.requiresFallback = true;
+        this.fallbackReason = `${code}: ${diag.message}`;
+      }
+
+      this.currentBatch.push(diag);
+      this.lastDiag = diag;
+      return null;
+    }
+
+    const projectMatch = TSC_PROJECT_RE.exec(clean);
+    if (projectMatch) {
+      const [, rawSev, code, message] = projectMatch;
+      const severity: DiagnosticSeverity =
+        rawSev === 'error' ? 'error' : rawSev === 'warning' ? 'warning' : 'info';
+
+      const diag: UnifiedDiagnostic = {
+        file: PROJECT_DIAGNOSTIC_FILE,
+        line: 0,
+        column: 0,
         code,
         message: message.trim(),
         severity,
@@ -163,6 +197,7 @@ export class TypecheckEngine {
   private child: ChildProcess | null = null;
   private mode: DiagnosticSource = 'ts7';
   private stopped = false;
+  private readonly cycleGate: FreshCycleGate;
   private state: EngineState = {
     name: 'ts7',
     active: false,
@@ -173,14 +208,24 @@ export class TypecheckEngine {
     workspace: ShadowWorkspace,
     store: DiagnosticsStore,
     options: TypecheckEngineOptions = {},
+    cycleGate?: FreshCycleGate,
   ) {
     this.workspace = workspace;
     this.store = store;
     this.options = options;
+    this.cycleGate = cycleGate ?? new FreshCycleGate();
   }
 
   public getState(): EngineState {
     return { ...this.state };
+  }
+
+  /**
+   * Wait until a typecheck watch cycle that started at or after cutoffMs has completed.
+   * Used by `shadow-check --fresh` so the result is bound to the save/overwrite round.
+   */
+  public waitForFreshCycle(cutoffMs: number, timeoutMs = DEFAULT_FRESH_WAIT_TIMEOUT_MS): Promise<boolean> {
+    return this.cycleGate.waitForCutoff(cutoffMs, timeoutMs);
   }
 
   public start(): void {
@@ -256,6 +301,7 @@ export class TypecheckEngine {
   }
 
   private attachWatchProcess(bin: string, args: string[], source: DiagnosticSource): void {
+    this.cycleGate.reset();
     const parser = new TscWatchStreamParser(this.workspace.paths.projectRoot, source);
 
     const proc = spawn(bin, args, {
@@ -273,6 +319,8 @@ export class TypecheckEngine {
           return;
         }
 
+        this.cycleGate.onWatchStart(batch.cycleStartedAt);
+        this.cycleGate.onBatchComplete(Date.now());
         this.store.replaceSourceDiagnostics(source, batch.diagnostics);
         this.state = {
           name: source,

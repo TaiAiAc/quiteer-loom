@@ -92,6 +92,79 @@ fn is_daemon_alive(socket_path: &str) -> bool {
     send_ndjson_request(socket_path, &req).is_ok()
 }
 
+const BUNDLED_DAEMON_CLI: &str = "resources/toolchain/dist/cli/daemon-cli.js";
+const BUNDLED_DAEMON_CLI_FLAT: &str = "toolchain/dist/cli/daemon-cli.js";
+const DEV_DAEMON_CLI: &str = "modules/toolchain/dist/cli/daemon-cli.js";
+
+/// Collect bundled daemon-cli.js candidates for a directory that contains the desktop executable
+/// (e.g. `usr/bin` in an AppImage / .deb, `Contents/MacOS` on macOS, or the exe folder on Windows).
+fn bundled_daemon_cli_candidates(exe_dir: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![
+        // Windows / cargo-target / some layouts: resources next to the executable
+        exe_dir.join(BUNDLED_DAEMON_CLI),
+        // macOS .app: Contents/Resources/...
+        exe_dir.join("../Resources").join(BUNDLED_DAEMON_CLI),
+        exe_dir.join("../Resources").join(BUNDLED_DAEMON_CLI_FLAT),
+    ];
+    // Linux AppImage / deb / rpm: ${exe_dir}/../lib/<Product Name>/resources/...
+    // Product names may contain spaces (e.g. "Quiteer Loom"); scan lib/* instead of hardcoding.
+    if let Some(install_prefix) = exe_dir.parent() {
+        let lib_dir = install_prefix.join("lib");
+        candidates.push(lib_dir.join(BUNDLED_DAEMON_CLI));
+        if let Ok(entries) = fs::read_dir(&lib_dir) {
+            for entry in entries.flatten() {
+                let base = entry.path();
+                candidates.push(base.join(BUNDLED_DAEMON_CLI));
+                candidates.push(base.join(BUNDLED_DAEMON_CLI_FLAT));
+            }
+        }
+    }
+    candidates
+}
+
+fn first_existing_path(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn bundled_daemon_cli_from_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
+    first_existing_path(bundled_daemon_cli_candidates(exe_dir))
+}
+
+fn monorepo_daemon_cli() -> Option<PathBuf> {
+    let mut dir = env::current_dir().ok()?;
+    for _ in 0..5 {
+        let candidate = dir.join(DEV_DAEMON_CLI);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
+}
+
+/// Shared locator used by Start Daemon and the startup self-check.
+/// Prefers the packaged app resource tree (including AppImage `usr/lib/<Product>/resources/...`),
+/// then the monorepo dev fallback.
+pub(crate) fn find_daemon_cli_script() -> Option<PathBuf> {
+    if let Ok(exe) = env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if let Some(found) = bundled_daemon_cli_from_exe_dir(exe_dir) {
+                return Some(found);
+            }
+        }
+    }
+    // AppImage runtime sets APPDIR to the mount root even if current_exe is unusual
+    if let Ok(appdir) = env::var("APPDIR") {
+        let usr_bin = PathBuf::from(appdir).join("usr").join("bin");
+        if let Some(found) = bundled_daemon_cli_from_exe_dir(&usr_bin) {
+            return Some(found);
+        }
+    }
+    monorepo_daemon_cli()
+}
+
 fn locate_daemon_entry() -> Result<(String, Vec<String>), String> {
     let node_bin = resolve_bin_path("node").unwrap_or_else(|| "node".to_string());
 
@@ -100,32 +173,8 @@ fn locate_daemon_entry() -> Result<(String, Vec<String>), String> {
             return Ok((node_bin, vec![explicit]));
         }
     }
-    // 生产态内置优先：查找随 Tauri 安装包分发的 resources/toolchain/dist/cli/daemon-cli.js
-    if let Ok(exe) = env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            for rel in [
-                "resources/toolchain/dist/cli/daemon-cli.js",
-                "../Resources/resources/toolchain/dist/cli/daemon-cli.js",
-                "../Resources/toolchain/dist/cli/daemon-cli.js",
-            ] {
-                let bundled = exe_dir.join(rel);
-                if bundled.exists() {
-                    return Ok((node_bin, vec![bundled.to_string_lossy().to_string()]));
-                }
-            }
-        }
-    }
-    // 开发态：向上查找 Monorepo 中的 modules/toolchain/dist/cli/daemon-cli.js
-    if let Ok(mut dir) = env::current_dir() {
-        for _ in 0..5 {
-            let candidate = dir.join("modules/toolchain/dist/cli/daemon-cli.js");
-            if candidate.exists() {
-                return Ok((node_bin, vec![candidate.to_string_lossy().to_string()]));
-            }
-            if !dir.pop() {
-                break;
-            }
-        }
+    if let Some(script) = find_daemon_cli_script() {
+        return Ok((node_bin, vec![script.to_string_lossy().to_string()]));
     }
     // 回退：确认 PATH 中存在 shadow-daemon 才调用，否则返回清晰排查指引
     if let Some(bin) = resolve_bin_path("shadow-daemon") {
@@ -211,5 +260,45 @@ pub fn stop_all_managed_daemons(state: &ManagedDaemons) {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_linux_appimage_lib_product_resource_path() {
+        let tmp = env::temp_dir().join(format!(
+            "ql-daemon-locate-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let exe_dir = tmp.join("usr").join("bin");
+        let script = tmp
+            .join("usr")
+            .join("lib")
+            .join("Quiteer Loom")
+            .join(BUNDLED_DAEMON_CLI);
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        // sibling files in usr/lib must not confuse the scan
+        fs::write(tmp.join("usr").join("lib").join("libdummy.so"), b"").unwrap();
+        fs::write(&script, b"// test daemon-cli").unwrap();
+
+        let found = bundled_daemon_cli_from_exe_dir(&exe_dir).expect("should find bundled script");
+        assert_eq!(found, script);
+
+        // previously checked paths must still be missing
+        assert!(!exe_dir.join(BUNDLED_DAEMON_CLI).is_file());
+        assert!(!exe_dir
+            .join("../Resources")
+            .join(BUNDLED_DAEMON_CLI)
+            .is_file());
+
+        fs::remove_dir_all(&tmp).ok();
     }
 }

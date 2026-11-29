@@ -1,6 +1,6 @@
 mod repo_map;
 
-use shadow_core::ipc::send_ndjson_request;
+use shadow_core::ipc::{send_ndjson_request, send_ndjson_request_with_timeout};
 use shadow_core::json::{escape_json_string, parse_json};
 use shadow_core::workspace::resolve_workspace_endpoint;
 use std::collections::HashSet;
@@ -346,20 +346,22 @@ fn build_trigger_lint_req(files: &[String], caller: &str) -> String {
     )
 }
 
-fn build_get_diagnostics_req(files: &[String], caller: &str) -> String {
+fn build_get_diagnostics_req(files: &[String], caller: &str, fresh: bool) -> String {
     let id = escape_json_string(&make_request_id("diag"));
     let c = escape_json_string(caller);
+    let fresh_flag = if fresh { "true" } else { "false" };
     if files.is_empty() {
         format!(
-            r#"{{"id":{},"method":"get_diagnostics","params":{{"includeCompactText":true,"caller":{}}}}}"#,
-            id, c
+            r#"{{"id":{},"method":"get_diagnostics","params":{{"includeCompactText":true,"caller":{},"fresh":{}}}}}"#,
+            id, c, fresh_flag
         )
     } else {
         format!(
-            r#"{{"id":{},"method":"get_diagnostics","params":{{"files":{},"includeCompactText":true,"caller":{}}}}}"#,
+            r#"{{"id":{},"method":"get_diagnostics","params":{{"files":{},"includeCompactText":true,"caller":{},"fresh":{}}}}}"#,
             id,
             encode_string_array(files),
-            c
+            c,
+            fresh_flag
         )
     }
 }
@@ -822,8 +824,12 @@ fn main() -> ExitCode {
         }
     }
 
-    let diag_req = build_get_diagnostics_req(&target_files, &effective_caller);
-    let raw_resp = match send_ndjson_request(&endpoint.socket_path, &diag_req) {
+    let diag_req = build_get_diagnostics_req(&target_files, &effective_caller, opts.fresh_lint);
+    let raw_resp = match if opts.fresh_lint {
+        send_ndjson_request_with_timeout(&endpoint.socket_path, &diag_req, 20_000)
+    } else {
+        send_ndjson_request(&endpoint.socket_path, &diag_req)
+    } {
         Ok(resp) => resp,
         Err(err) => return handle_unreachable(opts.strict, &err),
     };
@@ -910,11 +916,32 @@ mod tests {
 
     #[test]
     fn builds_valid_get_diagnostics_ndjson() {
-        let req = build_get_diagnostics_req(&["src/App.vue".to_string()], "codex");
+        let req = build_get_diagnostics_req(&["src/App.vue".to_string()], "codex", false);
         let parsed = parse_json(&req).expect("request must be valid json");
         assert_eq!(
             parsed.get("method").and_then(|m| m.as_str()),
             Some("get_diagnostics")
         );
+        assert_eq!(
+            parsed
+                .get("params")
+                .and_then(|p| p.get("fresh"))
+                .and_then(|v| v.as_bool()),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn builds_fresh_get_diagnostics_ndjson() {
+        let req = build_get_diagnostics_req(&[], "hook-cli", true);
+        let parsed = parse_json(&req).expect("request must be valid json");
+        assert_eq!(
+            parsed
+                .get("params")
+                .and_then(|p| p.get("fresh"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert!(parsed.get("params").and_then(|p| p.get("files")).is_none());
     }
 }

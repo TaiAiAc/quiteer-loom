@@ -73,6 +73,10 @@ export interface GetDiagnosticsParams {
   maxItems?: number;
   includeCompactText?: boolean;
   caller?: AgentCaller;
+  /** When true, wait for the typecheck cycle that covers the just-saved/overwritten files. */
+  fresh?: boolean;
+  /** Optional timeout for `fresh` waits, in milliseconds. */
+  freshTimeoutMs?: number;
 }
 
 export interface GetDiagnosticsResult {
