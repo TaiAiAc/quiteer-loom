@@ -227,6 +227,40 @@ export function createShadowMcpServer(
 
   }
 
+  // 2.76 v0.2.0 多会话防覆盖护盾（文件互斥租约锁 + 多分支重叠文件红灯表）
+  server.tool(
+    'list_file_locks',
+    'List active cross-session file lease locks to avoid overwriting files currently edited by another AI session.',
+    {},
+    async () => {
+      const res = await client.call<{ compactText: string }>('list_file_locks', { caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  server.tool(
+    'release_file_lock',
+    'Release file lease lock(s) after completing edits so other sessions can safely edit the file.',
+    {
+      file: z.string().optional().describe('Specific relative file path to unlock.'),
+      sessionId: z.string().optional().describe('Release all locks owned by this session ID.'),
+    },
+    async ({ file, sessionId }) => {
+      const res = await client.call<{ compactText: string }>('release_file_locks', { file, sessionId });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
+  server.tool(
+    'check_branch_overlaps',
+    'Scan all git worktrees/branches and flag overlapping files modified in multiple branches simultaneously.',
+    {},
+    async () => {
+      const res = await client.call<{ compactText: string }>('scan_branch_overlaps', { caller });
+      return { content: [{ type: 'text', text: res.compactText }] };
+    },
+  );
+
   // 2.78 提测回归清单（纯静态汇总 git diff + 已完成待办 + 任务包）
   server.tool(
     'generate_release_notes',

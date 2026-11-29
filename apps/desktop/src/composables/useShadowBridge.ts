@@ -962,3 +962,51 @@ export async function logoutFeishu(): Promise<void> {
     }
   }
 }
+
+
+export interface FileLockEntry {
+  file: string;
+  sessionId: string;
+  caller: string;
+  taskHint?: string;
+  acquiredAt: string;
+  expiresAt: number;
+}
+
+export interface BranchOverlapEntry {
+  file: string;
+  branches: string[];
+}
+
+export async function queryFileLocks(projectRoot: string): Promise<FileLockEntry[]> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const parsed = JSON.parse(await invoke<string>('query_file_locks', { projectRoot }));
+      return parsed?.result?.locks ?? [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export async function unlockFileLock(projectRoot: string, file?: string, all = false): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke<string>('unlock_file_lock', { projectRoot, file: file ?? null, all });
+  }
+}
+
+export async function queryBranchOverlaps(projectRoot: string): Promise<BranchOverlapEntry[]> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const parsed = JSON.parse(await invoke<string>('query_branch_overlaps', { projectRoot }));
+      return parsed?.result?.overlappingFiles ?? [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}

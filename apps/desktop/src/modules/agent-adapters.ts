@@ -178,7 +178,7 @@ export function buildAgentAdapterGuides(
                 ],
                 PreToolUse: [
                   {
-                    matcher: 'Bash',
+                    matcher: 'Bash|Edit|Write|MultiEdit',
                     hooks: [{ type: 'command', command: 'shadow-check guard --agent claude-code' }],
                   },
                 ],
@@ -291,7 +291,7 @@ export function buildAgentAdapterGuides(
                 ],
                 PreToolUse: [
                   {
-                    matcher: 'shell|exec_command',
+                    matcher: 'shell|exec_command|apply_patch',
                     hooks: [{ type: 'command', command: 'shadow-check guard --agent codex' }],
                   },
                 ],
