@@ -1190,12 +1190,11 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="tip-banner tip-sage">
-          <div class="tip-title">
-            {{ telemetry?.acceptanceReady ? 'Quiteer Loom 运行中 · 当前 0 错误可验收' : 'Quiteer Loom · 纯被 Harness 调用的前端底座与驾驶舱' }}
-          </div>
+          <div class="tip-title">让你的 Agent 使用 Quiteer Loom</div>
           <div class="tip-body">
-            点击任意模块进入详情页；在详情页点右上角「↗ 弹出独立窗口」即可独立常驻，主窗自动回总览，关闭或回归时无缝切回详情页。
+            在桌面端整理项目资料和待办。接入后，Agent 可以在自己的工作流里查询待办、获取代码诊断。
           </div>
+          <button class="btn btn-primary btn-sm" type="button" @click="switchTab('setup')">一键接入 AI 工具</button>
         </div>
 
         <div v-if="telemetry" class="stats-grid">
@@ -1215,12 +1214,10 @@ onUnmounted(() => {
             <div class="stat-sub">极简诊断与任务包压缩</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">验收与预警</div>
-            <div class="stat-value">
-              <span class="mini-dot" :class="{ muted: !telemetry.acceptanceReady }" />
-              {{ telemetry.loopAlerts.length ? `${telemetry.loopAlerts.length} 项死循环预警` : telemetry.acceptanceReady ? '0 错误可验收' : `${health?.summary.errorCount ?? 0} 错误处理中` }}
-            </div>
-            <div class="stat-sub">独立弹窗数：{{ poppedModules.length }}</div>
+            <div class="stat-label">当前项目诊断</div>
+            <div class="stat-value">{{ health ? health.summary.errorCount + ' 个错误' : '等待诊断' }}</div>
+            <div v-if="telemetry.loopAlerts.length" class="stat-sub">{{ telemetry.loopAlerts.length }} 项死循环预警</div>
+            <button v-if="health" class="btn btn-sm" type="button" @click="switchTab('toolchain')">查看诊断</button>
           </div>
         </div>
 
@@ -1329,7 +1326,7 @@ onUnmounted(() => {
             <div class="stat-label">当前验收状态</div>
             <div class="stat-value">
               <span class="mini-dot" :class="{ muted: !telemetry.acceptanceReady }" />
-              {{ telemetry.acceptanceReady ? '可验收 (0E)' : `${health?.summary.errorCount ?? 0} 错误修复中` }}
+              {{ telemetry.acceptanceReady ? '可验收 (0E)' : `${health?.summary.errorCount ?? 0} 个项目错误` }}
             </div>
             <div class="stat-sub">死循环告警：{{ telemetry.loopAlerts.length }} 项</div>
           </div>
