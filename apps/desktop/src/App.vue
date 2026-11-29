@@ -452,7 +452,7 @@ async function handleInstallSkill(skill: CuratedSkillEntry): Promise<void> {
     await installCuratedSkill(projectRoot.value, skill.source, skill.skillFlag, skillGlobalScope.value);
     await refreshInstalledSkills();
     showToast(`已安装 Skill：${skill.name}`);
-    pushNotify('精选 Skill 安装完成', `${skill.name} 已就绪，Codex / 反重力可自动加载。`);
+    pushNotify('精选 Skill 安装完成', `${skill.name} 已安装。`);
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err));
   } finally {
@@ -1803,7 +1803,7 @@ onUnmounted(() => {
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">精选前端 Skills 白名单与 Token 预算监控</div>
+              <div class="card-title">精选 Skills 与 Token 预算监控</div>
               <div class="card-meta">
                 常驻上下文估算：<strong>{{ skillBudget.alwaysOn }} Tokens</strong>（建议 ≤ 900） · 峰值触发：{{ skillBudget.peakTrigger }} Tokens
               </div>
