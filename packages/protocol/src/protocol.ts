@@ -67,6 +67,8 @@ export interface IpcResponse<R = unknown> {
 }
 
 export interface GetDiagnosticsParams {
+  /** Result of the preceding trigger_lint call. null means it succeeded. */
+  lintFailure?: string | null;
   files?: string[];
   severities?: DiagnosticSeverity[];
   sources?: DiagnosticSource[];
@@ -93,6 +95,8 @@ export type TypecheckFreshness =
     };
 
 export interface GetDiagnosticsResult {
+  /** Failure of the lint invocation associated with this request. */
+  lintFailure?: string;
   summary: DiagnosticSummary;
   diagnostics: UnifiedDiagnostic[];
   compactText: string;
@@ -108,6 +112,8 @@ export interface TriggerLintParams {
 }
 
 export interface TriggerLintResult {
+  /** Failure of the lint invocation associated with this request. */
+  lintFailure?: string;
   scannedFiles: string[];
   durationMs: number;
 }

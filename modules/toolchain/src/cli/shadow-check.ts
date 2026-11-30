@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { IpcClient } from '../ipc/client.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
@@ -100,14 +102,14 @@ async function main(): Promise<void> {
   });
 
   try {
-    if (opts.freshLint && targetFiles.length > 0) {
-      await client.triggerLint({ files: targetFiles });
-    }
+    const lint = opts.freshLint && targetFiles.length
+      ? await client.triggerLint({ files: targetFiles }) : undefined;
 
     const res = await client.getDiagnostics({
       files: targetFiles.length > 0 ? targetFiles : undefined,
       includeCompactText: true,
       fresh: opts.freshLint || undefined,
+      lintFailure: lint ? lint.lintFailure ?? null : undefined,
     });
 
     if (opts.json) {
@@ -119,6 +121,9 @@ async function main(): Promise<void> {
 
     let errorCount = res.summary.errorCount;
     if (opts.freshLint) {
+      if (res.lintFailure && (opts.json || !res.diagnostics.length)) {
+        console.error(`[shadow-check] Lint incomplete: ${res.lintFailure}`);
+      }
       const freshness = res.typecheckFreshness;
       if (freshness?.status !== 'complete' && freshness?.status !== 'not_applicable') {
         const status = freshness?.status ?? 'unverified';
@@ -133,6 +138,7 @@ async function main(): Promise<void> {
       }
     }
 
+    if (opts.strict && res.lintFailure) process.exit(1);
     if (errorCount > 0) {
       process.exit(opts.errorExitCode);
     }
@@ -149,6 +155,16 @@ async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'))) {
+function isCliEntry(entry?: string): boolean {
+  if (!entry) return false;
+  if (pathToFileURL(entry).href === import.meta.url) return true;
+  try {
+    return pathToFileURL(realpathSync(entry)).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (isCliEntry(process.argv[1])) {
   void main();
 }

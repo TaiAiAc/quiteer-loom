@@ -431,24 +431,19 @@ fn build_trigger_lint_req(files: &[String], caller: &str) -> String {
     )
 }
 
-fn build_get_diagnostics_req(files: &[String], caller: &str, fresh: bool) -> String {
+fn build_get_diagnostics_req(files: &[String], caller: &str, fresh: bool, lint_failure: Option<&str>) -> String {
     let id = escape_json_string(&make_request_id("diag"));
-    let c = escape_json_string(caller);
-    let fresh_flag = if fresh { "true" } else { "false" };
-    if files.is_empty() {
-        format!(
-            r#"{{"id":{},"method":"get_diagnostics","params":{{"includeCompactText":true,"caller":{},"fresh":{}}}}}"#,
-            id, c, fresh_flag
-        )
+    let caller = escape_json_string(caller);
+    let targets = if files.is_empty() { String::new() } else {
+        format!(r#","files":{}"#, encode_string_array(files))
+    };
+    let failure = if fresh && !files.is_empty() {
+        let value = lint_failure.map(escape_json_string).unwrap_or_else(|| "null".into());
+        format!(r#","lintFailure":{value}"#)
     } else {
-        format!(
-            r#"{{"id":{},"method":"get_diagnostics","params":{{"files":{},"includeCompactText":true,"caller":{},"fresh":{}}}}}"#,
-            id,
-            encode_string_array(files),
-            c,
-            fresh_flag
-        )
-    }
+        String::new()
+    };
+    format!(r#"{{"id":{id},"method":"get_diagnostics","params":{{"includeCompactText":true,"caller":{caller},"fresh":{fresh}{targets}{failure}}}}}"#)
 }
 
 fn run_context_cmd(socket_path: &str, caller: &str, json_output: bool, strict: bool) -> ExitCode {
@@ -1057,14 +1052,24 @@ fn main() -> ExitCode {
         }
     }
 
+    let mut lint_failure = None;
     if opts.fresh_lint && !target_files.is_empty() {
         let lint_req = build_trigger_lint_req(&target_files, &effective_caller);
-        if let Err(err) = send_ndjson_request(&endpoint.socket_path, &lint_req) {
-            return handle_unreachable(opts.strict, &err);
-        }
+        let raw = match send_ndjson_request(&endpoint.socket_path, &lint_req) {
+            Ok(raw) => raw,
+            Err(err) => return handle_unreachable(opts.strict, &err),
+        };
+        lint_failure = match parse_json(&raw) {
+            Ok(reply) if reply.get("ok").and_then(JsonValue::as_bool) == Some(true) =>
+                reply.get("result").and_then(|r| r.get("lintFailure"))
+                    .and_then(JsonValue::as_str).map(str::to_owned),
+            Ok(reply) => Some(reply.get("error").and_then(|e| e.get("message"))
+                .and_then(JsonValue::as_str).unwrap_or("lint request failed").to_owned()),
+            Err(err) => Some(format!("invalid lint response: {err}")),
+        };
     }
 
-    let diag_req = build_get_diagnostics_req(&target_files, &effective_caller, opts.fresh_lint);
+    let diag_req = build_get_diagnostics_req(&target_files, &effective_caller, opts.fresh_lint, lint_failure.as_deref());
     let raw_resp = match if opts.fresh_lint {
         send_ndjson_request_with_timeout(&endpoint.socket_path, &diag_req, 20_000)
     } else {
@@ -1111,6 +1116,11 @@ fn main() -> ExitCode {
         }
     }
 
+    if let Some(detail) = result.and_then(|r| r.get("lintFailure")).and_then(JsonValue::as_str) {
+        if opts.json_output || diag_count == 0 {
+            eprintln!("[shadow-check] Lint incomplete: {detail}");
+        }
+    }
     let (code, warning) = check_outcome(result, opts.fresh_lint, opts.strict, opts.error_exit_code);
     if let Some(warning) = warning {
         eprintln!("[shadow-check] {}", warning);
@@ -1143,6 +1153,9 @@ fn check_outcome(
         {
             errors = lint_errors;
         }
+    }
+    if fresh && strict && result.and_then(|r| r.get("lintFailure")).and_then(JsonValue::as_str).is_some() {
+        return (1, warning);
     }
     (if errors > 0 { diagnostic_exit } else { 0 }, warning)
 }
@@ -1187,6 +1200,16 @@ fn handle_unreachable(strict: bool, err: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_fresh_fails_if_only_lint_is_unavailable() {
+        let failed = parse_json(r#"{"lintFailure":"spawn oxlint ENOENT","summary":{"errorCount":0},"typecheckFreshness":{"status":"complete"}}"#).unwrap();
+        assert_eq!(check_outcome(Some(&failed), true, true, 2).0, 1);
+        assert_eq!(check_outcome(Some(&failed), true, false, 2).0, 0);
+        let req = build_get_diagnostics_req(&["alpha.ts".into()], "hook-cli", true, Some("missing \"oxlint\""));
+        let parsed = parse_json(&req).unwrap();
+        assert_eq!(parsed.get("params").unwrap().get("lintFailure").unwrap().as_str(), Some("missing \"oxlint\""));
+    }
 
     #[test]
     fn reports_incomplete_freshness_and_accepts_complete_checks() {
@@ -1244,7 +1267,7 @@ mod tests {
 
     #[test]
     fn builds_valid_get_diagnostics_ndjson() {
-        let req = build_get_diagnostics_req(&["src/App.vue".to_string()], "codex", false);
+        let req = build_get_diagnostics_req(&["src/App.vue".to_string()], "codex", false, None);
         let parsed = parse_json(&req).expect("request must be valid json");
         assert_eq!(
             parsed.get("method").and_then(|m| m.as_str()),
@@ -1261,7 +1284,7 @@ mod tests {
 
     #[test]
     fn builds_fresh_get_diagnostics_ndjson() {
-        let req = build_get_diagnostics_req(&[], "hook-cli", true);
+        let req = build_get_diagnostics_req(&[], "hook-cli", true, None);
         let parsed = parse_json(&req).expect("request must be valid json");
         assert_eq!(
             parsed

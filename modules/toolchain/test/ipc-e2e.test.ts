@@ -52,3 +52,32 @@ test('ShadowToolchainDaemon IPC Unix Socket end-to-end health and diagnostics lo
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('failed lint refresh reports incomplete over IPC and skips cached lint errors', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-failed-lint-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const host = path.join(root, 'host');
+  fs.mkdirSync(host);
+  const daemon = new ShadowToolchainDaemon({
+    projectRoot: host, cacheBaseDir: path.join(root, 'cache'),
+    oxlintBinary: path.join(root, 'missing-oxlint'), enableTypecheck: false, enableWatcher: false,
+  });
+  await daemon.start();
+  try {
+    const client = new IpcClient(daemon.workspace.paths.socketPath);
+    daemon.store.replaceSourceDiagnostics('oxlint', [{
+      file: 'one.ts', source: 'oxlint', severity: 'error', line: 1, column: 1, code: 'old', message: 'old',
+    }]);
+    const files = ['one.ts'];
+    const lint = await client.triggerLint({ files });
+    assert.match(lint.lintFailure ?? '', /ENOENT/);
+    assert.deepEqual(lint.scannedFiles, []);
+    const result = await client.getDiagnostics({ files, lintFailure: lint.lintFailure });
+    assert.equal(result.lintFailure, lint.lintFailure);
+    assert.equal(result.summary.errorCount, 0);
+    assert.match(result.compactText, /Lint incomplete/);
+    assert.doesNotMatch(result.compactText, /OK: 0 diagnostics/);
+  } finally {
+    await daemon.stop();
+  }
+});

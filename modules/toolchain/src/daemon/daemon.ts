@@ -198,12 +198,18 @@ export class ShadowToolchainDaemon {
         ? await this.typecheckEngine?.getFreshness(params.files, params.freshTimeoutMs) ??
           { status: 'checker_unavailable', detail: 'TypeScript checking is not enabled' }
         : undefined;
-      const allMatched = this.store.query({
+      const lintState = this.oxlintEngine.getState();
+      const checksLint = (!params.files?.length || params.files.some(isLintableFile))
+        && (!params.sources?.length || params.sources.includes('oxlint'));
+      const lintFailure = params.lintFailure === undefined && params.fresh && checksLint && lintState.status === 'error'
+        ? lintState.detail ?? 'oxlint failed' : params.lintFailure;
+      const matched = this.store.query({
         files: params.files,
         severities: params.severities,
         sources: params.sources,
         maxItems: 0,
       });
+      const allMatched = lintFailure ? matched.filter(d => d.source !== 'oxlint') : matched;
       const typecheckFreshness = checked && 'detail' in checked && !checked.diagnosticsCurrent
         ? {
             ...checked,
@@ -226,8 +232,13 @@ export class ShadowToolchainDaemon {
         compactText = `Typecheck incomplete (${typecheckFreshness.status}): ${typecheckFreshness.detail}`;
       }
 
+      if (lintFailure && params.includeCompactText !== false) {
+        const message = `Lint incomplete: ${lintFailure}`;
+        compactText = compactText === 'OK: 0 diagnostics' ? message : `${compactText}\n${message}`;
+      }
+
       // 被动提醒机制：仅在当前 0 错误（Agent 空闲可收尾）且存在工作区待办时，附带 1 行极简提示
-      if (params.includeCompactText !== false && params.caller !== 'desktop' && summary.errorCount === 0 &&
+      if (params.includeCompactText !== false && params.caller !== 'desktop' && !lintFailure && summary.errorCount === 0 &&
           (!typecheckFreshness || !('detail' in typecheckFreshness))) {
         const pendingTodos = listWorkspaceTodos(this.workspace, 'pending');
         if (pendingTodos.length > 0) {
@@ -253,9 +264,10 @@ export class ShadowToolchainDaemon {
         summary,
         diagnostics: sliced,
         compactText,
+        ...(lintFailure ? { lintFailure } : {}),
         ...(typecheckFreshness ? { typecheckFreshness } : {}),
         engineStatus: {
-          lint: this.oxlintEngine.getState(),
+          lint: lintState,
           typecheck: this.typecheckEngine?.getState() ?? {
             name: 'ts7',
             active: false,
@@ -268,7 +280,9 @@ export class ShadowToolchainDaemon {
 
     this.ipcServer.register('trigger_lint', async (rawParams) => {
       const params = (rawParams ?? {}) as TriggerLintParams;
-      const res: TriggerLintResult = await this.oxlintEngine.lintFiles(params.files);
+      const res: TriggerLintResult = this.options.enableLint === false
+        ? { scannedFiles: [], durationMs: 0 }
+        : await this.oxlintEngine.lintFiles(params.files);
       const summary = this.store.summarize();
       if (params.caller !== 'desktop') {
         if (params.sessionId && res.scannedFiles.length > 0) {

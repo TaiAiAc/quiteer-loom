@@ -51,18 +51,17 @@ export function createShadowMcpServer(
     },
     async ({ files, severities, sources, maxItems, refreshLint }) => {
       try {
-        if (refreshLint) {
-          await client.triggerLint({ files, caller });
-        }
+        const lint = refreshLint ? await client.triggerLint({ files, caller }) : undefined;
         const res = await client.getDiagnostics({
           files,
           severities,
           sources,
           maxItems,
+          lintFailure: lint ? lint.lintFailure ?? null : undefined,
           includeCompactText: true,
           caller,
         });
-        return { content: [{ type: 'text', text: res.compactText }] };
+        return { isError: Boolean(res.lintFailure), content: [{ type: 'text', text: res.compactText }] };
       } catch (err) {
         return {
           isError: true,
