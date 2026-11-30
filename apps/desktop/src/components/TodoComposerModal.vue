@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import ModalLayer from './ModalLayer.vue';
 import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
 import StarterKit from '@tiptap/starter-kit';
 import { EditorContent, useEditor } from '@tiptap/vue-3';
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 import type { TodoAttachmentUpload, WorkspaceTodoItem } from '../composables/useShadowBridge';
 
 export interface TodoDraftPayload {
@@ -244,26 +245,22 @@ function handleFilePick(ev: Event): void {
 
 function onKeydown(ev: KeyboardEvent): void {
   if (!props.open) return;
-  if (ev.key === 'Escape') {
-    handleSaveDraftAndClose();
-  } else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
     ev.preventDefault();
     handleSubmit();
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown));
 onBeforeUnmount(() => {
   ++editorSession;
-  window.removeEventListener('keydown', onKeydown);
   editor.value?.destroy();
 });
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="todo-modal-mask" @click.self="handleSaveDraftAndClose">
-      <div class="todo-modal-dialog" role="dialog" aria-modal="true" :inert="saving" :aria-busy="saving">
+    <ModalLayer v-if="open" class="todo-modal-mask" :aria-label="editingTodo ? '编辑待办' : '新建待办'" @dismiss="handleSaveDraftAndClose" @keydown="onKeydown">
+      <div class="todo-modal-dialog" :inert="saving" :aria-busy="saving">
         <div class="todo-modal-head">
           <div class="todo-modal-title-tag">
             <span class="pill pill-green">{{ editingTodo ? `编辑 ${editingTodo.id}` : '新建工作区待办' }}</span>
@@ -428,6 +425,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-    </div>
+    </ModalLayer>
   </Teleport>
 </template>

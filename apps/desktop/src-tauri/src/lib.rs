@@ -129,7 +129,7 @@ fn start_daemon(
         push_os_notification(
             &app,
             "Quiteer Loom 守护进程已启动",
-            "后台影子工具链已就绪，宿主仓库保持严格只读。",
+            "守护进程已启动，检查进度请查看诊断页。",
         );
     }
     Ok(res)

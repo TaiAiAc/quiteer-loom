@@ -71,6 +71,7 @@ import { buildAgentAdapterGuides, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapte
 import { runShadowEngine, type ShadowEngineAction } from './composables/useShadowBridge';
 import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
+import ModalLayer from './components/ModalLayer.vue';
 import TodoComposerModal from './components/TodoComposerModal.vue';
 
 const urlParams = new URLSearchParams(window.location.search);
@@ -332,69 +333,148 @@ async function handlePickTopbarDir(): Promise<void> {
   void refreshShieldState();
 }
 
+let connectionVersion = 0;
+let observingDaemon = false;
+let pollInFlight = false;
+const scanning = ref(false);
+const lintError = ref('');
+let lintFailedAt = 0;
+
+const diagnosticNotice = computed(() => {
+  if (!health.value) return loading.value ? '正在连接守护进程' : '未连接守护进程';
+  if (scanning.value) return '正在执行 Lint';
+  if (lintError.value) return `Lint 未完成：${lintError.value}`;
+  const result = diagResult.value;
+  if (!result) return '尚未取得诊断结果';
+  for (const engine of [result.engineStatus.lint, result.engineStatus.typecheck]) {
+    if (!engine.active || engine.status === 'error' || engine.status === 'disabled') {
+      return `诊断未完成：${engine.name} · ${engine.detail || engine.status}`;
+    }
+    if (engine.status === 'running' || engine.status === 'idle') return `等待 ${engine.name} 完成检查`;
+  }
+  if (!result.engineStatus.typecheck.hasVerifiedResult) return '尚无已确认的类型检查结果';
+  return '';
+});
+const diagnosticSummary = computed(() => diagnosticNotice.value ||
+  `${diagResult.value!.summary.errorCount} 错误 · ${diagResult.value!.summary.warningCount} 警告`);
+const acceptanceReady = computed(() => !diagnosticNotice.value &&
+  diagResult.value?.summary.errorCount === 0 && telemetry.value?.acceptanceReady);
+
+function clearLiveState(): void {
+  health.value = null;
+  diagResult.value = null;
+  telemetry.value = null;
+  preflight.value = null;
+  lastErrorCount = null;
+  lastLoopSignature = '';
+  lintError.value = '';
+  engineOutput.value = '';
+}
+
+watch(projectRoot, () => {
+  ++connectionVersion;
+  observingDaemon = false;
+  loading.value = false;
+  scanning.value = false;
+  errorMsg.value = null;
+  clearLiveState();
+}, { flush: 'sync' });
+
+async function refreshLiveState(project: string, version: number): Promise<void> {
+  const [h, d, tel] = await Promise.allSettled([
+    queryDaemonHealth(project), queryDiagnostics(project), queryTelemetry(project),
+  ]);
+  if (version !== connectionVersion) return;
+  if (h.status === 'rejected') {
+    clearLiveState();
+    errorMsg.value = String(h.reason);
+    await updateTrayStatus('未连接守护进程');
+    return;
+  }
+  if (health.value?.pid !== h.value.pid) lintError.value = '';
+  health.value = h.value;
+  diagResult.value = d.status === 'fulfilled' ? d.value : null;
+  const lint = diagResult.value?.engineStatus.lint;
+  if (lintError.value && !scanning.value && lint?.status === 'ready' &&
+      Date.parse(lint.lastUpdatedAt ?? '') > lintFailedAt) lintError.value = '';
+  telemetry.value = tel.status === 'fulfilled' ? tel.value : null;
+  errorMsg.value = d.status === 'rejected' ? String(d.reason) : null;
+  await updateTrayStatus(diagnosticSummary.value);
+}
+
 async function connectAndStart(): Promise<void> {
-  const targetRoot = projectRoot.value.trim();
-  if (!targetRoot) {
+  const project = projectRoot.value.trim();
+  if (!project) {
     showToast('请先点击顶部「选择目录」或粘贴真实的本地项目路径');
     return;
   }
-  localStorage.setItem('quiteer_last_project', targetRoot);
+  const version = ++connectionVersion;
+  localStorage.setItem('quiteer_last_project', project);
+  clearLiveState();
   loading.value = true;
+  scanning.value = false;
+  observingDaemon = true;
   errorMsg.value = null;
   try {
-    await startManagedDaemon(projectRoot.value);
-    const [h, d, pf, tel] = await Promise.all([
-      queryDaemonHealth(projectRoot.value),
-      queryDiagnostics(projectRoot.value),
-      runProjectPreflight(projectRoot.value),
-      queryTelemetry(projectRoot.value),
-    ]);
-    health.value = h;
-    diagResult.value = d;
+    await startManagedDaemon(project);
+    if (version !== connectionVersion) return;
+    const [, pf] = await Promise.all([refreshLiveState(project, version), runProjectPreflight(project).catch(() => null)]);
+    if (version !== connectionVersion) return;
     preflight.value = pf;
-    telemetry.value = tel;
-    lastErrorCount = h.summary.errorCount;
-    await updateTrayStatus(
-      `${h.summary.errorCount} 错误 · ${h.summary.warningCount} 警告 (${h.projectHash})`,
-    );
-    if (targetRoot === projectRoot.value.trim()) void refreshTodos();
-    showToast('守护进程已就绪并同步诊断');
+    if (health.value) {
+      void refreshTodos();
+      showToast(diagnosticNotice.value || '已连接守护进程并同步诊断');
+    }
   } catch (err) {
-    health.value = null;
-    diagResult.value = null;
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    if (version !== connectionVersion) return;
+    errorMsg.value = String(err);
     await updateTrayStatus('未连接守护进程');
   } finally {
-    loading.value = false;
+    if (version === connectionVersion) loading.value = false;
   }
 }
 
 async function stopCurrentDaemon(): Promise<void> {
+  const version = ++connectionVersion;
+  observingDaemon = false;
+  scanning.value = false;
+  loading.value = false;
   try {
     await stopManagedDaemon(projectRoot.value);
-    health.value = null;
-    diagResult.value = null;
+    if (version !== connectionVersion) return;
+    clearLiveState();
+    errorMsg.value = null;
     await updateTrayStatus('已停止');
-    showToast('已停止当前项目的后台守护进程');
+    if (version === connectionVersion) showToast('已停止当前项目的后台守护进程');
   } catch (err) {
-    showToast(err instanceof Error ? err.message : String(err));
+    if (version !== connectionVersion) return;
+    observingDaemon = true;
+    showToast(String(err));
   }
 }
 
 async function runLintNow(): Promise<void> {
+  if (!health.value || scanning.value || loading.value) return;
+  const project = projectRoot.value;
+  const version = ++connectionVersion;
+  scanning.value = true;
+  lintError.value = '';
   try {
-    await triggerIncrementalLint(projectRoot.value);
-    const d = await queryDiagnostics(projectRoot.value);
-    diagResult.value = d;
-    await updateTrayStatus(`${d.summary.errorCount} 错误 · ${d.summary.warningCount} 警告`);
-    showToast('增量 Lint 扫描完成');
-    pushNotify(
-      'Quiteer Loom 扫描完成',
-      `当前 ${d.summary.errorCount} 个错误，${d.summary.warningCount} 个警告。`,
-    );
+    await triggerIncrementalLint(project);
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    if (version === connectionVersion) {
+      lintError.value = err instanceof Error ? err.message : String(err);
+      lintFailedAt = Date.now();
+    }
   }
+  if (version !== connectionVersion) return;
+  await refreshLiveState(project, version);
+  if (version !== connectionVersion) return;
+  scanning.value = false;
+  const message = diagnosticNotice.value || `增量 Lint 扫描完成，${diagnosticSummary.value}`;
+  showToast(message);
+  pushNotify('Quiteer Loom 诊断', message);
+  await updateTrayStatus(diagnosticSummary.value);
 }
 
 async function refreshPluginsAndTasks(): Promise<void> {
@@ -1007,26 +1087,18 @@ function maxConvergenceError(): number {
 }
 
 async function pollLiveCockpit(): Promise<void> {
-  if (!health.value) return;
+  if (!observingDaemon || loading.value || scanning.value || pollInFlight) return;
+  pollInFlight = true;
+  const version = connectionVersion;
   try {
-    const [h, tel] = await Promise.all([
-      queryDaemonHealth(projectRoot.value),
-      queryTelemetry(projectRoot.value),
-    ]);
-    health.value = h;
-    telemetry.value = tel;
-    await updateTrayStatus(
-      `${h.summary.errorCount} 错误 · 省 ${tel.totalTokensSaved} Tokens`,
-    );
-
-    // 精准通知 1：从有错收敛到 0 错误（可验收）
-    if (lastErrorCount !== null && lastErrorCount > 0 && h.summary.errorCount === 0) {
-      pushNotify('Quiteer Loom · 全量错误已清零', 'AI 本轮修改已收敛至 0 错误，可以验收了。');
+    await refreshLiveState(projectRoot.value, version);
+    if (version !== connectionVersion || !health.value) return;
+    const count = diagnosticNotice.value ? null : diagResult.value!.summary.errorCount;
+    if (lastErrorCount !== null && lastErrorCount > 0 && count === 0) {
+      pushNotify('Quiteer Loom · 全量错误已清零', '当前项目已完成的诊断结果为 0 错误。');
     }
-    lastErrorCount = h.summary.errorCount;
-
-    // 精准通知 2：检测到 Agent 死循环卡死 >= 3 次
-    const topAlert = tel.loopAlerts[0];
+    lastErrorCount = count;
+    const topAlert = telemetry.value?.loopAlerts[0];
     if (topAlert) {
       const sig = `${topAlert.file}:${topAlert.code}:${topAlert.repeatCount}`;
       if (sig !== lastLoopSignature) {
@@ -1037,12 +1109,13 @@ async function pollLiveCockpit(): Promise<void> {
         );
       }
     }
-  } catch {
-    // 静默跳过单次轮询失败
+  } finally {
+    pollInFlight = false;
   }
 }
 
 onUnmounted(() => {
+  ++connectionVersion;
   unlistenTray?.();
   unlistenDock?.();
   if (pollTimer !== null) window.clearInterval(pollTimer);
@@ -1180,26 +1253,26 @@ onUnmounted(() => {
           <button class="btn btn-primary btn-sm" type="button" @click="switchTab('setup')">一键接入 AI 工具</button>
         </div>
 
-        <div v-if="telemetry" class="stats-grid">
-          <div class="stat-card">
+        <div v-if="projectRoot.trim()" class="stats-grid">
+          <div v-if="telemetry" class="stat-card">
             <div class="stat-label">累计 Agent 调用</div>
             <div class="stat-value">{{ telemetry.totalCalls }} 次</div>
             <div class="stat-sub">Codex {{ telemetry.byCaller.codex ?? 0 }} · 反重力 {{ telemetry.byCaller.antigravity ?? 0 }}</div>
           </div>
-          <div class="stat-card">
+          <div v-if="telemetry" class="stat-card">
             <div class="stat-label">平均响应延迟</div>
             <div class="stat-value"><span class="mini-dot" />{{ telemetry.avgLatencyMs }} ms</div>
             <div class="stat-sub">Unix Socket / Named Pipe</div>
           </div>
-          <div class="stat-card">
+          <div v-if="telemetry" class="stat-card">
             <div class="stat-label">累计节省上下文</div>
             <div class="stat-value">~{{ telemetry.totalTokensSaved.toLocaleString() }} Tokens</div>
             <div class="stat-sub">极简诊断与任务包压缩</div>
           </div>
           <div class="stat-card">
             <div class="stat-label">当前项目诊断</div>
-            <div class="stat-value">{{ health ? health.summary.errorCount + ' 个错误' : '等待诊断' }}</div>
-            <div v-if="telemetry.loopAlerts.length" class="stat-sub">{{ telemetry.loopAlerts.length }} 项死循环预警</div>
+            <div class="stat-value">{{ diagnosticSummary }}</div>
+            <div v-if="telemetry?.loopAlerts.length" class="stat-sub">{{ telemetry.loopAlerts.length }} 项死循环预警</div>
             <button v-if="health" class="btn btn-sm" type="button" @click="switchTab('toolchain')">查看诊断</button>
           </div>
         </div>
@@ -1280,7 +1353,7 @@ onUnmounted(() => {
 
         <div v-else class="tip-banner tip-sage">
           <div class="tip-title">
-            {{ telemetry?.acceptanceReady ? '托管状态 · 当前 0 错误，可随时验收' : '托管状态 · Codex / 反重力工具底座实时监控中' }}
+            {{ acceptanceReady ? '托管状态 · 当前 0 错误，可随时验收' : '托管状态 · Codex / 反重力工具底座实时监控中' }}
           </div>
           <div class="tip-body">
             所有 Agent 调用的诊断、上下文与增量扫描均实时汇聚于此；顺畅运行时静默驻留托盘，仅在「清零可验收」或「同错卡死 ≥3 次」时弹窗提醒。
@@ -1308,8 +1381,8 @@ onUnmounted(() => {
           <div class="stat-card">
             <div class="stat-label">当前验收状态</div>
             <div class="stat-value">
-              <span class="mini-dot" :class="{ muted: !telemetry.acceptanceReady }" />
-              {{ telemetry.acceptanceReady ? '可验收 (0E)' : `${health?.summary.errorCount ?? 0} 个项目错误` }}
+              <span class="mini-dot" :class="{ muted: !acceptanceReady }" />
+              {{ acceptanceReady ? '可验收 (0E)' : diagnosticSummary }}
             </div>
             <div class="stat-sub">死循环告警：{{ telemetry.loopAlerts.length }} 项</div>
           </div>
@@ -1371,7 +1444,7 @@ onUnmounted(() => {
                 <td class="mono">{{ ev.durationMs }}ms</td>
                 <td>
                   <span class="pill" :class="ev.status === 'ok' ? 'pill-green' : 'pill-muted'">
-                    {{ ev.errorCount === 0 ? '0E 通过' : `${ev.errorCount}E ${ev.warningCount}W` }}
+                    {{ ev.errorCount === 0 ? '记录 0E' : `${ev.errorCount}E ${ev.warningCount}W` }}
                   </span>
                 </td>
                 <td class="mono muted-cell">-{{ ev.estimatedTokensSaved }}t</td>
@@ -1404,11 +1477,11 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="header-actions">
-              <span class="pill" :class="health ? 'pill-green' : 'pill-muted'">{{ health ? '已就绪' : '未连接' }}</span>
+              <span class="pill" :class="health ? 'pill-green' : 'pill-muted'">{{ health ? '已连接' : loading ? '连接中' : '未连接' }}</span>
               <button class="btn btn-primary btn-sm" type="button" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
                 {{ loading ? '启动中...' : health ? '重新同步' : '启动守护进程' }}
               </button>
-              <button v-if="health" class="btn btn-sm" type="button" @click="runLintNow">增量 Lint</button>
+              <button v-if="health" class="btn btn-sm" type="button" :disabled="scanning" @click="runLintNow">增量 Lint</button>
               <button v-if="health" class="btn btn-sm" type="button" @click="stopCurrentDaemon">停止</button>
             </div>
           </div>
@@ -1442,8 +1515,8 @@ onUnmounted(() => {
           </div>
           <div class="stat-card">
             <div class="stat-label">诊断汇总</div>
-            <div class="stat-value">{{ health.summary.errorCount }} 错误 · {{ health.summary.warningCount }} 警告</div>
-            <div class="stat-sub">涉及 {{ health.summary.totalFiles }} 个文件</div>
+            <div class="stat-value">{{ diagnosticSummary }}</div>
+            <div class="stat-sub">已有诊断涉及 {{ diagResult?.summary.totalFiles ?? 0 }} 个文件</div>
           </div>
           <div class="stat-card">
             <div class="stat-label">影子工作区</div>
@@ -1460,7 +1533,7 @@ onUnmounted(() => {
             </div>
 
           </div>
-          <pre class="code-box">{{ diagResult?.compactText ?? '点击右上角「一键启动并连接」开始监听。' }}</pre>
+          <pre class="code-box">{{ diagnosticNotice }}<template v-if="diagResult && (!diagnosticNotice || diagResult.diagnostics.length)">{{ diagnosticNotice ? '\n' : '' }}{{ diagResult.compactText }}</template></pre>
         </div>
       </section>
 
@@ -1658,9 +1731,9 @@ onUnmounted(() => {
           @preview-image="(src) => (lightboxSrc = src)"
         />
 
-        <div v-if="lightboxSrc" class="lightbox-mask" @click="lightboxSrc = null">
-          <img :src="lightboxSrc" class="lightbox-img" alt="预览截图" />
-        </div>
+        <ModalLayer v-if="lightboxSrc" class="lightbox-mask" aria-label="预览截图" @dismiss="lightboxSrc = null">
+          <img :src="lightboxSrc" class="lightbox-img" alt="预览截图" @click="lightboxSrc = null" />
+        </ModalLayer>
       </section>
 
       <section v-else-if="activeTab === 'plugins-hub'" class="content">
@@ -2050,12 +2123,12 @@ onUnmounted(() => {
     </transition>
   
     <Teleport to="body">
-      <div v-if="confirmDialog.open" class="todo-modal-mask" style="z-index: 980" @click.self="confirmDialog.open = false">
-        <div class="confirm-dialog" role="alertdialog" aria-modal="true">
-          <div class="confirm-title">{{ confirmDialog.title }}</div>
-          <div class="confirm-body">{{ confirmDialog.message }}</div>
+      <ModalLayer v-if="confirmDialog.open" class="todo-modal-mask" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-body" @dismiss="confirmDialog.open = false">
+        <div class="confirm-dialog">
+          <div id="confirm-title" class="confirm-title">{{ confirmDialog.title }}</div>
+          <div id="confirm-body" class="confirm-body">{{ confirmDialog.message }}</div>
           <div class="confirm-actions">
-            <button class="btn btn-sm" type="button" @click="confirmDialog.open = false">取消</button>
+            <button class="btn btn-sm" type="button" autofocus @click="confirmDialog.open = false">取消</button>
             <button
               class="btn btn-sm"
               :class="confirmDialog.danger ? 'btn-danger' : 'btn-primary'"
@@ -2066,7 +2139,7 @@ onUnmounted(() => {
             </button>
           </div>
         </div>
-      </div>
+      </ModalLayer>
     </Teleport>
 </div>
 </template>

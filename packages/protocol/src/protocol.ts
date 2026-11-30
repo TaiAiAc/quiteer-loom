@@ -121,6 +121,8 @@ export interface TriggerLintResult {
 }
 
 export interface EngineState {
+  /** Typecheck has a completed, parsed watch result for a nonempty program. */
+  hasVerifiedResult?: boolean;
   name: string;
   active: boolean;
   status: 'idle' | 'running' | 'ready' | 'fallback' | 'error' | 'disabled';

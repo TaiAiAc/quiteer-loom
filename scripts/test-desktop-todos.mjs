@@ -159,6 +159,45 @@ test('desktop todo form and project isolation', async t => {
     assert.equal(await button('继续草稿').count(), 0);
   });
 
+  await t.test('confirmation and editor trap keyboard focus and restore it on Escape', async () => {
+    const control = await ipc(a, 'add_todo', { title: 'keyboard control' });
+    await button('待办').click();
+    const remove = row('keyboard control').getByRole('button', { name: '删除' });
+    const before = await items(a);
+    await remove.click();
+    const confirm = page.getByRole('alertdialog');
+    const focused = locator => locator.evaluate(el => el === document.activeElement);
+    assert.ok(await focused(confirm.getByRole('button', { name: '取消' })));
+    for (const key of ['Shift+Tab', 'Tab', 'Tab']) {
+      await page.keyboard.press(key);
+      assert.ok(await confirm.evaluate(el => el.contains(document.activeElement)));
+    }
+    await page.keyboard.press('Escape');
+    await confirm.waitFor({ state: 'hidden' });
+    assert.ok(await focused(remove));
+    assert.deepEqual(await items(a), before);
+    await remove.click();
+    await page.keyboard.press('Space'); // default action is Cancel
+    await confirm.waitFor({ state: 'hidden' });
+    assert.deepEqual(await items(a), before);
+
+    const create = button('+ 新增待办');
+    await create.click();
+    await title.fill('keyboard draft');
+    await modal.getByRole('button', { name: /创建待办/ }).focus();
+    await page.keyboard.press('Tab');
+    assert.ok(await modal.evaluate(el => el.contains(document.activeElement)));
+    await page.keyboard.press('Escape');
+    await modal.waitFor({ state: 'hidden' });
+    assert.ok(await focused(create));
+    await button('继续草稿').click();
+    assert.equal(await title.inputValue(), 'keyboard draft');
+    await button('清空草稿').click();
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await items(a), before);
+    await ipc(a, 'delete_todo', { id: control.id });
+  });
+
   await t.test('late list, edit and delete cannot cross projects sharing an ID', async () => {
     await ipc(b, 'add_todo', { title: 'B original' });
     const started = gate();

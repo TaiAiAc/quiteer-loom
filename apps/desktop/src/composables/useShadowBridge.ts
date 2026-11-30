@@ -1,5 +1,6 @@
 import type {
   DaemonHealthResult,
+  TriggerLintResult,
   GetDiagnosticsResult,
   AgentTaskPacket,
   QuiteerPluginManifest,
@@ -189,7 +190,7 @@ export async function queryDaemonHealth(projectRoot: string): Promise<DaemonHeal
       uptimeMs: 124_000,
       engines: {
         lint: { name: 'oxlint', active: true, status: 'ready', detail: 'incremental <100ms' },
-        typecheck: { name: 'ts7', active: true, status: 'ready', detail: '@vue/content-mapper' },
+        typecheck: { name: 'ts7', active: true, status: 'ready', hasVerifiedResult: true, detail: '@vue/content-mapper' },
       },
       summary: {
         totalFiles: 1,
@@ -239,7 +240,7 @@ export async function queryDiagnostics(
       ].join('\n'),
       engineStatus: {
         lint: { name: 'oxlint', active: true, status: 'ready' },
-        typecheck: { name: 'ts7', active: true, status: 'ready' },
+        typecheck: { name: 'ts7', active: true, status: 'ready', hasVerifiedResult: true },
       },
     };
   }
@@ -254,7 +255,11 @@ export async function queryDiagnostics(
 export async function triggerIncrementalLint(projectRoot: string): Promise<void> {
   const invoke = getTauriInvoke();
   if (!invoke) return;
-  await invoke<string>('trigger_lint', { projectRoot, files: [] });
+  const raw = await invoke<string>('trigger_lint', { projectRoot, files: [] });
+  const reply = JSON.parse(raw) as { ok: boolean; result?: TriggerLintResult; error?: { message: string } };
+  if (!reply.ok || !reply.result) throw new Error(reply.error?.message ?? '未收到 Lint 结果');
+  if (reply.result.lintFailure) throw new Error(reply.result.lintFailure);
+  if (!reply.result.scannedFiles?.length) throw new Error('Lint 没有执行扫描');
 }
 
 export async function detectInstalledAgents(): Promise<Record<AgentAdapterId, boolean>> {

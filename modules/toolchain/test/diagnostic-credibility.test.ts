@@ -26,7 +26,9 @@ test('tracks file coverage per watch cycle, including imported files and split c
   const imported = path.join(root, 'packages', 'shared', 'value.ts');
   const parser = new TscWatchStreamParser(root, 'vue-tsc');
   assert.deepEqual(parser.feed('Starting compilation in watch mode...\n' + imported.slice(0, 8)), []);
+  assert.equal(parser.compiling, true);
   const [first] = parser.feed(imported.slice(8) + '\nFound 0 errors. Watching for file changes.\n');
+  assert.equal(parser.compiling, false);
   assert.deepEqual([...first.programFiles], [process.platform === 'win32' ? imported.toLowerCase() : imported]);
   const [next] = parser.feed(
     'File change detected. Starting incremental compilation...\nFound 0 errors. Watching for file changes.\n',
@@ -87,7 +89,9 @@ setInterval(() => {}, 1000);
       fs.rmSync(root, { recursive: true, force: true });
     });
     engine.start();
+    assert.ok(!engine.getState().hasVerifiedResult);
     assert.equal((await engine.getFreshness(['covered.ts'], 2_000)).status, 'complete');
+    assert.equal(engine.getState().hasVerifiedResult, true);
     assert.deepEqual(await engine.getFreshness(['excluded.ts'], 20), {
       status: 'not_covered',
       diagnosticsCurrent: true,

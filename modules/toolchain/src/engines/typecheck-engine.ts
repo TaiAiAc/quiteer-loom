@@ -52,6 +52,10 @@ export class TscWatchStreamParser {
     this.source = source;
   }
 
+  public get compiling(): boolean {
+    return this.currentCycleStartedAt != null;
+  }
+
   /**
    * 喂入一块原始 stdout/stderr 文本，返回本次触发完成的所有完整编译批次（通常 0 或 1 批）
    */
@@ -394,7 +398,7 @@ export class TypecheckEngine {
     this.state = {
       name: 'vue-tsc',
       active: true,
-      status: 'fallback',
+      status: 'running',
       lastUpdatedAt: new Date().toISOString(),
       detail: `Fallback from TS 7.1 (${reason})`,
     };
@@ -435,10 +439,13 @@ export class TypecheckEngine {
           name: source,
           active: true,
           status: source === 'vue-tsc' ? 'fallback' : 'ready',
+          hasVerifiedResult: batch.cycleStartedAt != null && batch.programFiles.size > 0 &&
+            batch.reportedErrorCount <= batch.diagnostics.filter(d => d.severity === 'error').length,
           lastUpdatedAt: new Date().toISOString(),
           detail: `${batch.diagnostics.length} diagnostics`,
         };
       }
+      if (parser.compiling) this.state = { ...this.state, status: 'running', hasVerifiedResult: false };
     };
 
     proc.stdout?.on('data', handleChunk);
