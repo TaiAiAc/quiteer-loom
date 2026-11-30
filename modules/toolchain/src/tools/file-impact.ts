@@ -278,6 +278,7 @@ export function analyzeFileImpact(projectRoot: string, targetFile: string): File
         unresolvedSet.add(unresolvedAlias);
         continue;
       }
+      if (matched) continue;
       for (const resolved of candidates) {
         const resolvedStem = stripExt(resolved.split(path.sep).join('/'));
         if (resolved === absTarget || resolvedStem === targetStem) {
@@ -285,7 +286,6 @@ export function analyzeFileImpact(projectRoot: string, targetFile: string): File
           break;
         }
       }
-      if (matched) break;
     }
     if (matched) {
       importers.push(normalizePosix(absRoot, fileAbs));
