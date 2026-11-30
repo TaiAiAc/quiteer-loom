@@ -1,9 +1,12 @@
+use shadow_core::ipc::send_ndjson_request;
 use shadow_core::json::escape_json_string;
+use shadow_core::workspace::resolve_workspace_endpoint;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn home_dir() -> PathBuf {
     env::var("HOME")
@@ -62,6 +65,91 @@ pub fn resolve_executable(cmd: &str) -> Option<PathBuf> {
         }
     }
     candidates.into_iter().find(|c| c.exists() && runnable(c))
+}
+
+
+/// 跨平台探测随包内置或开发态的 toolchain JS 入口（例如 "dist/mcp/server.js" 或 "dist/cli/daemon-cli.js"）
+pub fn resolve_toolchain_script(rel_path: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(d) = exe.parent() {
+            candidates.push(d.join("resources/toolchain").join(rel_path));
+            candidates.push(d.join("../Resources/resources/toolchain").join(rel_path));
+            candidates.push(d.join("../Resources/toolchain").join(rel_path));
+            // Linux AppImage / deb / rpm: ../lib/<product>/resources/toolchain/...
+            let lib_dir = d.join("../lib");
+            candidates.push(lib_dir.join("resources/toolchain").join(rel_path));
+            if let Ok(entries) = fs::read_dir(&lib_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        candidates.push(p.join("resources/toolchain").join(rel_path));
+                        candidates.push(p.join("toolchain").join(rel_path));
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(
+            PathBuf::from("/Applications/Quiteer Loom.app/Contents/Resources/resources/toolchain")
+                .join(rel_path),
+        );
+        candidates.push(
+            PathBuf::from("/Applications/Quiteer Loom.app/Contents/Resources/toolchain")
+                .join(rel_path),
+        );
+    }
+    if let Ok(mut cur) = env::current_dir() {
+        for _ in 0..5 {
+            candidates.push(cur.join("modules/toolchain").join(rel_path));
+            if !cur.pop() {
+                break;
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+/// 优先解析为随包内置的 `node + <abs>/dist/mcp/server.js`，杜绝用户未全局装 shadow-mcp 时 MCP 断链
+pub fn resolve_mcp_command() -> (String, Vec<String>) {
+    if let Some(script) = resolve_toolchain_script("dist/mcp/server.js") {
+        let node_bin = resolve_executable("node")
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "node".to_string());
+        return (node_bin, vec![script.to_string_lossy().to_string()]);
+    }
+    ("shadow-mcp".to_string(), Vec::new())
+}
+
+/// SessionStart Hook 静默保活：若当前项目的 shadow-daemon 未运行，自动后台拉起并短暂等待 IPC 就绪
+pub fn ensure_daemon_background(project_root: &str) -> bool {
+    let ep = resolve_workspace_endpoint(project_root, None);
+    let probe = r#"{"id":"boot-probe","method":"health"}"#;
+    if send_ndjson_request(&ep.socket_path, probe).is_ok() {
+        return true;
+    }
+    let Some(script) = resolve_toolchain_script("dist/cli/daemon-cli.js") else {
+        return false;
+    };
+    let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
+    let spawned = Command::new(&node_bin)
+        .args([script.to_string_lossy().as_ref(), "start", "--project", project_root])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if spawned.is_err() {
+        return false;
+    }
+    for _ in 0..12 {
+        thread::sleep(Duration::from_millis(100));
+        if send_ndjson_request(&ep.socket_path, probe).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 fn write_with_bak(path: &Path, content: &str) -> Result<Option<String>, String> {
@@ -129,6 +217,14 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Resu
         other => return Err(format!("未知 AI 工具目标: {}（可选: all | claude-code | antigravity | codex | cursor）", other)),
     };
 
+    let (mcp_cmd, mcp_prefix_args) = resolve_mcp_command();
+    let mcp_prefix_str = if mcp_prefix_args.is_empty() {
+        String::new()
+    } else {
+        let joined: Vec<String> = mcp_prefix_args.iter().map(|a| escape_json_string(a)).collect();
+        format!("{}, ", joined.join(", "))
+    };
+
     let disable_extra = if disable_arg.is_empty() {
         String::new()
     } else {
@@ -140,8 +236,8 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Resu
             r#"{{
   "mcpServers": {{
     "shadow-toolchain": {{
-      "command": "shadow-mcp",
-      "args": ["--project", {}, "--agent", {}{}]
+      "command": {},
+      "args": [{}"--project", {}, "--agent", {}{}]
     }},
     "chrome-devtools": {{
       "command": "npx",
@@ -158,6 +254,8 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Resu
   }}
 }}
 "#,
+            escape_json_string(&mcp_cmd),
+            mcp_prefix_str,
             escape_json_string(project_root),
             escape_json_string(agent_name),
             disable_extra
@@ -230,8 +328,8 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Resu
                 let hooks_p = home.join(".codex/hooks.json");
                 let toml_content = format!(
                     r#"[mcp_servers.shadow-toolchain]
-command = "shadow-mcp"
-args = ["--project", {}, "--agent", "codex"{}]
+command = {}
+args = [{}"--project", {}, "--agent", "codex"{}]
 
 [mcp_servers.chrome-devtools]
 command = "npx"
@@ -245,6 +343,8 @@ args = ["windows-mcp", "serve"]
 command = "npx"
 args = ["-y", "@steipete/peekaboo", "mcp"]
 "#,
+                    escape_json_string(&mcp_cmd),
+                    mcp_prefix_str,
                     escape_json_string(project_root),
                     disable_extra
                 );

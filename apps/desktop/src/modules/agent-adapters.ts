@@ -21,9 +21,13 @@ export interface AgentBundleOptions {
   includeWindowsMcp?: boolean;
   /** macOS 桌面原生操作 MCP（openclaw/Peekaboo，24 个 Accessibility 与截图工具） */
   includeMacPeekaboo?: boolean;
+  /** 可选：解析后的内置 MCP 可执行命令（例如 node 绝对路径；未传时回退 shadow-mcp） */
+  mcpCommand?: string;
+  /** 可选：内置 MCP 入口前置参数（例如 [".../resources/toolchain/dist/mcp/server.js"]） */
+  mcpPrefixArgs?: string[];
 }
 
-export const DEFAULT_AGENT_BUNDLE_OPTIONS: Required<AgentBundleOptions> = {
+export const DEFAULT_AGENT_BUNDLE_OPTIONS: Required<Omit<AgentBundleOptions, 'mcpCommand' | 'mcpPrefixArgs'>> = {
   enableDiagnostics: true,
   enableRepoMap: true,
   enableIpcAndImpact: true,
@@ -68,13 +72,14 @@ export interface AgentAdapterGuide {
 
 function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): Record<string, unknown> {
   const disabled = computeDisabledCapabilities(options);
-  const shadowArgs = ['--project', safePath];
+  const mcpCmd = options.mcpCommand?.trim() || 'shadow-mcp';
+  const shadowArgs = [...(options.mcpPrefixArgs ?? []), '--project', safePath];
   if (disabled.length > 0) {
     shadowArgs.push(`--disable=${disabled.join(',')}`);
   }
   const servers: Record<string, unknown> = {
     'shadow-toolchain': {
-      command: 'shadow-mcp',
+      command: mcpCmd,
       args: shadowArgs,
     },
   };
@@ -119,13 +124,14 @@ export function buildAgentAdapterGuides(
   const jsonServers = buildJsonMcpServers(safePath, options);
   const mwgBlocks = options.includeModernWebGuidance ? [buildModernWebGuidanceBlock()] : [];
 
-  const codexArgs = ['--project', safePath, '--agent', 'codex'];
+  const mcpCmd = options.mcpCommand?.trim() || 'shadow-mcp';
+  const codexArgs = [...(options.mcpPrefixArgs ?? []), '--project', safePath, '--agent', 'codex'];
   if (disabled.length > 0) {
     codexArgs.push(`--disable=${disabled.join(',')}`);
   }
   const codexTomlLines = [
     '[mcp_servers.shadow-toolchain]',
-    'command = "shadow-mcp"',
+    `command = ${JSON.stringify(mcpCmd)}`,
     `args = [${codexArgs.map((a) => JSON.stringify(a)).join(', ')}]`,
   ];
   if (options.includeChromeDevTools) {

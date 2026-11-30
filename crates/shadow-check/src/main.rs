@@ -668,6 +668,8 @@ fn main() -> ExitCode {
     }
 
     if opts.subcommand == Subcommand::Bootstrap {
+        // SessionStart 自动保活：若守护进程尚未启动，后台静默拉起一次，避免后续 Hook 离线漏检
+        let _ = admin_ops::ensure_daemon_background(&opts.project_root);
         let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
         let src_req = format!(
             r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
@@ -1119,6 +1121,7 @@ fn handle_unreachable(strict: bool, err: &str) -> ExitCode {
         eprintln!("[shadow-check] Daemon unavailable: {}", err);
         ExitCode::from(1)
     } else {
+        eprintln!("[shadow-check] Daemon offline — skipped diagnostics (run `shadow-check daemon start` or open Quiteer Loom)");
         ExitCode::SUCCESS
     }
 }

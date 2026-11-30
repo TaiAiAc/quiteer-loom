@@ -3,6 +3,7 @@ import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ShadowToolchainDaemon } from '../daemon/daemon.js';
 import { IpcClient } from '../ipc/client.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
@@ -77,11 +78,17 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
       : [target];
 
   const effectiveAgents = agents.length > 0 ? agents : ['claude-code', 'antigravity', 'codex', 'cursor'];
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const bundledMcpServer = path.resolve(currentDir, '../mcp/server.js');
+  const hasBundledMcp = fs.existsSync(bundledMcpServer);
+  const mcpCommand = hasBundledMcp ? process.execPath : 'shadow-mcp';
+  const mcpPrefix = hasBundledMcp ? [bundledMcpServer] : [];
+
   const buildMcpObj = (agent: string) => ({
     mcpServers: {
       'shadow-toolchain': {
-        command: 'shadow-mcp',
-        args: ['--project', projectRoot, '--agent', agent, ...(disableFlag ? [disableFlag] : [])],
+        command: mcpCommand,
+        args: [...mcpPrefix, '--project', projectRoot, '--agent', agent, ...(disableFlag ? [disableFlag] : [])],
       },
       'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest'] },
       'windows-mcp': { command: 'uvx', args: ['windows-mcp', 'serve'] },
@@ -125,10 +132,10 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
     } else if (agent === 'codex') {
       const p1 = path.join(home, '.codex', 'config.toml');
       const p2 = path.join(home, '.codex', 'hooks.json');
-      const argsList = ['--project', projectRoot, '--agent', 'codex', ...(disableFlag ? [disableFlag] : [])]
+      const argsList = [...mcpPrefix, '--project', projectRoot, '--agent', 'codex', ...(disableFlag ? [disableFlag] : [])]
         .map((a) => JSON.stringify(a))
         .join(', ');
-      const toml = `[mcp_servers.shadow-toolchain]\ncommand = "shadow-mcp"\nargs = [${argsList}]\n\n[mcp_servers.chrome-devtools]\ncommand = "npx"\nargs = ["-y", "chrome-devtools-mcp@latest"]\n`;
+      const toml = `[mcp_servers.shadow-toolchain]\ncommand = ${JSON.stringify(mcpCommand)}\nargs = [${argsList}]\n\n[mcp_servers.chrome-devtools]\ncommand = "npx"\nargs = ["-y", "chrome-devtools-mcp@latest"]\n`;
       writeWithBackup(p1, toml);
       writeWithBackup(
         p2,
