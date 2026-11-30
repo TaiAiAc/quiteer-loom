@@ -1,5 +1,5 @@
 use shadow_core::ipc::send_ndjson_request;
-use shadow_core::json::escape_json_string;
+use shadow_core::json::{escape_json_string, parse_json};
 use shadow_core::workspace::resolve_workspace_endpoint;
 use std::env;
 use std::fs;
@@ -124,36 +124,37 @@ pub fn resolve_mcp_command() -> (String, Vec<String>) {
 }
 
 /// SessionStart Hook 静默保活：若当前项目的 shadow-daemon 未运行，自动后台拉起并短暂等待 IPC 就绪
-pub fn ensure_daemon_background(project_root: &str) -> bool {
-    ensure_daemon_with_cache(project_root, None)
-}
-
 pub fn ensure_daemon_with_cache(project_root: &str, cache: Option<&str>) -> bool {
     let ep = resolve_workspace_endpoint(project_root, cache);
-    let probe = r#"{"id":"boot-probe","method":"health"}"#;
-    if send_ndjson_request(&ep.socket_path, probe).is_ok() {
-        return true;
-    }
-    let Some(script) = resolve_toolchain_script("dist/cli/daemon-cli.js") else {
+    let healthy = || {
+        let probe = r#"{"id":"boot-probe","method":"health"}"#;
+        send_ndjson_request(&ep.socket_path, probe).ok()
+            .and_then(|raw| parse_json(&raw).ok())
+            .is_some_and(|reply| reply.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                && reply.get("result").and_then(|r| r.get("projectHash")).and_then(|h| h.as_str())
+                    == Some(ep.project_hash.as_str()))
+    };
+    if healthy() { return true; }
+    let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
+    let mut cmd = match resolve_toolchain_script("dist/cli/daemon-cli.js") {
+        Some(script) => {
+            let mut cmd = Command::new(&node_bin);
+            cmd.arg(script);
+            cmd
+        }
+        None => Command::new("shadow-daemon"),
+    };
+    cmd.args(["start", "--project", project_root]);
+    if let Some(dir) = cache { cmd.env("SHADOW_TOOLCHAIN_CACHE_DIR", dir); }
+    let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
         return false;
     };
-    let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
-    let mut cmd = Command::new(&node_bin);
-    cmd.args([script.to_string_lossy().as_ref(), "start", "--project", project_root]);
-    if let Some(dir) = cache { cmd.env("SHADOW_TOOLCHAIN_CACHE_DIR", dir); }
-    let spawned = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if spawned.is_err() {
-        return false;
-    }
-    for _ in 0..12 {
+    // A dead owner's heartbeat may take up to 11 s to expire on a coarse filesystem clock.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if healthy() { return true; }
+        if matches!(child.try_wait(), Ok(Some(_))) { return healthy(); }
         thread::sleep(Duration::from_millis(100));
-        if send_ndjson_request(&ep.socket_path, probe).is_ok() {
-            return true;
-        }
     }
     false
 }

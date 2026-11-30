@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,7 +238,20 @@ async function main(): Promise<void> {
     enableTypecheck: !args.noTypecheck,
   });
 
-  const health = await daemon.start();
+  // proper-lockfile keeps a killed owner's lease until its 10-second heartbeat expires.
+  // Leave stale detection to the lock holder protocol, including simultaneous startups.
+  const deadline = Date.now() + 12_000;
+  let health;
+  for (;;) {
+    try {
+      health = await daemon.start();
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ELOCKED' || Date.now() >= deadline) throw error;
+      if (await client.isDaemonRunning()) return;
+      await delay(250);
+    }
+  }
   console.log(
     `[shadow-daemon] ready pid=${health.pid} hash=${health.projectHash} shadowDir=${health.shadowDir}`,
   );

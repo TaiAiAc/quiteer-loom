@@ -287,7 +287,7 @@ export class TypecheckEngine {
     });
     const cutoffFiles = relevant.length && this.checkingConfig
       ? [...relevant, this.checkingConfig] : relevant;
-    const readCutoff = () => collectTypecheckFreshCutoffMs(root, cutoffFiles) + FRESH_FILE_CLOCK_MARGIN_MS;
+    const readCutoff = () => collectTypecheckFreshCutoffMs(root, cutoffFiles, this.lastBatch?.programFiles) + FRESH_FILE_CLOCK_MARGIN_MS;
     const deadline = Date.now() + timeoutMs;
     let cutoff = readCutoff();
     let bound = await this.cycleGate.waitForCutoff(cutoff, timeoutMs);

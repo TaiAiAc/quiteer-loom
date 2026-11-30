@@ -72,12 +72,15 @@ test('fresh coverage separates an excluded file and a timeout on a known source'
     const project = path.join(root, 'project');
     fs.mkdirSync(project);
     const covered = path.join(project, 'covered.ts');
+    const dependency = path.join(root, 'external.ts');
+    fs.writeFileSync(dependency, 'export const value = 1;');
     fs.writeFileSync(covered, 'export const n = 1;\n');
     fs.writeFileSync(path.join(project, 'excluded.ts'), 'export const n = 1;\n');
     const watcher = path.join(root, 'checker');
     fs.writeFileSync(watcher, `#!${process.execPath}
 console.log('Starting compilation in watch mode...');
 console.log(${JSON.stringify(covered)});
+console.log(${JSON.stringify(dependency)});
 console.log('Found 0 errors. Watching for file changes.');
 setInterval(() => {}, 1000);
 `, { mode: 0o700 });
@@ -99,7 +102,9 @@ setInterval(() => {}, 1000);
       files: ['excluded.ts'],
     });
     const future = new Date(Date.now() + 2000);
-    fs.utimesSync(covered, future, future);
+    fs.utimesSync(dependency, future, future);
+    assert.equal((await engine.getFreshness(['covered.ts'], 25)).status, 'timeout');
+    fs.unlinkSync(dependency);
     assert.equal((await engine.getFreshness(['covered.ts'], 25)).status, 'timeout');
     assert.equal((await engine.getFreshness(['README.md'])).status, 'not_applicable');
   });

@@ -682,7 +682,10 @@ fn main() -> ExitCode {
 
     if opts.subcommand == Subcommand::Bootstrap {
         // SessionStart 自动保活：若守护进程尚未启动，后台静默拉起一次，避免后续 Hook 离线漏检
-        let _ = admin_ops::ensure_daemon_background(&opts.project_root);
+        if !admin_ops::ensure_daemon_with_cache(&opts.project_root, opts.cache_dir.as_deref()) {
+            eprintln!("[shadow-check bootstrap] Daemon offline for {}. Session not bound; check `shadow-check daemon start`.", opts.project_root);
+            return if opts.strict { ExitCode::from(1) } else { ExitCode::SUCCESS };
+        }
         let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
         let src_req = format!(
             r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
