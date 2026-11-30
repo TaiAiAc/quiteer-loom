@@ -562,23 +562,14 @@ export class ShadowToolchainDaemon {
       return { todos, compactText };
     });
 
-    this.ipcServer.register('add_todo', (rawParams) => {
-      const params = (rawParams ?? {}) as {
-        title?: string;
-        note?: string;
-        contentHtml?: string;
-        attachments?: TodoAttachmentInput[];
-        priority?: TodoPriority;
-      };
-      if (!params.title?.trim()) throw new Error('Missing todo title');
-      return addWorkspaceTodo(this.workspace, {
-        title: params.title,
-        note: params.note,
-        contentHtml: params.contentHtml,
-        attachments: params.attachments,
-        priority: params.priority,
+    for (const method of ['add_todo', 'add_todo_once'] as const) {
+      this.ipcServer.register(method, (rawParams) => {
+        const params = (rawParams ?? {}) as Parameters<typeof addWorkspaceTodo>[1];
+        if (!params.title?.trim()) throw new Error('Missing todo title');
+        if (method === 'add_todo_once' && !params.creationKey) throw new Error('Missing todo submission key');
+        return addWorkspaceTodo(this.workspace, params);
       });
-    });
+    }
 
     this.ipcServer.register('update_todo', (rawParams) => {
       const params = (rawParams ?? {}) as {

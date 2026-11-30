@@ -40,7 +40,14 @@ export interface WorkspaceTodo {
   completedAt?: string;
 }
 
+interface CreateReceipt {
+  key: string;
+  digest: string;
+  todoId: string;
+}
+
 interface TodoStoreFile {
+  creates?: CreateReceipt[];
   nextSeq: number;
   items: WorkspaceTodo[];
 }
@@ -110,7 +117,14 @@ function readTodoStore(workspace: ShadowWorkspace): TodoStoreFile {
     if (!Number.isSafeInteger(next) || next < 1) throw new Error('待办编号无效');
     const nextSeq = Math.max(next, maxTodoSeq(items) + 1);
     if (!Number.isSafeInteger(nextSeq + 1)) throw new Error('待办编号超出范围');
-    return { nextSeq, items };
+    const creates = parsed.creates;
+    if (creates !== undefined && (!Array.isArray(creates) || creates.some(r =>
+      !r || typeof r.key !== 'string' || !/^[0-9a-f]{32}$/.test(r.key) ||
+      typeof r.digest !== 'string' || !/^[0-9a-f]{64}$/.test(r.digest) ||
+      typeof r.todoId !== 'string' || !/^T-\d+$/.test(r.todoId)))) {
+      throw new Error('待办提交记录无效');
+    }
+    return { nextSeq, items, creates };
   } catch (error) {
     throw new Error(`无法读取待办存储 ${file}，请恢复文件后重试。原文件已保留。(${String(error)})`);
   }
@@ -121,6 +135,7 @@ function saveTodoStore(workspace: ShadowWorkspace, store: TodoStoreFile): void {
   const normalized: TodoStoreFile = {
     nextSeq: Math.max(1, store.nextSeq, maxTodoSeq(store.items) + 1),
     items: store.items,
+    creates: store.creates,
   };
   const file = todosFilePath(workspace);
   let mode = 0o600;
@@ -193,6 +208,7 @@ export function addWorkspaceTodo(
   workspace: ShadowWorkspace,
   input: {
     title: string;
+    creationKey?: string;
     note?: string;
     contentHtml?: string;
     attachments?: TodoAttachmentInput[];
@@ -200,14 +216,33 @@ export function addWorkspaceTodo(
   },
 ): WorkspaceTodo {
   const store = readTodoStore(workspace);
-  const assignedSeq = store.nextSeq;
-  store.nextSeq = assignedSeq + 1;
+  // Keep the receipt in the same atomic write as the item and its sequence number.
+  // It survives deletion so a delayed retry cannot recreate a deleted item.
+  const id = `T-${String(store.nextSeq).padStart(2, '0')}`;
+  let receipt: CreateReceipt | undefined;
+  if (input.creationKey !== undefined) {
+    const key = input.creationKey;
+    if (typeof key !== 'string' || !/^[0-9a-f]{32}$/.test(key)) throw new Error('待办提交标识无效');
+    const digest = crypto.createHash('sha256').update(JSON.stringify([
+      input.title.trim(), input.note ?? '', input.contentHtml ?? '', input.priority ?? 'normal',
+      (input.attachments ?? []).map(a => [a.name, a.mimeType, a.dataBase64]),
+    ])).digest('hex');
+    const prior = store.creates?.find(r => r.key === key);
+    if (prior) {
+      const existing = store.items.find(t => t.id === prior.todoId);
+      if (!existing) throw new Error(`之前创建的 ${prior.todoId} 已被删除。请核对列表，另开新待办。`);
+      if (prior.digest !== digest) throw new Error(`之前的提交已创建 ${prior.todoId}。请复制当前修改并打开该记录编辑。`);
+      return existing;
+    }
+    receipt = { key, digest, todoId: id };
+  }
+  store.nextSeq++;
 
   const attachments = materializeTodoAttachments(workspace, input.attachments);
   const plainNote = input.note?.trim() || stripHtmlToPlain(input.contentHtml);
 
   const todo: WorkspaceTodo = {
-    id: `T-${String(assignedSeq).padStart(2, '0')}`,
+    id,
     revision: 0,
     title: input.title.trim(),
     note: plainNote,
@@ -218,6 +253,7 @@ export function addWorkspaceTodo(
     createdAt: new Date().toISOString(),
   };
 
+  if (receipt) (store.creates ??= []).push(receipt);
   store.items.unshift(todo);
   saveTodoStore(workspace, store);
   return todo;

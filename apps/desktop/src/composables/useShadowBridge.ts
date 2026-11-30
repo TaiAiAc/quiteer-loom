@@ -701,9 +701,15 @@ async function writeTodo(command: string, args: Record<string, unknown>) {
   try {
     raw = await invoke<string>(command, args);
   } catch (err) {
+    if (command === 'create_todo') {
+      throw new Error(`未收到创建确认，请检查连接后在原表单重试。 ${String(err)}`);
+    }
     throw new Error(`请检查守护进程连接后重试。 ${String(err)}`);
   }
   const reply = JSON.parse(raw);
+  if (command === 'create_todo' && reply?.error?.code === 'METHOD_NOT_FOUND') {
+    throw new Error('请用当前版本重启项目守护进程，再从此表单提交。');
+  }
   if (reply?.ok !== true) throw new Error(reply?.error?.message || '守护进程未确认写入。');
   return reply.result;
 }
@@ -718,6 +724,7 @@ function savedTodo(item: WorkspaceTodoItem | null, expectedId?: string): Workspa
 export async function createWorkspaceTodo(
   projectRoot: string,
   payload: {
+    creationKey: string;
     title: string;
     note?: string;
     contentHtml?: string;
@@ -727,6 +734,7 @@ export async function createWorkspaceTodo(
 ): Promise<WorkspaceTodoItem> {
   const item = await writeTodo('create_todo', {
     projectRoot,
+    creationKey: payload.creationKey,
     title: payload.title,
     note: payload.note ?? null,
     contentHtml: payload.contentHtml ?? null,

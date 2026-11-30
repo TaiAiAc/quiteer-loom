@@ -50,6 +50,24 @@ test('Bug 1: deleted todo IDs are never recycled and stale IDs cannot complete n
   assert.equal(remaining[0].status, 'pending');
 });
 
+test('create receipts are project-local and survive edits, deletion and store reopen', t => {
+  const root = makeTempDir('loom-create-retry-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const open = (name: string) => new ShadowWorkspace(path.join(root, name), path.join(root, 'cache'));
+  const input = { creationKey: '12'.repeat(16), title: 'same', note: 'original' };
+  const ws = open('A');
+  const first = addWorkspaceTodo(ws, input);
+  assert.equal(addWorkspaceTodo(open('A'), input).id, first.id);
+  assert.throws(() => addWorkspaceTodo(ws, { ...input, note: 'new' }), /打开该记录编辑/);
+  updateWorkspaceTodoStatus(ws, first.id, 'done');
+  assert.equal(addWorkspaceTodo(ws, input).status, 'done');
+  assert.equal(addWorkspaceTodo(open('B'), input).id, 'T-01');
+  deleteWorkspaceTodo(ws, first.id);
+  assert.throws(() => addWorkspaceTodo(open('A'), input), /已被删除/);
+  assert.equal(addWorkspaceTodo(ws, { ...input, creationKey: '34'.repeat(16) }).id, 'T-02');
+  assert.equal(listWorkspaceTodos(ws).length, 1);
+});
+
 test('todo edits reject stale revisions, including legacy records and external status changes', t => {
   const root = makeTempDir('loom-todo-revision-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

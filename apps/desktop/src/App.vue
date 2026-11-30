@@ -997,6 +997,7 @@ function openTodoModal(todo: WorkspaceTodoItem | null = null): void {
 }
 
 async function handleTodoModalSubmit(payload: {
+  creationKey: string;
   title: string;
   note?: string;
   contentHtml?: string;
@@ -1029,7 +1030,7 @@ async function handleTodoModalSubmit(payload: {
     todoForm.value = null;
     showToast(form.todo ? `已更新待办 ${form.todo.id}` : '已创建工作区待办');
   } catch (err) {
-    form.error = `保存失败，当前输入已保留。 ${err instanceof Error ? err.message : String(err)}`;
+    form.error = `当前输入已保留。 ${err instanceof Error ? err.message : String(err)}`;
     if (form.todo && project === projectRoot.value) void refreshTodos();
   } finally {
     form.saving = false;
