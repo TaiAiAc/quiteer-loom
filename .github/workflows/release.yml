@@ -67,7 +67,7 @@ jobs:
             target: aarch64-apple-darwin
             tauri_args: '--target aarch64-apple-darwin'
           - platform: macos-x64
-            os: macos-latest
+            os: macos-15-intel
             target: x86_64-apple-darwin
             tauri_args: '--target x86_64-apple-darwin'
           - platform: windows-x64
@@ -99,7 +99,16 @@ jobs:
           npm install
           npm run build:ts
           cargo build --release -p shadow-check --target ${{ matrix.target }}
-          node scripts/prepare-sidecars.mjs
+          node scripts/prepare-sidecars.mjs --strict
+      - name: Load packaged macOS oxlint binding for the installer architecture
+        if: runner.os == 'macOS'
+        env:
+          TAURI_TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          node <<'NODE'
+          const arch = { 'aarch64-apple-darwin': 'arm64', 'x86_64-apple-darwin': 'x64' }[process.env.TAURI_TARGET_TRIPLE];
+          require('./apps/desktop/src-tauri/resources/toolchain/node_modules/@oxlint/binding-darwin-' + arch);
+          NODE
       - name: Build Tauri Installer & Upload to GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
