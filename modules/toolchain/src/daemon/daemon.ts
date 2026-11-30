@@ -17,6 +17,8 @@ import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
 import { collectTypecheckFreshCutoffMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
+import { IpcClient } from '../ipc/client.js';
+import { AlreadyRunningError, DaemonStartLock } from '../workspace/start-lock.js';
 import { TelemetryTracker } from '../telemetry/tracker.js';
 import { analyzeFileImpact } from '../tools/file-impact.js';
 import { checkIpcBridge } from '../tools/ipc-bridge.js';
@@ -79,6 +81,7 @@ export class ShadowToolchainDaemon {
   public readonly telemetry: TelemetryTracker;
   private readonly options: DaemonOptions;
   private readonly ipcServer: IpcServer;
+  private startLock: DaemonStartLock | null = null;
   private readonly oxlintEngine: OxlintEngine;
   private typecheckEngine: TypecheckEngine | null = null;
   private readonly typecheckCycleGate = new FreshCycleGate();
@@ -105,6 +108,22 @@ export class ShadowToolchainDaemon {
       return this.getHealth();
     }
 
+    const client = new IpcClient(this.workspace.paths.socketPath);
+    if (await client.isDaemonRunning()) {
+      throw new AlreadyRunningError(await client.health());
+    }
+
+    const startLock = new DaemonStartLock(this.workspace.paths.rootDir);
+    const lockState = await startLock.acquire({
+      timeoutMs: 8_000,
+      isLive: () => client.isDaemonRunning(),
+    });
+    if (lockState === 'attached') {
+      throw new AlreadyRunningError(await client.health());
+    }
+    this.startLock = startLock;
+
+    try {
     this.startedAt = Date.now();
     this.workspace.ensureInitialized();
     this.workspace.writePid(process.pid);
@@ -146,6 +165,17 @@ export class ShadowToolchainDaemon {
     }
 
     return this.getHealth();
+    } catch (err) {
+      if (!this.running) {
+        this.workspace.clearPidIfOwned(process.pid);
+        this.startLock?.release();
+        this.startLock = null;
+      }
+      if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE' && (await client.isDaemonRunning())) {
+        throw new AlreadyRunningError(await client.health());
+      }
+      throw err;
+    }
   }
 
   public async stop(): Promise<void> {
@@ -164,7 +194,9 @@ export class ShadowToolchainDaemon {
     this.oxlintEngine.stop();
     this.typecheckEngine?.stop();
     await this.ipcServer.stop();
-    this.workspace.clearPid();
+    this.workspace.clearPidIfOwned(process.pid);
+    this.startLock?.release();
+    this.startLock = null;
   }
 
   public getHealth(): DaemonHealthResult {

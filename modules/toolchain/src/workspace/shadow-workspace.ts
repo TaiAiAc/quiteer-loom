@@ -167,6 +167,13 @@ export class ShadowWorkspace {
     }
   }
 
+  /** Remove the pid file only when it still records this process. */
+  public clearPidIfOwned(pid: number): void {
+    const current = this.readPid();
+    if (current !== pid) return;
+    this.clearPid();
+  }
+
   /**
    * 将绝对路径或相对路径统一规范化为相对于 projectRoot 的 POSIX 路径
    */

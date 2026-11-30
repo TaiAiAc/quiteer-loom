@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
@@ -55,24 +56,98 @@ function readRawLocks(workspace: ShadowWorkspace): FileLeaseLock[] {
   const file = locksFilePath(workspace);
   if (!fs.existsSync(file)) return [];
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parseRawLocks(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Write `locks.json` via a same-directory temp file and rename so a concurrent
+ * reader always observes the previous or next complete document. POSIX rename
+ * is atomic. On Windows, if replace fails, the temp file is cleaned up and the
+ * error is surfaced (this helper does not leave a zero-byte target behind).
+ */
+export function atomicWriteFile(filePath: string, data: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(
+    dir,
+    `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`,
+  );
+  try {
+    const fd = fs.openSync(tmp, 'wx');
+    try {
+      fs.writeFileSync(fd, data, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.renameSync(tmp, filePath);
+    } catch (err) {
+      if (process.platform === 'win32') {
+        try {
+          fs.rmSync(filePath, { force: true });
+        } catch {
+          // ignore
+        }
+        fs.renameSync(tmp, filePath);
+      } else {
+        throw err;
+      }
+    }
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function writeRawLocks(workspace: ShadowWorkspace, locks: FileLeaseLock[]): void {
+  workspace.ensureInitialized();
+  atomicWriteFile(locksFilePath(workspace), JSON.stringify(locks, null, 2) + '\n');
+}
+
+export function listActiveFileLocks(workspace: ShadowWorkspace): FileLeaseLock[] {
+  const file = locksFilePath(workspace);
+  let raw = '';
+  try {
+    if (fs.existsSync(file)) {
+      raw = fs.readFileSync(file, 'utf8');
+    }
+  } catch {
+    return [];
+  }
+  const active = parseRawLocks(raw);
+  // Readers must not write just to refresh. Only persist a prune when the
+  // on-disk document parsed and contained expired entries.
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length !== active.length) {
+        writeRawLocks(workspace, active);
+      }
+    } catch {
+      // Leave a transient unreadable file for the next complete writer/rename.
+    }
+  }
+  return active;
+}
+
+function parseRawLocks(raw: string): FileLeaseLock[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     const now = Date.now();
     return (parsed as FileLeaseLock[]).filter((l) => l && l.file && Number(l.expiresAt) > now);
   } catch {
     return [];
   }
-}
-
-function writeRawLocks(workspace: ShadowWorkspace, locks: FileLeaseLock[]): void {
-  workspace.ensureInitialized();
-  fs.writeFileSync(locksFilePath(workspace), JSON.stringify(locks, null, 2) + '\n', 'utf8');
-}
-
-export function listActiveFileLocks(workspace: ShadowWorkspace): FileLeaseLock[] {
-  const active = readRawLocks(workspace);
-  writeRawLocks(workspace, active);
-  return active;
 }
 
 export function checkFileLockConflicts(

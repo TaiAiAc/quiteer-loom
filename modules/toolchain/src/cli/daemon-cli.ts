@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ShadowToolchainDaemon } from '../daemon/daemon.js';
+import { AlreadyRunningError } from '../workspace/start-lock.js';
 import { IpcClient } from '../ipc/client.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
@@ -237,7 +238,18 @@ async function main(): Promise<void> {
     enableTypecheck: !args.noTypecheck,
   });
 
-  const health = await daemon.start();
+  let health;
+  try {
+    health = await daemon.start();
+  } catch (err) {
+    if (err instanceof AlreadyRunningError) {
+      console.log(
+        `Shadow Toolchain Daemon already running (pid=${err.health.pid}, socket=${err.health.socketPath})`,
+      );
+      process.exit(0);
+    }
+    throw err;
+  }
   console.log(
     `[shadow-daemon] ready pid=${health.pid} hash=${health.projectHash} shadowDir=${health.shadowDir}`,
   );
@@ -251,4 +263,7 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown());
 }
 
-void main();
+void main().catch((err) => {
+  console.error(err instanceof Error ? err.stack ?? err.message : err);
+  process.exit(1);
+});

@@ -3,6 +3,23 @@ import net from 'node:net';
 import path from 'node:path';
 import type { IpcMethod, IpcRequest, IpcResponse } from '@shadow/protocol';
 
+function isEndpointLive(socketPath: string, timeoutMs = 200): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection(socketPath);
+    let settled = false;
+    const done = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
 export type IpcHandler = (params: unknown) => Promise<unknown> | unknown;
 
 /**
@@ -13,6 +30,7 @@ export class IpcServer {
   private readonly socketPath: string;
   private readonly handlers = new Map<IpcMethod, IpcHandler>();
   private server: net.Server | null = null;
+  private listenInode: { dev: number; ino: number } | null = null;
 
   constructor(socketPath: string) {
     this.socketPath = socketPath;
@@ -25,8 +43,14 @@ export class IpcServer {
   public async start(): Promise<void> {
     if (process.platform !== 'win32') {
       fs.mkdirSync(path.dirname(this.socketPath), { recursive: true });
-      // 清理上次异常退出遗留的陈旧 socket 文件
+      // Only remove a leftover stale endpoint. Never unlink a socket that is
+      // still serving another live daemon.
       if (fs.existsSync(this.socketPath)) {
+        if (await isEndpointLive(this.socketPath)) {
+          throw Object.assign(new Error(`IPC endpoint already in use: ${this.socketPath}`), {
+            code: 'EADDRINUSE',
+          });
+        }
         fs.rmSync(this.socketPath, { force: true });
       }
     }
@@ -37,6 +61,14 @@ export class IpcServer {
       srv.listen(this.socketPath, () => {
         srv.off('error', reject);
         this.server = srv;
+        if (process.platform !== 'win32') {
+          try {
+            const st = fs.statSync(this.socketPath);
+            this.listenInode = { dev: st.dev, ino: st.ino };
+          } catch {
+            this.listenInode = null;
+          }
+        }
         resolve();
       });
     });
@@ -51,12 +83,20 @@ export class IpcServer {
       srv.close(() => resolve());
     });
 
+    // Only unlink the socket we bound. If another instance already replaced
+    // the path with a new endpoint, leave that serving endpoint alone.
     if (process.platform !== 'win32') {
       try {
-        fs.rmSync(this.socketPath, { force: true });
+        if (this.listenInode) {
+          const st = fs.statSync(this.socketPath);
+          if (st.dev === this.listenInode.dev && st.ino === this.listenInode.ino) {
+            fs.rmSync(this.socketPath, { force: true });
+          }
+        }
       } catch {
-        // ignore
+        // path already gone or replaced
       }
+      this.listenInode = null;
     }
   }
 
