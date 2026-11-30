@@ -32,7 +32,7 @@ export function createShadowMcpServer(
 
   const server = new McpServer({
     name: 'quiteer-loom-toolchain',
-    version: '0.1.0',
+    version: '0.1.1',
   });
 
   // 1. 核心诊断查询接口

@@ -1,6 +1,6 @@
 {
   "name": "quiteer-plugin-feishu-tables",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Standalone external plugin for Quiteer Loom: pull & summarize Feishu Bitable/Sheets with deduplicated versioned asset archives",
   "engines": {
