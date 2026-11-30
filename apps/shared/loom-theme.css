@@ -1,38 +1,38 @@
 /* Shared by the native workbench and the public documentation. */
 :root {
-  --loom-paper: #f3f5f3;
+  --loom-paper: #f7f7f7;
   --loom-panel: #ffffff;
-  --loom-inset: #e9eeeb;
-  --loom-line: #d5ded8;
-  --loom-edge: #aebdb4;
-  --loom-ink: #192b23;
-  --loom-detail: #42594c;
-  --loom-muted: #576c60;
-  --loom-leaf: #236747;
-  --loom-wash: #e1efe6;
-  --loom-leaf-line: #a7c9b4;
+  --loom-inset: #f0f0f0;
+  --loom-line: #dedede;
+  --loom-edge: #b7b7b7;
+  --loom-ink: #202020;
+  --loom-detail: #484848;
+  --loom-muted: #656565;
+  --loom-leaf: #436c53;
+  --loom-wash: #edf4ef;
+  --loom-leaf-line: #b6cebd;
   --loom-on-action: #ffffff;
-  --loom-action: #214c38;
-  --loom-action-hover: #163e2c;
+  --loom-action: #252525;
+  --loom-action-hover: #383838;
   --loom-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --loom-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
 }
 html.dark, html[data-theme="dark"] {
   color-scheme: dark;
-  --loom-paper: #171b19;
-  --loom-panel: #202623;
-  --loom-inset: #29352e;
-  --loom-line: #394a40;
-  --loom-edge: #617769;
-  --loom-ink: #eff4f0;
-  --loom-detail: #c1cec5;
-  --loom-muted: #a3b4a9;
-  --loom-leaf: #a2d6b5;
-  --loom-wash: #273e30;
-  --loom-leaf-line: #547962;
-  --loom-on-action: #102619;
-  --loom-action: #b3ddc1;
-  --loom-action-hover: #c5ebd1;
+  --loom-paper: #181818;
+  --loom-panel: #232323;
+  --loom-inset: #2c2c2c;
+  --loom-line: #404040;
+  --loom-edge: #646464;
+  --loom-ink: #f4f4f4;
+  --loom-detail: #cccccc;
+  --loom-muted: #a9a9a9;
+  --loom-leaf: #b0cfb9;
+  --loom-wash: #29332d;
+  --loom-leaf-line: #647d6b;
+  --loom-on-action: #202020;
+  --loom-action: #e6e6e6;
+  --loom-action-hover: #f7f7f7;
 }
 :focus-visible {
   outline: 2px solid var(--loom-leaf);

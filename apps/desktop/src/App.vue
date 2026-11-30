@@ -1251,9 +1251,10 @@ onUnmounted(() => {
         </button>
 
         <div class="profile-card">
+          <img src="./assets/quiteer-avatar.jpg" alt="" class="avatar" width="30" height="30" />
           <div class="profile-info">
-            <div class="profile-name">本地影子工作区</div>
-            <div class="profile-sub">缓存与项目源码分开存放</div>
+            <div class="profile-name">Quiteer</div>
+            <div class="profile-sub">零污染 · 宿主严格只读</div>
           </div>
         </div>
       </div>
