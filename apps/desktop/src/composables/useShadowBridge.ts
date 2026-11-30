@@ -1010,3 +1010,13 @@ export async function queryBranchOverlaps(projectRoot: string): Promise<BranchOv
   }
   return [];
 }
+
+export type ShadowEngineAction = 'run_shadow_build' | 'start_shadow_dev' | 'stop_shadow_dev' | 'get_runtime_logs';
+
+export async function runShadowEngine(projectRoot: string, action: ShadowEngineAction): Promise<string> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('请在桌面应用中连接项目后运行');
+  const reply = JSON.parse(await invoke<string>('run_shadow_engine', { projectRoot, action }));
+  if (!reply.ok) throw new Error(reply.error?.message ?? '影子引擎调用失败');
+  return reply.result.compactText;
+}

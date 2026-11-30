@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { IpcClient } from '../ipc/client.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
@@ -100,14 +102,14 @@ async function main(): Promise<void> {
   });
 
   try {
-    if (opts.freshLint && targetFiles.length > 0) {
-      await client.triggerLint({ files: targetFiles });
-    }
+    const lint = opts.freshLint && targetFiles.length
+      ? await client.triggerLint({ files: targetFiles }) : undefined;
 
     const res = await client.getDiagnostics({
       files: targetFiles.length > 0 ? targetFiles : undefined,
       includeCompactText: true,
       fresh: opts.freshLint || undefined,
+      lintFailure: lint ? lint.lintFailure ?? null : undefined,
     });
 
     if (opts.json) {
@@ -117,7 +119,27 @@ async function main(): Promise<void> {
       console.error(res.compactText);
     }
 
-    if (res.summary.errorCount > 0) {
+    let errorCount = res.summary.errorCount;
+    if (opts.freshLint) {
+      if (res.lintFailure && (opts.json || !res.diagnostics.length)) {
+        console.error(`[shadow-check] Lint incomplete: ${res.lintFailure}`);
+      }
+      const freshness = res.typecheckFreshness;
+      if (freshness?.status !== 'complete' && freshness?.status !== 'not_applicable') {
+        const status = freshness?.status ?? 'unverified';
+        const detail = freshness && 'detail' in freshness
+          ? freshness.detail
+          : 'The daemon did not confirm a TypeScript watch cycle covering the save';
+        const files = freshness && 'files' in freshness && freshness.files?.length
+          ? `: ${freshness.files.join(', ')}` : '';
+        console.error(`[shadow-check] Typecheck incomplete (${status}): ${detail}${files}`);
+        if (opts.strict) process.exit(1);
+        if (freshness && 'lintErrorCount' in freshness) errorCount = freshness.lintErrorCount ?? errorCount;
+      }
+    }
+
+    if (opts.strict && res.lintFailure) process.exit(1);
+    if (errorCount > 0) {
       process.exit(opts.errorExitCode);
     }
     process.exit(0);
@@ -133,6 +155,16 @@ async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'))) {
+function isCliEntry(entry?: string): boolean {
+  if (!entry) return false;
+  if (pathToFileURL(entry).href === import.meta.url) return true;
+  try {
+    return pathToFileURL(realpathSync(entry)).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (isCliEntry(process.argv[1])) {
   void main();
 }

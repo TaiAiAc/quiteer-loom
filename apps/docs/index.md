@@ -2,12 +2,12 @@
 layout: home
 hero:
   name: Quiteer Loom
-  text: 零侵入 AI 影子工具链与 Agent 可观测工作台
-  tagline: 纯被 OpenAI Codex / Google Antigravity / Claude Code / Cursor 调用。把多工作区链接、毫秒级静态诊断、纯 Rust 读代码、飞书扫码表格与人类待办无声织进一条工程流水线。
+  text: 供 AI Agent 调用的桌面工具箱
+  tagline: 你在桌面上整理项目资料和待办。Codex、Claude Code、Cursor 等 Agent 在各自的工作流里调用 Loom，查待办、读项目资料，改完代码就能获取检查结果。
   actions:
     - theme: brand
-      text: 阅读工作原理 →
-      link: /guide/architecture
+      text: 让我的 Agent 使用 Loom
+      link: /guide/ai-agents
     - theme: alt
       text: Harness 配合与流转
       link: /guide/harness-workflow

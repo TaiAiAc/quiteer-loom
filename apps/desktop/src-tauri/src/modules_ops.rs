@@ -1,6 +1,6 @@
 use shadow_core::json::escape_json_string;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -290,10 +290,12 @@ pub fn list_safety_snapshots(project_root: &str) -> Result<String, String> {
 
 
 /// 4. 精选官方白名单 Skills 安装与探测（严格白名单校验，防止任意命令执行）
-const ALLOWED_SKILL_SOURCES: [&str; 7] = [
+const NODE_SKILLS_SOURCE: &str = "jasnell/node-skills";
+const ALLOWED_SKILL_SOURCES: [&str; 8] = [
     "builtin:quiteer-shadow",
     "vuejs-ai/skills",
     "antfu/skills",
+    NODE_SKILLS_SOURCE,
     "GoogleChrome/modern-web-guidance",
     "ChromeDevTools/chrome-devtools-mcp",
     "microsoft/playwright-cli",
@@ -301,6 +303,11 @@ const ALLOWED_SKILL_SOURCES: [&str; 7] = [
 ];
 
 const BUILTIN_QUITEER_SKILL_MD: &str = include_str!("../../../../skills/quiteer-shadow/SKILL.md");
+
+fn skill_workspace(project_root: &str) -> PathBuf {
+    let ep = shadow_core::workspace::resolve_workspace_endpoint(project_root, None);
+    shadow_core::workspace::resolve_cache_base_dir(None).join(ep.project_hash).join("skills")
+}
 
 pub fn install_curated_skill(
     project_root: &str,
@@ -312,7 +319,6 @@ pub fn install_curated_skill(
         return Err(format!("安全拦截：{} 不在 Quiteer Loom 官方白名单中", source));
     }
 
-    let _ = global_scope; // 严格零侵入：所有 Skill 统一安装到用户全局目录，绝不写入宿主仓库
     if source == "builtin:quiteer-shadow" {
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
@@ -336,20 +342,50 @@ pub fn install_curated_skill(
     }
 
     let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
-    let mut args = vec!["skills".to_string(), "add".to_string(), source.to_string()];
+    let node_skill = source == NODE_SKILLS_SOURCE;
+    if node_skill {
+        match skill_flag.as_deref() {
+            Some("node-experimental-check" | "node-test-runner") => {}
+            _ => return Err("请选择一个已收录的 Node.js Skill".to_string()),
+        }
+        if !global_scope && !Path::new(project_root).is_dir() {
+            return Err("请先选择有效的项目目录".to_string());
+        }
+    }
+
+    let mut args = Vec::new();
+    if node_skill {
+        args.push("--yes".to_string());
+    }
+    args.extend(["skills".to_string(), "add".to_string(), source.to_string()]);
     if let Some(flag) = skill_flag {
         if !flag.is_empty() {
             args.push("--skill".to_string());
             args.push(flag);
         }
     }
-    args.push("-g".to_string());
+    if node_skill {
+        args.extend(["--agent".to_string(), "claude-code".to_string()]);
+    }
+    if !node_skill || global_scope {
+        args.push("-g".to_string());
+    }
     args.push("-y".to_string());
 
-    let out = Command::new(npx)
-        .args(&args)
-        .current_dir(project_root)
-        .output()
+    let mut command = Command::new(npx);
+    command.args(&args);
+    let work = skill_workspace(project_root);
+    let parent = work.ancestors().find(|p| p.exists())
+        .ok_or_else(|| "无效的影子缓存路径".to_string())?;
+    let resolved = parent.canonicalize().map_err(|e| e.to_string())?
+        .join(work.strip_prefix(parent).map_err(|e| e.to_string())?);
+    if !project_root.trim().is_empty() && Path::new(project_root).canonicalize()
+        .is_ok_and(|host| resolved.starts_with(host)) {
+        return Err("影子缓存必须位于宿主项目之外".into());
+    }
+    fs::create_dir_all(&resolved).map_err(|e| e.to_string())?;
+    command.current_dir(resolved);
+    let out = command.output()
         .map_err(|e| format!("调用 npx skills add 失败: {}", e))?;
 
     if out.status.success() {
@@ -383,7 +419,10 @@ pub fn list_installed_skills(project_root: &str) -> String {
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string());
 
+    let shadow = skill_workspace(project_root);
     let dirs = [
+        shadow.join(".agents/skills"),
+        shadow.join(".claude/skills"),
         Path::new(project_root).join(".agents/skills"),
         Path::new(project_root).join(".claude/skills"),
         Path::new(&home).join(".gemini/config/skills"),

@@ -132,6 +132,42 @@ export function detectHostTsconfig(projectRoot: string, explicitName?: string): 
   return null;
 }
 
+/**
+ * A solution config with no inputs is not itself a check of its references.
+ * If it has a single unambiguous in-workspace reference, check that program.
+ * For an ambiguous solution, keep the original empty program so it cannot be
+ * mistaken for the nested projects. Non-solution configs use the normal path.
+ */
+export function resolveSolutionTypecheckConfig(projectRoot: string, configPath: string): string | undefined {
+  const seen = new Set<string>();
+  let current = configPath;
+  let isSolution = false;
+  while (!seen.has(current)) {
+    seen.add(current);
+    let raw: RawTsConfig;
+    try {
+      raw = parseJsonc<RawTsConfig>(fs.readFileSync(current, 'utf8'));
+    } catch {
+      return isSolution ? configPath : undefined;
+    }
+    if (!raw || raw.files?.length !== 0 || raw.include?.length || !raw.references?.length) {
+      return isSolution ? current : undefined;
+    }
+    isSolution = true;
+    if (raw.extends || raw.references.length !== 1) return configPath;
+    const ref = raw.references[0]?.path;
+    if (typeof ref !== 'string' || !ref) return configPath;
+    const target = path.resolve(path.dirname(current), ref);
+    const next = target.endsWith('.json') ? target : path.join(target, 'tsconfig.json');
+    const relative = path.relative(projectRoot, next);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+      return configPath;
+    }
+    current = next;
+  }
+  return configPath;
+}
+
 function toPosixRelative(fromDir: string, targetAbs: string): string {
   const rel = path.relative(fromDir, targetAbs).split(path.sep).join('/');
   return rel.startsWith('.') ? rel : `./${rel}`;

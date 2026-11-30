@@ -45,6 +45,8 @@ export type IpcMethod =
   | 'release_file_locks'
   | 'scan_branch_overlaps'
   | 'run_shadow_build'
+  | 'start_shadow_dev'
+  | 'stop_shadow_dev'
   | 'get_runtime_logs'
   | 'shutdown';
 
@@ -67,6 +69,8 @@ export interface IpcResponse<R = unknown> {
 }
 
 export interface GetDiagnosticsParams {
+  /** Result of the preceding trigger_lint call. null means it succeeded. */
+  lintFailure?: string | null;
   files?: string[];
   severities?: DiagnosticSeverity[];
   sources?: DiagnosticSource[];
@@ -79,11 +83,28 @@ export interface GetDiagnosticsParams {
   freshTimeoutMs?: number;
 }
 
+/** Freshness of the typecheck data, independent of the diagnostic counts. */
+export type TypecheckFreshness =
+  | { status: 'complete' | 'not_applicable' }
+  | {
+      status: 'not_covered' | 'timeout' | 'checker_exited' | 'checker_unavailable' | 'unverified';
+      detail: string;
+      files?: string[];
+      /** A fresh batch exists, but may not cover every requested file. */
+      diagnosticsCurrent?: boolean;
+      /** Lint errors that still apply when the typecheck data is incomplete. */
+      lintErrorCount?: number;
+    };
+
 export interface GetDiagnosticsResult {
+  /** Failure of the lint invocation associated with this request. */
+  lintFailure?: string;
   summary: DiagnosticSummary;
   diagnostics: UnifiedDiagnostic[];
   compactText: string;
   engineStatus: EngineHealthMap;
+  /** Present for fresh requests from daemons that report typecheck coverage. */
+  typecheckFreshness?: TypecheckFreshness;
 }
 
 export interface TriggerLintParams {
@@ -93,6 +114,8 @@ export interface TriggerLintParams {
 }
 
 export interface TriggerLintResult {
+  /** Failure of the lint invocation associated with this request. */
+  lintFailure?: string;
   scannedFiles: string[];
   durationMs: number;
 }

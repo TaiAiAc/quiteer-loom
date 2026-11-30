@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_DIAGNOSTIC_FILE, type DiagnosticsStore } from '../diagnostics/store.js';
 import type { DiagnosticSeverity, DiagnosticSource, UnifiedDiagnostic } from '@shadow/protocol';
-import type { EngineState } from '@shadow/protocol';
+import type { EngineState, TypecheckFreshness } from '@shadow/protocol';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
-import { DEFAULT_FRESH_WAIT_TIMEOUT_MS, FreshCycleGate } from './fresh-cycle-gate.js';
+import { resolveSolutionTypecheckConfig } from '../config/tsconfig-generator.js';
+import { collectTypecheckFreshCutoffMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FRESH_FILE_CLOCK_MARGIN_MS, FreshCycleGate, TYPECHECK_FRESH_EXTS } from './fresh-cycle-gate.js';
 
 /**
  * 匹配标准 tsc / tsgo / vue-tsc --pretty false 输出：
@@ -27,7 +28,8 @@ export interface ParsedWatchBatch {
   requiresFallback: boolean;
   fallbackReason?: string;
   /** Wall-clock time when this watch cycle started (Date.now()). */
-  cycleStartedAt: number;
+  cycleStartedAt: number | null;
+  programFiles: Set<string>;
 }
 
 /**
@@ -43,6 +45,7 @@ export class TscWatchStreamParser {
   private requiresFallback = false;
   private fallbackReason?: string;
   private currentCycleStartedAt: number | null = null;
+  private programFiles = new Set<string>();
 
   constructor(projectRoot: string, source: DiagnosticSource) {
     this.projectRoot = path.resolve(projectRoot);
@@ -79,6 +82,7 @@ export class TscWatchStreamParser {
       this.lastDiag = null;
       this.requiresFallback = false;
       this.fallbackReason = undefined;
+      this.programFiles = new Set();
       this.currentCycleStartedAt = Date.now();
       return null;
     }
@@ -91,13 +95,15 @@ export class TscWatchStreamParser {
         reportedErrorCount,
         requiresFallback: this.requiresFallback,
         fallbackReason: this.fallbackReason,
-        cycleStartedAt: this.currentCycleStartedAt ?? Date.now(),
+        cycleStartedAt: this.currentCycleStartedAt,
+        programFiles: this.programFiles,
       };
       this.currentBatch = [];
       this.lastDiag = null;
       this.requiresFallback = false;
       this.fallbackReason = undefined;
       this.currentCycleStartedAt = null;
+      this.programFiles = new Set();
       return batch;
     }
 
@@ -156,6 +162,15 @@ export class TscWatchStreamParser {
       return null;
     }
 
+    // --listFiles emits absolute paths from the actual program, including
+    // files reached through imports (not just tsconfig's root names).
+    if (this.currentCycleStartedAt != null && path.isAbsolute(clean) &&
+        TYPECHECK_FRESH_EXTS.has(path.extname(clean).toLowerCase())) {
+      this.programFiles.add(pathKey(clean));
+      this.lastDiag = null;
+      return null;
+    }
+
     // 缩进续行（例如 TS 详细类型不匹配原因）：紧凑拼接到上一条诊断信息中
     if (this.lastDiag && /^\s+\S/.test(clean)) {
       const continuation = clean.trim();
@@ -166,6 +181,20 @@ export class TscWatchStreamParser {
 
     return null;
   }
+}
+
+function pathKey(file: string): string {
+  const normalized = path.normalize(file);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function programPath(root: string, file: string): string {
+  const absolute = path.resolve(root, file);
+  // TS on Windows compares paths case-insensitively. Normalize symlinks as
+  // well, since watch output and a Hook may address the same file differently.
+  let canonical = absolute;
+  try { canonical = fs.realpathSync.native(absolute); } catch { /* deleted file */ }
+  return pathKey(canonical);
 }
 
 function stripAnsi(input: string): string {
@@ -197,6 +226,9 @@ export class TypecheckEngine {
   private child: ChildProcess | null = null;
   private mode: DiagnosticSource = 'ts7';
   private stopped = false;
+  private lastBatch: ParsedWatchBatch | null = null;
+  private checkingConfig: string | undefined;
+  private failure: Extract<TypecheckFreshness, { detail: string }> | null = null;
   private readonly cycleGate: FreshCycleGate;
   private state: EngineState = {
     name: 'ts7',
@@ -228,14 +260,77 @@ export class TypecheckEngine {
     return this.cycleGate.waitForCutoff(cutoffMs, timeoutMs);
   }
 
+  public async getFreshness(files?: string[], timeoutMs = DEFAULT_FRESH_WAIT_TIMEOUT_MS): Promise<TypecheckFreshness> {
+    const root = this.workspace.paths.projectRoot;
+    const typedFiles = files?.filter((file) => TYPECHECK_FRESH_EXTS.has(path.extname(file).toLowerCase()));
+    const configFiles = files?.filter((file) => /^(?:tsconfig.*|package)\.json$/i.test(path.basename(file)));
+    const relevant = [...(typedFiles ?? []), ...(configFiles ?? [])];
+    if (files?.length && relevant.length === 0) return { status: 'not_applicable' };
+    if (this.failure) return this.failure;
+
+    const targets = (typedFiles ?? []).map((file) => ({
+      file, spelled: pathKey(path.resolve(root, file)), canonical: programPath(root, file),
+    }));
+    const missing = (): string[] => targets.filter(({ spelled, canonical }) =>
+      !this.lastBatch?.programFiles.has(spelled) && !this.lastBatch?.programFiles.has(canonical),
+    ).map(({ file }) => file);
+    const notCovered = (uncovered: string[], diagnosticsCurrent: boolean): TypecheckFreshness => ({
+      status: 'not_covered',
+      ...(diagnosticsCurrent ? { diagnosticsCurrent: true } : {}),
+      detail: uncovered.length ? 'Requested files were not in the last completed TypeScript program'
+        : 'The active TypeScript program did not list any source files',
+      ...(uncovered.length ? { files: uncovered } : {}),
+    });
+    const cutoffFiles = relevant.length && this.checkingConfig
+      ? [...relevant, this.checkingConfig] : relevant;
+    const readCutoff = () => collectTypecheckFreshCutoffMs(root, cutoffFiles) + FRESH_FILE_CLOCK_MARGIN_MS;
+    const deadline = Date.now() + timeoutMs;
+    let cutoff = readCutoff();
+    let bound = await this.cycleGate.waitForCutoff(cutoff, timeoutMs);
+    // If a later save happened while we were waiting, do not report the
+    // earlier cycle as covering the files currently on disk.
+    while (bound && !this.failure) {
+      const latest = readCutoff();
+      if (latest <= cutoff) break;
+      cutoff = latest;
+      bound = await this.cycleGate.waitForCutoff(cutoff, Math.max(0, deadline - Date.now()));
+    }
+    if (this.failure) return this.failure;
+    if (!this.lastBatch) {
+      return { status: 'timeout', detail: 'Timed out waiting for a completed TypeScript watch cycle' };
+    }
+    if (this.lastBatch.cycleStartedAt == null) {
+      return { status: 'unverified', detail: 'The TypeScript watch cycle had no observed start' };
+    }
+    if (this.lastBatch.reportedErrorCount > this.lastBatch.diagnostics.filter((d) => d.severity === 'error').length) {
+      return { status: 'unverified', detail: 'The TypeScript watch cycle reported errors that were not parsed' };
+    }
+    const uncovered = missing();
+    const current = bound && this.cycleGate.isBoundTo(cutoff);
+    if (uncovered.length || this.lastBatch.programFiles.size === 0) return notCovered(uncovered, current);
+    if (!current) {
+      return { status: 'timeout', detail: 'Timed out waiting for a TypeScript watch cycle covering the save' };
+    }
+    return { status: 'complete' };
+  }
+
   public start(): void {
     this.stopped = false;
-    this.spawnPrimaryTs7();
+    const config = this.options.fallbackTsconfigPath;
+    const resolved = config && resolveSolutionTypecheckConfig(this.workspace.paths.projectRoot, config);
+    if (this.options.allowFallback !== false && resolved) {
+      const scope = resolved === config ? 'checking the solution root only' : 'checking the single referenced project';
+      this.fallbackToVueTsc(scope, resolved);
+    } else {
+      this.spawnPrimaryTs7();
+    }
   }
 
   public stop(): void {
     this.stopped = true;
     this.killChild();
+    this.failure = { status: 'checker_unavailable', detail: 'The TypeScript checker stopped' };
+    this.cycleGate.abort();
     this.state = {
       name: this.mode,
       active: false,
@@ -245,6 +340,7 @@ export class TypecheckEngine {
 
   private spawnPrimaryTs7(): void {
     this.mode = 'ts7';
+    this.checkingConfig = this.options.fallbackTsconfigPath ?? undefined;
     const bin = this.options.ts7Binary ?? resolveTs7Binary(this.workspace.paths.projectRoot);
     const args = [
       '--watch',
@@ -252,6 +348,7 @@ export class TypecheckEngine {
       '--pretty',
       'false',
       '--preserveWatchOutput',
+      '--listFiles',
       '--runExternalCode',
       '-p',
       this.workspace.paths.tsconfigShadowPath,
@@ -267,7 +364,7 @@ export class TypecheckEngine {
     this.attachWatchProcess(bin, args, 'ts7');
   }
 
-  private fallbackToVueTsc(reason: string): void {
+  private fallbackToVueTsc(reason: string, selectedConfig?: string): void {
     if (this.stopped || this.mode === 'vue-tsc' || this.options.allowFallback === false) {
       return;
     }
@@ -278,13 +375,18 @@ export class TypecheckEngine {
 
     const bin = this.options.vueTscBinary ?? resolveLocalBinary(this.workspace.paths.projectRoot, 'vue-tsc');
     const configPath =
-      this.options.fallbackTsconfigPath ?? this.workspace.paths.tsconfigShadowPath;
+      selectedConfig ?? this.options.fallbackTsconfigPath ?? this.workspace.paths.tsconfigShadowPath;
+    this.checkingConfig = configPath;
     const args = [
       '--watch',
       '--noEmit',
       '--pretty',
       'false',
       '--preserveWatchOutput',
+      '--listFiles',
+      '--incremental',
+      '--tsBuildInfoFile',
+      path.join(this.workspace.paths.configDir, 'vue-tsc.tsbuildinfo'),
       '-p',
       configPath,
     ];
@@ -302,6 +404,8 @@ export class TypecheckEngine {
 
   private attachWatchProcess(bin: string, args: string[], source: DiagnosticSource): void {
     this.cycleGate.reset();
+    this.lastBatch = null;
+    this.failure = null;
     const parser = new TscWatchStreamParser(this.workspace.paths.projectRoot, source);
 
     const proc = spawn(bin, args, {
@@ -312,6 +416,7 @@ export class TypecheckEngine {
     this.child = proc;
 
     const handleChunk = (buf: Buffer): void => {
+      if (this.child !== proc) return;
       const batches = parser.feed(buf.toString('utf8'));
       for (const batch of batches) {
         if (source === 'ts7' && batch.requiresFallback && this.options.allowFallback !== false) {
@@ -319,9 +424,13 @@ export class TypecheckEngine {
           return;
         }
 
-        this.cycleGate.onWatchStart(batch.cycleStartedAt);
-        this.cycleGate.onBatchComplete(Date.now());
         this.store.replaceSourceDiagnostics(source, batch.diagnostics);
+        this.lastBatch = batch;
+        if (batch.cycleStartedAt != null) {
+          // A chunk may contain several watch starts and completions.
+          this.cycleGate.onWatchStart(batch.cycleStartedAt);
+          this.cycleGate.onBatchComplete();
+        }
         this.state = {
           name: source,
           active: true,
@@ -334,6 +443,7 @@ export class TypecheckEngine {
 
     proc.stdout?.on('data', handleChunk);
     proc.stderr?.on('data', (buf: Buffer) => {
+      if (this.child !== proc) return;
       const text = buf.toString('utf8');
       // TS < 7.1 不认识 --runExternalCode 时直接触发降级
       if (source === 'ts7' && /Unknown compiler option.*runExternalCode/i.test(text)) {
@@ -343,24 +453,29 @@ export class TypecheckEngine {
       handleChunk(buf);
     });
 
+    const fail = (status: 'checker_exited' | 'checker_unavailable', detail: string): void => {
+      this.child = null;
+      this.failure = { status, detail };
+      this.state = { name: source, active: false, status: 'error', lastUpdatedAt: new Date().toISOString(), detail };
+      this.cycleGate.abort();
+    };
+
     proc.on('error', (err) => {
+      if (this.child !== proc) return;
       if (source === 'ts7' && this.options.allowFallback !== false) {
         this.fallbackToVueTsc(`spawn error: ${err.message}`);
       } else {
-        this.state = {
-          name: source,
-          active: false,
-          status: 'error',
-          lastUpdatedAt: new Date().toISOString(),
-          detail: err.message,
-        };
+        fail('checker_unavailable', err.message);
       }
     });
 
-    proc.on('exit', (code) => {
-      if (this.stopped) return;
-      if (source === 'ts7' && code !== 0 && this.options.allowFallback !== false) {
-        this.fallbackToVueTsc(`exited with code ${code ?? 'unknown'}`);
+    proc.on('exit', (code, signal) => {
+      if (this.child !== proc || this.stopped) return;
+      const detail = `${source} watch exited ${signal ? `on ${signal}` : `with code ${code ?? 'unknown'}`}`;
+      if (source === 'ts7' && this.options.allowFallback !== false) {
+        this.fallbackToVueTsc(detail);
+      } else {
+        fail('checker_exited', detail);
       }
     });
   }

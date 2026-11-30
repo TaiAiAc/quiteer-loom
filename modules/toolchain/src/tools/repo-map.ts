@@ -36,13 +36,6 @@ const SOURCE_EXTS = new Set([
   '.scss',
 ]);
 
-interface MapEntry {
-  relPath: string;
-  score: number;
-  lineCount: number;
-  symbols: string[];
-}
-
 function loadGitignoreSet(projectRoot: string): Set<string> {
   const ignored = new Set(DEFAULT_IGNORED_DIRS);
   const gitignorePath = path.join(projectRoot, '.gitignore');
@@ -155,85 +148,85 @@ export function generateRepoMap(projectRoot: string, opts: RepoMapOptions = {}):
   const focus = opts.focus ?? [];
   const tokenBudget = Math.max(200, opts.tokenBudget ?? 1200);
   const maxDepth = Math.max(1, opts.maxDepth ?? 6);
-  const entries: MapEntry[] = [];
+  const candidates: { relPath: string; score: number }[] = [];
 
-  function addFile(relPath: string): void {
-    if (entries.length >= 1200 || !SOURCE_EXTS.has(path.extname(relPath).toLowerCase())) return;
+  function addCandidate(relPath: string): void {
+    if (!SOURCE_EXTS.has(path.extname(relPath).toLowerCase())) return;
     const parts = relPath.split('/');
     if (parts.length - 1 > maxDepth || parts.some(p => p.startsWith('.') || DEFAULT_IGNORED_DIRS.has(p))) return;
-
-    const fullPath = path.join(projectRoot, relPath);
-    try {
-      const stat = fs.lstatSync(fullPath);
-      if (!stat.isFile() || stat.size > 512 * 1024) return;
-      const content = fs.readFileSync(fullPath, 'utf8');
-      entries.push({
-        relPath,
-        score: scorePath(relPath, focus),
-        lineCount: content.split(/\r?\n/).length,
-        symbols: extractCompactSymbols(relPath, content),
-      });
-    } catch {
-      // A tracked file may have been deleted in the working tree.
-    }
+    candidates.push({ relPath, score: scorePath(relPath, focus) });
   }
 
   try {
     const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'], {
       cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
     });
-    for (const file of new Set(files.split('\0'))) addFile(file);
+    for (const file of new Set(files.split('\0'))) addCandidate(file);
   } catch {
     const ignored = loadGitignoreSet(projectRoot);
     function walk(dir: string, depth: number): void {
-      if (depth > maxDepth || entries.length >= 1200) return;
+      if (depth > maxDepth) return;
       let items: fs.Dirent[];
       try {
         items = fs.readdirSync(dir, { withFileTypes: true });
       } catch {
         return;
       }
-      items.sort((a, b) => a.name.localeCompare(b.name));
       for (const item of items) {
         const fullPath = path.join(dir, item.name);
         const relPath = path.relative(projectRoot, fullPath).split(path.sep).join('/');
         if (item.name.startsWith('.') || ignored.has(item.name) || ignored.has(relPath)) continue;
         if (item.isDirectory()) walk(fullPath, depth + 1);
-        else if (item.isFile()) addFile(relPath);
+        else if (item.isFile()) addCandidate(relPath);
       }
     }
     walk(projectRoot, 0);
   }
-  entries.sort((a, b) => b.score - a.score || a.relPath.localeCompare(b.relPath));
-
+  candidates.sort((a, b) => b.score - a.score || a.relPath.localeCompare(b.relPath));
   const charBudget = tokenBudget * 4;
   const lines: string[] = [];
   let usedChars = 0;
-  let shownFiles = 0;
-
-  for (const e of entries) {
-    const line =
-      e.symbols.length > 0
-        ? `${e.relPath} (${e.lineCount}L) :: ${e.symbols.join(', ')}`
-        : `${e.relPath} (${e.lineCount}L)`;
-    if (usedChars + line.length + 1 > charBudget && shownFiles > 0) break;
-    usedChars += line.length + 1;
-    lines.push(line);
-    shownFiles += 1;
+  let totalFiles = 0;
+  let budgetFull = false;
+  for (const { relPath } of candidates) {
+    if (totalFiles >= 1200) break;
+    const fullPath = path.join(projectRoot, relPath);
+    try {
+      const stat = fs.lstatSync(fullPath);
+      if (!stat.isFile() || stat.size > 512 * 1024) continue;
+      if (budgetFull) {
+        fs.accessSync(fullPath, fs.constants.R_OK);
+      } else {
+        const content = fs.readFileSync(fullPath, 'utf8');
+        const symbols = extractCompactSymbols(relPath, content);
+        const lineCount = content.split(/\r?\n/).length;
+        const suffix = symbols.length ? ' :: ' + symbols.join(', ') : '';
+        const line = `${relPath} (${lineCount}L)${suffix}`;
+        budgetFull = lines.length > 0 && usedChars + line.length + 1 > charBudget;
+        if (!budgetFull) {
+          lines.push(line);
+          usedChars += line.length + 1;
+        }
+      }
+      totalFiles++;
+    } catch {
+      // A candidate may be unreadable or deleted from the working tree.
+    }
   }
 
+  const shownFiles = lines.length;
   lines.sort();
   const estimatedTokens = Math.ceil(usedChars / 4);
   const focusLabel = focus.length > 0 ? focus.join(',') : 'none';
-  let header = `[Repo Map: ${shownFiles}/${entries.length} files, ~${estimatedTokens} tokens, focus=${focusLabel}]`;
-  if (shownFiles < entries.length) {
+  let header = `[Repo Map: ${shownFiles}/${totalFiles} files, ~${estimatedTokens} tokens, focus=${focusLabel}]`;
+  if (shownFiles < totalFiles) {
     header += '\n(Truncated to budget; pass focus=[<dir>] or larger tokenBudget to drill down)';
   }
   const compactText =
     lines.length > 0 ? `${header}\n${lines.join('\n')}` : `${header}\n(No source files matched)`;
 
   return {
-    totalFiles: entries.length,
+    totalFiles,
     shownFiles,
     estimatedTokens,
     compactText,

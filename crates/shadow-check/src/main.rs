@@ -2,7 +2,7 @@ mod admin_ops;
 mod repo_map;
 
 use shadow_core::ipc::{send_ndjson_request, send_ndjson_request_with_timeout};
-use shadow_core::json::{escape_json_string, parse_json};
+use shadow_core::json::{escape_json_string, parse_json, JsonValue};
 use shadow_core::workspace::resolve_workspace_endpoint;
 use std::collections::HashSet;
 use std::env;
@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(PartialEq, Eq)]
 enum Subcommand {
+    Build,
+    Dev,
     Check,
     Context,
     Status,
@@ -60,10 +62,11 @@ struct CliOptions {
 }
 
 fn print_agent_help() {
+    println!("Shadow engines: shadow-check build | dev start | dev logs | dev stop [--project DIR] [--json]");
     println!(
         "shadow-check (Quiteer Loom Agent CLI)
 Usage:
-  shadow-check [check] [files...] [--fresh] [--agent <name>] [--project <dir>] [--json]
+  shadow-check [check] [files...] [--fresh] [--strict] [--agent <name>] [--project <dir>] [--json]
   shadow-check context [--agent <name>] [--project <dir>] [--json]
   shadow-check status  [--project <dir>] [--json]
   shadow-check impact <file> [--agent <name>] [--project <dir>]
@@ -127,6 +130,8 @@ fn parse_cli_args() -> CliOptions {
 
     if let Some(first) = args.first() {
         match first.as_str() {
+            "build" => { subcommand = Subcommand::Build; i = 1; }
+            "dev" => { subcommand = Subcommand::Dev; i = 1; }
             "check" => {
                 subcommand = Subcommand::Check;
                 i = 1;
@@ -431,24 +436,19 @@ fn build_trigger_lint_req(files: &[String], caller: &str) -> String {
     )
 }
 
-fn build_get_diagnostics_req(files: &[String], caller: &str, fresh: bool) -> String {
+fn build_get_diagnostics_req(files: &[String], caller: &str, fresh: bool, lint_failure: Option<&str>) -> String {
     let id = escape_json_string(&make_request_id("diag"));
-    let c = escape_json_string(caller);
-    let fresh_flag = if fresh { "true" } else { "false" };
-    if files.is_empty() {
-        format!(
-            r#"{{"id":{},"method":"get_diagnostics","params":{{"includeCompactText":true,"caller":{},"fresh":{}}}}}"#,
-            id, c, fresh_flag
-        )
+    let caller = escape_json_string(caller);
+    let targets = if files.is_empty() { String::new() } else {
+        format!(r#","files":{}"#, encode_string_array(files))
+    };
+    let failure = if fresh && !files.is_empty() {
+        let value = lint_failure.map(escape_json_string).unwrap_or_else(|| "null".into());
+        format!(r#","lintFailure":{value}"#)
     } else {
-        format!(
-            r#"{{"id":{},"method":"get_diagnostics","params":{{"files":{},"includeCompactText":true,"caller":{},"fresh":{}}}}}"#,
-            id,
-            encode_string_array(files),
-            c,
-            fresh_flag
-        )
-    }
+        String::new()
+    };
+    format!(r#"{{"id":{id},"method":"get_diagnostics","params":{{"includeCompactText":true,"caller":{caller},"fresh":{fresh}{targets}{failure}}}}}"#)
 }
 
 fn run_context_cmd(socket_path: &str, caller: &str, json_output: bool, strict: bool) -> ExitCode {
@@ -662,7 +662,8 @@ fn main() -> ExitCode {
             );
             if let Ok(raw) = send_ndjson_request(&ep.socket_path, &req) {
                 if let Ok(v) = parse_json(&raw) {
-                    if v.get("result").and_then(|r| r.get("ok")).and_then(|b| b.as_bool()) == Some(false) {
+                    if v.get("result").and_then(|r| r.get("ok")).and_then(|b| b.as_bool()) != Some(true) {
+                        if v.get("error").is_some() { eprintln!("Lock acquisition failed: {}", raw); }
                         if let Some(msg) = v.get("result").and_then(|r| r.get("compactText")).and_then(|s| s.as_str()) {
                             eprintln!("{}", msg);
                         }
@@ -863,6 +864,35 @@ fn main() -> ExitCode {
 
     let endpoint = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
 
+    if matches!(opts.subcommand, Subcommand::Build | Subcommand::Dev) {
+        let method = match (&opts.subcommand, opts.files.as_slice()) {
+            (Subcommand::Build, []) => "run_shadow_build",
+            (Subcommand::Dev, [action]) if action == "start" => "start_shadow_dev",
+            (Subcommand::Dev, [action]) if action == "logs" => "get_runtime_logs",
+            (Subcommand::Dev, [action]) if action == "stop" => "stop_shadow_dev",
+            _ => { eprintln!("Usage: shadow-check build | dev start|logs|stop"); return ExitCode::from(1); }
+        };
+        if matches!(method, "run_shadow_build" | "start_shadow_dev") {
+            admin_ops::ensure_daemon_with_cache(&opts.project_root, opts.cache_dir.as_deref());
+        }
+        let req = format!(r#"{{"id":"shadow","method":"{}"}}"#, method);
+        match send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 310_000) {
+            Ok(raw) => {
+                if opts.json_output { println!("{}", raw); }
+                if let Ok(v) = parse_json(&raw) {
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                        if !opts.json_output {
+                            println!("{}", v.get("result").and_then(|r| r.get("compactText")).and_then(|s| s.as_str()).unwrap_or(&raw));
+                        }
+                        return ExitCode::SUCCESS;
+                    }
+                }
+                if !opts.json_output { eprintln!("{}", raw); }
+            }
+            Err(err) => eprintln!("Shadow daemon: {}", err)
+        }
+        return ExitCode::from(1);
+    }
     if opts.subcommand == Subcommand::Status {
         return run_status_cmd(&endpoint.socket_path, opts.json_output);
     }
@@ -1057,14 +1087,24 @@ fn main() -> ExitCode {
         }
     }
 
+    let mut lint_failure = None;
     if opts.fresh_lint && !target_files.is_empty() {
         let lint_req = build_trigger_lint_req(&target_files, &effective_caller);
-        if let Err(err) = send_ndjson_request(&endpoint.socket_path, &lint_req) {
-            return handle_unreachable(opts.strict, &err);
-        }
+        let raw = match send_ndjson_request(&endpoint.socket_path, &lint_req) {
+            Ok(raw) => raw,
+            Err(err) => return handle_unreachable(opts.strict, &err),
+        };
+        lint_failure = match parse_json(&raw) {
+            Ok(reply) if reply.get("ok").and_then(JsonValue::as_bool) == Some(true) =>
+                reply.get("result").and_then(|r| r.get("lintFailure"))
+                    .and_then(JsonValue::as_str).map(str::to_owned),
+            Ok(reply) => Some(reply.get("error").and_then(|e| e.get("message"))
+                .and_then(JsonValue::as_str).unwrap_or("lint request failed").to_owned()),
+            Err(err) => Some(format!("invalid lint response: {err}")),
+        };
     }
 
-    let diag_req = build_get_diagnostics_req(&target_files, &effective_caller, opts.fresh_lint);
+    let diag_req = build_get_diagnostics_req(&target_files, &effective_caller, opts.fresh_lint, lint_failure.as_deref());
     let raw_resp = match if opts.fresh_lint {
         send_ndjson_request_with_timeout(&endpoint.socket_path, &diag_req, 20_000)
     } else {
@@ -1097,11 +1137,6 @@ fn main() -> ExitCode {
     }
 
     let result = parsed.get("result");
-    let error_count = result
-        .and_then(|r| r.get("summary"))
-        .and_then(|s| s.get("errorCount"))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0);
     let diag_count = result
         .and_then(|r| r.get("diagnostics"))
         .and_then(|d| d.as_array())
@@ -1116,11 +1151,75 @@ fn main() -> ExitCode {
         }
     }
 
-    if error_count > 0 {
-        ExitCode::from(opts.error_exit_code)
-    } else {
-        ExitCode::SUCCESS
+    if let Some(detail) = result.and_then(|r| r.get("lintFailure")).and_then(JsonValue::as_str) {
+        if opts.json_output || diag_count == 0 {
+            eprintln!("[shadow-check] Lint incomplete: {detail}");
+        }
     }
+    let (code, warning) = check_outcome(result, opts.fresh_lint, opts.strict, opts.error_exit_code);
+    if let Some(warning) = warning {
+        eprintln!("[shadow-check] {}", warning);
+    }
+    ExitCode::from(code)
+}
+
+fn check_outcome(
+    result: Option<&JsonValue>,
+    fresh: bool,
+    strict: bool,
+    diagnostic_exit: u8,
+) -> (u8, Option<String>) {
+    let mut errors = result
+        .and_then(|r| r.get("summary"))
+        .and_then(|s| s.get("errorCount"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0);
+    let freshness = result.and_then(|r| r.get("typecheckFreshness"));
+    let warning = if fresh { fresh_warning(freshness) } else { None };
+    if warning.is_some() {
+        if strict {
+            return (1, warning);
+        }
+        // Preserve cached diagnostics in JSON without blocking a Hook on
+        // stale type errors. Old daemons still use their legacy count.
+        if let Some(lint_errors) = freshness
+            .and_then(|f| f.get("lintErrorCount"))
+            .and_then(|n| n.as_u64())
+        {
+            errors = lint_errors;
+        }
+    }
+    if fresh && strict && result.and_then(|r| r.get("lintFailure")).and_then(JsonValue::as_str).is_some() {
+        return (1, warning);
+    }
+    (if errors > 0 { diagnostic_exit } else { 0 }, warning)
+}
+
+fn fresh_warning(freshness: Option<&JsonValue>) -> Option<String> {
+    let status = freshness
+        .and_then(|f| f.get("status"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("unverified");
+    if matches!(status, "complete" | "not_applicable") {
+        return None;
+    }
+    let detail = freshness
+        .and_then(|f| f.get("detail"))
+        .and_then(|d| d.as_str())
+        .unwrap_or("The daemon did not confirm a TypeScript watch cycle covering the save");
+    let files = freshness
+        .and_then(|f| f.get("files"))
+        .and_then(|f| f.as_array())
+        .map(|files| {
+            files.iter().filter_map(|f| f.as_str()).collect::<Vec<_>>().join(", ")
+        })
+        .unwrap_or_default();
+    let suffix = if files.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", files)
+    };
+    Some(format!("Typecheck incomplete ({}): {}{}", status, detail, suffix))
 }
 
 fn handle_unreachable(strict: bool, err: &str) -> ExitCode {
@@ -1136,6 +1235,52 @@ fn handle_unreachable(strict: bool, err: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_fresh_fails_if_only_lint_is_unavailable() {
+        let failed = parse_json(r#"{"lintFailure":"spawn oxlint ENOENT","summary":{"errorCount":0},"typecheckFreshness":{"status":"complete"}}"#).unwrap();
+        assert_eq!(check_outcome(Some(&failed), true, true, 2).0, 1);
+        assert_eq!(check_outcome(Some(&failed), true, false, 2).0, 0);
+        let req = build_get_diagnostics_req(&["alpha.ts".into()], "hook-cli", true, Some("missing \"oxlint\""));
+        let parsed = parse_json(&req).unwrap();
+        assert_eq!(parsed.get("params").unwrap().get("lintFailure").unwrap().as_str(), Some("missing \"oxlint\""));
+    }
+
+    #[test]
+    fn reports_incomplete_freshness_and_accepts_complete_checks() {
+        for status in ["not_covered", "timeout", "checker_exited"] {
+            let f = parse_json(&format!(
+                r#"{{"status":"{}","detail":"fixture","files":["src/one.ts"]}}"#,
+                status
+            ))
+            .unwrap();
+            let warning = fresh_warning(Some(&f)).unwrap();
+            assert!(warning.contains(status));
+            assert!(warning.contains("src/one.ts"));
+        }
+        assert!(fresh_warning(None).unwrap().contains("unverified"));
+        for status in ["complete", "not_applicable"] {
+            let f = parse_json(&format!(r#"{{"status":"{}"}}"#, status)).unwrap();
+            assert_eq!(fresh_warning(Some(&f)), None);
+        }
+    }
+
+    #[test]
+    fn fresh_exit_policy_retains_real_errors_and_fails_open_on_incomplete_hooks() {
+        let bad = parse_json(r#"{"summary":{"errorCount":1},"typecheckFreshness":{"status":"complete"}}"#).unwrap();
+        let clean = parse_json(r#"{"summary":{"errorCount":0},"typecheckFreshness":{"status":"complete"}}"#).unwrap();
+        let stale = parse_json(r#"{"summary":{"errorCount":1},"typecheckFreshness":{"status":"timeout","lintErrorCount":0}}"#).unwrap();
+        let lint = parse_json(r#"{"summary":{"errorCount":1},"typecheckFreshness":{"status":"timeout","lintErrorCount":1}}"#).unwrap();
+        let legacy = parse_json(r#"{"summary":{"errorCount":0}}"#).unwrap();
+        assert_eq!(check_outcome(Some(&bad), true, true, 2), (2, None));
+        assert_eq!(check_outcome(Some(&clean), true, true, 2), (0, None));
+        assert_eq!(check_outcome(Some(&stale), true, false, 2).0, 0);
+        assert_eq!(check_outcome(Some(&stale), true, true, 2).0, 1);
+        assert_eq!(check_outcome(Some(&lint), true, false, 3).0, 3);
+        assert_eq!(check_outcome(Some(&stale), false, true, 2), (2, None));
+        assert_eq!(check_outcome(Some(&legacy), true, false, 2).0, 0);
+        assert_eq!(check_outcome(Some(&legacy), true, true, 2).0, 1);
+    }
 
     #[test]
     fn extracts_claude_code_hook_file_path() {
@@ -1157,7 +1302,7 @@ mod tests {
 
     #[test]
     fn builds_valid_get_diagnostics_ndjson() {
-        let req = build_get_diagnostics_req(&["src/App.vue".to_string()], "codex", false);
+        let req = build_get_diagnostics_req(&["src/App.vue".to_string()], "codex", false, None);
         let parsed = parse_json(&req).expect("request must be valid json");
         assert_eq!(
             parsed.get("method").and_then(|m| m.as_str()),
@@ -1174,7 +1319,7 @@ mod tests {
 
     #[test]
     fn builds_fresh_get_diagnostics_ndjson() {
-        let req = build_get_diagnostics_req(&[], "hook-cli", true);
+        let req = build_get_diagnostics_req(&[], "hook-cli", true, None);
         let parsed = parse_json(&req).expect("request must be valid json");
         assert_eq!(
             parsed

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AgentTaskPacket, DaemonHealthResult, GetDiagnosticsResult, QuiteerPluginManifest, TaskPacketListItem, TelemetrySnapshot } from '@shadow/protocol';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   createSafetySnapshot,
   detectInstalledAgents,
@@ -68,7 +68,8 @@ import {
   type TodoAttachmentItem,
   type TodoAttachmentUpload,
 } from './composables/useShadowBridge';
-import { buildAgentAdapterGuides, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId, type AgentBundleOptions } from './modules/agent-adapters';
+import { buildAgentAdapterGuides, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
+import { runShadowEngine, type ShadowEngineAction } from './composables/useShadowBridge';
 import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
 import TodoComposerModal from './components/TodoComposerModal.vue';
@@ -174,7 +175,28 @@ let unlistenDock: (() => void) | null = null;
 const activeModule = computed(
   () => DESKTOP_MODULES.find((m) => m.id === activeTab.value) ?? DESKTOP_MODULES[0],
 );
-const INTEGRATION_SWITCHES: Array<{ key: keyof Required<AgentBundleOptions>; label: string; desc: string; tag: string }> = [
+const navigation = [
+  { title: '总览', tabs: [['overview', '总览'], ['cockpit', '托管驾驶舱']] },
+  { title: '工作区', tabs: [['workspaces', '工作区配置'], ['todos', '待办'], ['git-safety', 'Git 安全']] },
+  { title: '工具链', tabs: [['toolchain', '诊断与引擎'], ['port-radar', '端口与进程']] },
+  { title: '接入', tabs: [['setup', 'AI 工具'], ['plugins-hub', '插件与任务包'], ['skills-hub', 'Skills']] },
+];
+const selectedGroup = computed(() => navigation.find(group => group.tabs.some(([id]) => id === activeTab.value)) ?? navigation[0]);
+const engineOutput = ref('');
+const engineBusy = ref(false);
+watch(projectRoot, () => { engineOutput.value = ''; });
+async function runEngine(action: ShadowEngineAction) {
+  const project = projectRoot.value;
+  engineBusy.value = true;
+  try {
+    const result = await runShadowEngine(project, action);
+    if (project === projectRoot.value) engineOutput.value = result;
+  } catch (err) {
+    if (project === projectRoot.value) engineOutput.value = String(err);
+  } finally { engineBusy.value = false; }
+}
+
+const INTEGRATION_SWITCHES: Array<{ key: keyof typeof DEFAULT_AGENT_BUNDLE_OPTIONS; label: string; desc: string; tag: string }> = [
   { key: 'enableDiagnostics', label: '影子实时诊断', desc: 'oxlint 快通道 + TS 7.1 / vue-tsc 热通道', tag: '核心' },
   { key: 'enableRepoMap', label: 'Rust 读目录与骨架', desc: 'shadow-check map / skim 低 Token 读代码', tag: 'Rust' },
   { key: 'enableIpcAndImpact', label: 'IPC 桥与影响面分析', desc: '静态校验 Electron / Tauri 调用与反向引用', tag: '静态' },
@@ -237,11 +259,11 @@ async function triggerSelfCheck(manual = false): Promise<void> {
   selfCheck.value = await runStartupSelfCheck();
   if (manual) showToast(`启动自检完成：${selfCheck.value.items.filter((i) => i.ok).length}/${selfCheck.value.items.length} 项通过`);
 }
-const integrationToggles = ref<Required<AgentBundleOptions>>({ ...DEFAULT_AGENT_BUNDLE_OPTIONS });
+const integrationToggles = ref<typeof DEFAULT_AGENT_BUNDLE_OPTIONS>({ ...DEFAULT_AGENT_BUNDLE_OPTIONS });
 const enabledIntegrationCount = computed(
   () => INTEGRATION_SWITCHES.filter((s) => integrationToggles.value[s.key]).length,
 );
-function toggleIntegration(key: keyof Required<AgentBundleOptions>): void {
+function toggleIntegration(key: keyof typeof DEFAULT_AGENT_BUNDLE_OPTIONS): void {
   integrationToggles.value[key] = !integrationToggles.value[key];
 }
 function enableAllIntegrations(): void {
@@ -452,7 +474,7 @@ async function handleInstallSkill(skill: CuratedSkillEntry): Promise<void> {
     await installCuratedSkill(projectRoot.value, skill.source, skill.skillFlag, skillGlobalScope.value);
     await refreshInstalledSkills();
     showToast(`已安装 Skill：${skill.name}`);
-    pushNotify('精选 Skill 安装完成', `${skill.name} 已就绪，Codex / 反重力可自动加载。`);
+    pushNotify('精选 Skill 安装完成', `${skill.name} 已安装。`);
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err));
   } finally {
@@ -1042,60 +1064,10 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <nav class="nav">
-        <button
-          class="nav-item"
-          :class="{ active: activeTab === 'overview' }"
-          @click="switchTab('overview')"
-        >
-          <span>总览</span>
-          <span class="pill pill-green">首页</span>
-        </button>
-        <button
-          class="nav-item"
-          :class="{ active: activeTab === 'workspaces' }"
-          @click="switchTab('workspaces')"
-        >
-          <span>工作区配置</span>
-          <span class="pill pill-green">{{ workspaces.length }} 个</span>
-        </button>
-        <button
-          class="nav-item"
-          :class="{ active: activeTab === 'todos' }"
-          @click="switchTab('todos')"
-        >
-          <span>工作区待办</span>
-          <span class="pill" :class="pendingTodoCount > 0 ? 'pill-green' : 'pill-muted'">
-            {{ pendingTodoCount }} 待办
-          </span>
-        </button>
-      </nav>
-
-      <div class="nav-group-label">功能详情页</div>
-      <nav class="nav">
-        <button
-          v-for="mod in DESKTOP_MODULES"
-          :key="mod.id"
-          class="nav-item"
-          :class="{ active: activeTab === mod.id }"
-          @click="switchTab(mod.id)"
-        >
-          <span>{{ mod.name }}</span>
-          <span class="pill" :class="mod.enabled ? 'pill-green' : 'pill-muted'">
-            {{ mod.badge }}
-          </span>
-        </button>
-      </nav>
-
-      <div class="nav-group-label">零配置接入</div>
-      <nav class="nav">
-        <button
-          class="nav-item"
-          :class="{ active: activeTab === 'setup' }"
-          @click="switchTab('setup')"
-        >
-          <span>一键接入 AI 工具</span>
-          <span class="pill pill-green">4 端</span>
+      <nav class="nav" aria-label="主导航">
+        <button v-for="group in navigation" :key="group.title" class="nav-item"
+          :class="{ active: selectedGroup === group }" @click="switchTab(group.tabs[0][0])">
+          {{ group.title }}
         </button>
       </nav>
 
@@ -1159,6 +1131,12 @@ onUnmounted(() => {
         </button>
       </header>
 
+      <nav v-if="!popoutModuleId" class="detail-bar shadow-subnav" :aria-label="selectedGroup.title">
+        <button v-for="[id, label] in selectedGroup.tabs" :key="id" class="btn btn-sm"
+          :class="{ 'btn-primary': activeTab === id }" :aria-current="activeTab === id ? 'page' : undefined"
+          @click="switchTab(id)">{{ label }}</button>
+      </nav>
+
       <!-- 详情页统一面包屑 + 弹出独立窗口操作条 -->
       <div v-if="!popoutModuleId && activeTab !== 'overview'" class="detail-bar">
         <div class="detail-left">
@@ -1190,12 +1168,11 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="tip-banner tip-sage">
-          <div class="tip-title">
-            {{ telemetry?.acceptanceReady ? 'Quiteer Loom 运行中 · 当前 0 错误可验收' : 'Quiteer Loom · 纯被 Harness 调用的前端底座与驾驶舱' }}
-          </div>
+          <div class="tip-title">让你的 Agent 使用 Quiteer Loom</div>
           <div class="tip-body">
-            点击任意模块进入详情页；在详情页点右上角「↗ 弹出独立窗口」即可独立常驻，主窗自动回总览，关闭或回归时无缝切回详情页。
+            在桌面端整理项目资料和待办。接入后，Agent 可以在自己的工作流里查询待办、获取代码诊断。
           </div>
+          <button class="btn btn-primary btn-sm" type="button" @click="switchTab('setup')">一键接入 AI 工具</button>
         </div>
 
         <div v-if="telemetry" class="stats-grid">
@@ -1215,12 +1192,10 @@ onUnmounted(() => {
             <div class="stat-sub">极简诊断与任务包压缩</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">验收与预警</div>
-            <div class="stat-value">
-              <span class="mini-dot" :class="{ muted: !telemetry.acceptanceReady }" />
-              {{ telemetry.loopAlerts.length ? `${telemetry.loopAlerts.length} 项死循环预警` : telemetry.acceptanceReady ? '0 错误可验收' : `${health?.summary.errorCount ?? 0} 错误处理中` }}
-            </div>
-            <div class="stat-sub">独立弹窗数：{{ poppedModules.length }}</div>
+            <div class="stat-label">当前项目诊断</div>
+            <div class="stat-value">{{ health ? health.summary.errorCount + ' 个错误' : '等待诊断' }}</div>
+            <div v-if="telemetry.loopAlerts.length" class="stat-sub">{{ telemetry.loopAlerts.length }} 项死循环预警</div>
+            <button v-if="health" class="btn btn-sm" type="button" @click="switchTab('toolchain')">查看诊断</button>
           </div>
         </div>
 
@@ -1329,7 +1304,7 @@ onUnmounted(() => {
             <div class="stat-label">当前验收状态</div>
             <div class="stat-value">
               <span class="mini-dot" :class="{ muted: !telemetry.acceptanceReady }" />
-              {{ telemetry.acceptanceReady ? '可验收 (0E)' : `${health?.summary.errorCount ?? 0} 错误修复中` }}
+              {{ telemetry.acceptanceReady ? '可验收 (0E)' : `${health?.summary.errorCount ?? 0} 个项目错误` }}
             </div>
             <div class="stat-sub">死循环告警：{{ telemetry.loopAlerts.length }} 项</div>
           </div>
@@ -1402,6 +1377,19 @@ onUnmounted(() => {
       </section>
 
       <section v-else-if="activeTab === 'toolchain'" class="content">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">影子构建与开发服务</div>
+            <div class="header-actions">
+              <button class="btn btn-sm" :disabled="!health || engineBusy" @click="runEngine('run_shadow_build')">构建</button>
+              <button class="btn btn-sm" :disabled="!health || engineBusy" @click="runEngine('start_shadow_dev')">启动开发服务</button>
+              <button class="btn btn-sm" :disabled="!health || engineBusy" @click="runEngine('get_runtime_logs')">查看日志</button>
+              <button class="btn btn-sm" :disabled="!health || engineBusy" @click="requestConfirm({ title: '停止开发服务？', message: '该项目的开发服务器及子进程将结束。', confirmLabel: '停止', onConfirm: () => runEngine('stop_shadow_dev') })">停止开发服务</button>
+            </div>
+          </div>
+          <p v-if="engineBusy" role="status">正在执行…</p>
+          <pre v-if="engineOutput" class="engine-output">{{ engineOutput }}</pre>
+        </div>
         <div class="card">
           <div class="card-header">
             <div>
@@ -1806,14 +1794,14 @@ onUnmounted(() => {
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">精选前端 Skills 白名单与 Token 预算监控</div>
+              <div class="card-title">精选 Skills 与 Token 预算监控</div>
               <div class="card-meta">
                 常驻上下文估算：<strong>{{ skillBudget.alwaysOn }} Tokens</strong>（建议 ≤ 900） · 峰值触发：{{ skillBudget.peakTrigger }} Tokens
               </div>
             </div>
             <div class="header-actions">
               <button class="btn btn-sm" :class="{ 'btn-primary': skillGlobalScope }" type="button" @click="skillGlobalScope = true">全局安装（零侵入）</button>
-              <button class="btn btn-sm" :class="{ 'btn-primary': !skillGlobalScope }" type="button" @click="skillGlobalScope = false">当前项目安装</button>
+              <button class="btn btn-sm" :class="{ 'btn-primary': !skillGlobalScope }" type="button" @click="skillGlobalScope = false">安装到项目影子目录</button>
               <button class="btn btn-sm" type="button" @click="refreshInstalledSkills">刷新已装</button>
             </div>
           </div>
@@ -2074,3 +2062,8 @@ onUnmounted(() => {
     </Teleport>
 </div>
 </template>
+
+<style scoped>
+.shadow-subnav { justify-content: flex-start; overflow-x: auto; }
+.engine-output { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>

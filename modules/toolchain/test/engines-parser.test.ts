@@ -116,3 +116,11 @@ test('TscWatchStreamParser keeps filename-less TS2688 as a project-level diagnos
   assert.match(diag.message, /Cannot find type definition file for 'not-a-real-types-pkg-ql-verify'/);
   assert.match(diag.message, /not-a-real-types-pkg-ql-verify/);
 });
+
+test('invalid or fileless oxlint reports cannot be mistaken for a clean scan', () => {
+  for (const bad of ['', '{"diagnostics":', '{}', '{"diagnostics":[{"message":"bad config"}]}']) {
+    assert.deepEqual(parseOxlintJsonOutput(bad, '/repo'), []);
+    assert.throws(() => parseOxlintJsonOutput(bad, '/repo', true));
+  }
+  assert.deepEqual(parseOxlintJsonOutput('{"diagnostics":[]}', '/repo'), []);
+});

@@ -150,3 +150,24 @@ test('MCP repo map respects Git ignore rules for untracked generated files', (t)
   assert.match(compactText, /api\.ts/);
   assert.doesNotMatch(compactText, /api\.generated\.ts/);
 });
+
+test('repo map ranks focused paths before its 1200-file scan limit', (t) => {
+  const root = makeTempDir('loom-map-focus-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'a-noise'));
+  fs.mkdirSync(path.join(root, 'z-core'));
+  for (let i = 0; i < 1200; i++) {
+    fs.writeFileSync(path.join(root, 'a-noise', i + '.ts'), '');
+  }
+  fs.writeFileSync(path.join(root, 'z-core', 'target.ts'), 'export const target = 1;');
+
+  function checkFocus() {
+    const map = generateRepoMap(root, { focus: ['z-core'], tokenBudget: 200 });
+    assert.match(map.compactText, /^z-core\/target\.ts \(\d+L\) :: target$/m);
+    assert.equal(map.totalFiles, 1200);
+  }
+  checkFocus();
+  execFileSync('git', ['init', '--quiet'], { cwd: root });
+  execFileSync('git', ['add', 'z-core/target.ts'], { cwd: root });
+  checkFocus();
+});

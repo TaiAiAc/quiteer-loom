@@ -1,3 +1,5 @@
+import lockfile from 'proper-lockfile';
+import { ShadowRunner } from '../engines/shadow-runner.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -7,6 +9,7 @@ import type {
   GetDiagnosticsResult,
   TriggerLintParams,
   TriggerLintResult,
+  TypecheckFreshness,
 } from '@shadow/protocol';
 import { ensureShadowOxlintConfig } from '../config/oxlint-migrator.js';
 import { generateShadowTsconfig } from '../config/tsconfig-generator.js';
@@ -15,7 +18,7 @@ import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
 import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
-import { collectTypecheckFreshCutoffMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FreshCycleGate } from '../engines/fresh-cycle-gate.js';
+import { FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
 import { TelemetryTracker } from '../telemetry/tracker.js';
 import { analyzeFileImpact } from '../tools/file-impact.js';
@@ -77,6 +80,8 @@ export class ShadowToolchainDaemon {
   public readonly workspace: ShadowWorkspace;
   public readonly store: DiagnosticsStore;
   public readonly telemetry: TelemetryTracker;
+  private jobs!: ShadowRunner;
+  private unlock?: () => Promise<void>;
   private readonly options: DaemonOptions;
   private readonly ipcServer: IpcServer;
   private readonly oxlintEngine: OxlintEngine;
@@ -105,9 +110,21 @@ export class ShadowToolchainDaemon {
       return this.getHealth();
     }
 
+    fs.mkdirSync(this.workspace.paths.rootDir, {recursive: true});
+    this.unlock = await lockfile.lock(this.workspace.paths.rootDir);
+    try {
+      return await this.startOwned();
+    } catch (err) {
+      if (this.running) await this.stop();
+      else await this.unlock();
+      throw err;
+    }
+  }
+
+  private async startOwned(): Promise<DaemonHealthResult> {
+    this.jobs = new ShadowRunner(this.workspace.paths);
     this.startedAt = Date.now();
     this.workspace.ensureInitialized();
-    this.workspace.writePid(process.pid);
 
     if (this.options.enableLint !== false) {
       await ensureShadowOxlintConfig(this.workspace);
@@ -121,6 +138,7 @@ export class ShadowToolchainDaemon {
 
     await this.ipcServer.start();
     this.running = true;
+    this.workspace.writePid(process.pid);
 
     if (this.options.enableLint !== false) {
       this.oxlintEngine.start();
@@ -161,10 +179,13 @@ export class ShadowToolchainDaemon {
       this.watcherClose = null;
     }
 
+    await this.jobs.shutdown();
     this.oxlintEngine.stop();
     this.typecheckEngine?.stop();
     await this.ipcServer.stop();
     this.workspace.clearPid();
+    await this.unlock?.();
+    this.unlock = undefined;
   }
 
   public getHealth(): DaemonHealthResult {
@@ -193,24 +214,30 @@ export class ShadowToolchainDaemon {
     this.ipcServer.register('get_diagnostics', async (rawParams) => {
       const t0 = Date.now();
       const params = (rawParams ?? {}) as GetDiagnosticsParams;
-      if (params.fresh && this.options.enableTypecheck !== false) {
-        const state = this.typecheckEngine?.getState();
-        if (!state || (state.status !== 'disabled' && state.status !== 'error' && state.status !== 'idle')) {
-          const cutoff = collectTypecheckFreshCutoffMs(this.workspace.paths.projectRoot, params.files);
-          if (cutoff > 0) {
-            await this.typecheckCycleGate.waitForCutoff(
-              cutoff,
-              params.freshTimeoutMs ?? DEFAULT_FRESH_WAIT_TIMEOUT_MS,
-            );
-          }
-        }
-      }
-      const allMatched = this.store.query({
+      const checked: TypecheckFreshness | undefined = params.fresh
+        ? await this.typecheckEngine?.getFreshness(params.files, params.freshTimeoutMs) ??
+          { status: 'checker_unavailable', detail: 'TypeScript checking is not enabled' }
+        : undefined;
+      const lintState = this.oxlintEngine.getState();
+      const checksLint = (!params.files?.length || params.files.some(isLintableFile))
+        && (!params.sources?.length || params.sources.includes('oxlint'));
+      const lintFailure = params.lintFailure === undefined && params.fresh && checksLint && lintState.status === 'error'
+        ? lintState.detail ?? 'oxlint failed' : params.lintFailure;
+      const matched = this.store.query({
         files: params.files,
         severities: params.severities,
         sources: params.sources,
         maxItems: 0,
       });
+      const allMatched = lintFailure ? matched.filter(d => d.source !== 'oxlint') : matched;
+      const typecheckFreshness = checked && 'detail' in checked && !checked.diagnosticsCurrent
+        ? {
+            ...checked,
+            lintErrorCount: allMatched.filter((d) =>
+              d.severity === 'error' && (d.source === 'oxlint' || d.source === 'oxfmt'),
+            ).length,
+          }
+        : checked;
       const maxItems = params.maxItems ?? 100;
       const sliced = maxItems > 0 ? allMatched.slice(0, maxItems) : allMatched;
       const summary = this.store.summarize(allMatched);
@@ -221,8 +248,18 @@ export class ShadowToolchainDaemon {
               totalBeforeTruncation: allMatched.length,
             });
 
+      if (typecheckFreshness && 'detail' in typecheckFreshness && compactText === 'OK: 0 diagnostics') {
+        compactText = `Typecheck incomplete (${typecheckFreshness.status}): ${typecheckFreshness.detail}`;
+      }
+
+      if (lintFailure && params.includeCompactText !== false) {
+        const message = `Lint incomplete: ${lintFailure}`;
+        compactText = compactText === 'OK: 0 diagnostics' ? message : `${compactText}\n${message}`;
+      }
+
       // 被动提醒机制：仅在当前 0 错误（Agent 空闲可收尾）且存在工作区待办时，附带 1 行极简提示
-      if (params.includeCompactText !== false && params.caller !== 'desktop' && summary.errorCount === 0) {
+      if (params.includeCompactText !== false && params.caller !== 'desktop' && !lintFailure && summary.errorCount === 0 &&
+          (!typecheckFreshness || !('detail' in typecheckFreshness))) {
         const pendingTodos = listWorkspaceTodos(this.workspace, 'pending');
         if (pendingTodos.length > 0) {
           compactText += `\n[Workspace Todos: ${pendingTodos.length} pending — run \`shadow-check todo\` and ask the user if they want to handle them next]`;
@@ -247,8 +284,10 @@ export class ShadowToolchainDaemon {
         summary,
         diagnostics: sliced,
         compactText,
+        ...(lintFailure ? { lintFailure } : {}),
+        ...(typecheckFreshness ? { typecheckFreshness } : {}),
         engineStatus: {
-          lint: this.oxlintEngine.getState(),
+          lint: lintState,
           typecheck: this.typecheckEngine?.getState() ?? {
             name: 'ts7',
             active: false,
@@ -261,7 +300,9 @@ export class ShadowToolchainDaemon {
 
     this.ipcServer.register('trigger_lint', async (rawParams) => {
       const params = (rawParams ?? {}) as TriggerLintParams;
-      const res: TriggerLintResult = await this.oxlintEngine.lintFiles(params.files);
+      const res: TriggerLintResult = this.options.enableLint === false
+        ? { scannedFiles: [], durationMs: 0 }
+        : await this.oxlintEngine.lintFiles(params.files);
       const summary = this.store.summarize();
       if (params.caller !== 'desktop') {
         if (params.sessionId && res.scannedFiles.length > 0) {
@@ -734,21 +775,12 @@ export class ShadowToolchainDaemon {
       return this.telemetry.getSnapshot(summary.errorCount);
     });
 
-    this.ipcServer.register('run_shadow_build', () => ({
-      implemented: false,
-      phase: 'Phase 2',
-      shadowBuildDir: this.workspace.paths.buildDir,
-      message: 'Shadow Build (vite.shadow.mjs / electron-vite) is scheduled for Phase 2.',
-    }));
-
-    this.ipcServer.register('get_runtime_logs', () => ({
-      implemented: false,
-      phase: 'Phase 3',
-      shadowRuntimeDir: this.workspace.paths.runtimeDir,
-      message: 'Shadow Dev runtime ring-buffer logs are scheduled for Phase 3.',
-    }));
-
-    this.ipcServer.register('shutdown', () => {
+    this.ipcServer.register('run_shadow_build', p => this.jobs.build((p as { mode?: string })?.mode));
+    this.ipcServer.register('start_shadow_dev', () => this.jobs.start());
+    this.ipcServer.register('stop_shadow_dev', () => this.jobs.stop());
+    this.ipcServer.register('get_runtime_logs', p => this.jobs.logs((p as { lines?: number })?.lines));
+    this.ipcServer.register('shutdown', async () => {
+      await this.jobs.shutdown();
       setImmediate(() => {
         void this.stop();
       });

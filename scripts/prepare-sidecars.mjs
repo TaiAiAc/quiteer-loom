@@ -72,6 +72,7 @@ const tcDist = path.join(rootDir, 'modules', 'toolchain', 'dist');
 const daemonEntry = path.join(tcDist, 'cli', 'daemon-cli.js');
 if (fs.existsSync(daemonEntry)) {
   copyDir(tcDist, path.join(resDir, 'dist'));
+  copyDir(path.join(rootDir, 'modules/toolchain/runtime'), path.join(resDir, 'runtime'));
   fs.copyFileSync(
     path.join(rootDir, 'modules', 'toolchain', 'package.json'),
     path.join(resDir, 'package.json'),

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { AgentCaller, ProjectContextSummary } from '@shadow/protocol';
@@ -32,7 +35,7 @@ export function createShadowMcpServer(
 
   const server = new McpServer({
     name: 'quiteer-loom-toolchain',
-    version: '0.1.1',
+    version: '0.2.0',
   });
 
   // 1. 核心诊断查询接口
@@ -48,18 +51,17 @@ export function createShadowMcpServer(
     },
     async ({ files, severities, sources, maxItems, refreshLint }) => {
       try {
-        if (refreshLint) {
-          await client.triggerLint({ files, caller });
-        }
+        const lint = refreshLint ? await client.triggerLint({ files, caller }) : undefined;
         const res = await client.getDiagnostics({
           files,
           severities,
           sources,
           maxItems,
+          lintFailure: lint ? lint.lintFailure ?? null : undefined,
           includeCompactText: true,
           caller,
         });
-        return { content: [{ type: 'text', text: res.compactText }] };
+        return { isError: Boolean(res.lintFailure), content: [{ type: 'text', text: res.compactText }] };
       } catch (err) {
         return {
           isError: true,
@@ -367,10 +369,20 @@ export function createShadowMcpServer(
     'Run an isolated shadow build into the shadow cache directory (Phase 2).',
     { mode: z.string().optional() },
     async ({ mode }) => {
-      const res = await client.call('run_shadow_build', { mode, caller });
+      const res = await client.call('run_shadow_build', { mode, caller }, 310_000);
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     },
   );
+
+  for (const [method, description] of [
+    ['start_shadow_dev', 'Start the isolated project development server and return its loopback URL.'],
+    ['stop_shadow_dev', 'Stop the development server and its child processes.'],
+  ] as const) {
+    server.tool(method, description, {}, async () => {
+      const result = await client.call(method, { caller }, 70_000);
+      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+    });
+  }
 
   server.tool(
     'get_runtime_logs',
@@ -398,6 +410,17 @@ async function main(): Promise<void> {
   await server.connect(transport);
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'))) {
+function isMainModule(entry: string | undefined): boolean {
+  if (!entry) return false;
+  if (pathToFileURL(resolve(entry)).href === import.meta.url) return true;
+  try {
+    // npm bin links can point to the same module through a different path.
+    return pathToFileURL(realpathSync(entry)).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(process.argv[1])) {
   void main();
 }

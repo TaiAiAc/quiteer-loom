@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DiagnosticsStore } from '../diagnostics/store.js';
 import type { DiagnosticSeverity, UnifiedDiagnostic } from '@shadow/protocol';
-import type { EngineState } from '@shadow/protocol';
+import type { EngineState, TriggerLintResult } from '@shadow/protocol';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 const execFileAsync = promisify(execFile);
@@ -63,25 +63,28 @@ function mapOxlintSeverity(raw?: string | number): DiagnosticSeverity {
 export function parseOxlintJsonOutput(
   stdout: string,
   projectRoot: string,
+  requireReport = false,
 ): UnifiedDiagnostic[] {
-  const trimmed = stdout.trim();
-  if (!trimmed) {
-    return [];
-  }
-
-  let parsed: RawOxlintOutput | RawOxlintDiagnostic[];
+  let parsed: RawOxlintOutput | RawOxlintDiagnostic[] | null;
   try {
-    parsed = JSON.parse(trimmed) as RawOxlintOutput | RawOxlintDiagnostic[];
+    parsed = JSON.parse(stdout);
   } catch {
+    if (requireReport) throw new Error('Invalid oxlint JSON report');
     return [];
   }
-
-  const rawList = Array.isArray(parsed) ? parsed : (parsed.diagnostics ?? []);
+  const rawList = Array.isArray(parsed) ? parsed : parsed?.diagnostics;
+  if (!Array.isArray(rawList)) {
+    if (requireReport) throw new Error('Invalid oxlint report: missing diagnostics array');
+    return [];
+  }
   const results: UnifiedDiagnostic[] = [];
 
   for (const item of rawList) {
     const rawFile = item.filename ?? item.file;
-    if (!rawFile) continue;
+    if (!rawFile) {
+      if (requireReport) throw new Error(item.message ?? 'oxlint reported an error without a file path');
+      continue;
+    }
 
     const absFile = path.isAbsolute(rawFile) ? rawFile : path.resolve(projectRoot, rawFile);
     const relFile = path.relative(projectRoot, absFile).split(path.sep).join('/');
@@ -117,7 +120,7 @@ export interface OxlintEngineOptions {
 export class OxlintEngine {
   private readonly workspace: ShadowWorkspace;
   private readonly store: DiagnosticsStore;
-  private readonly binaryPath: string;
+  private readonly binaryPath?: string;
   private readonly debounceMs: number;
 
   private pendingFiles = new Set<string>();
@@ -136,7 +139,7 @@ export class OxlintEngine {
   ) {
     this.workspace = workspace;
     this.store = store;
-    this.binaryPath = options.binaryPath ?? resolveLocalBinary(workspace.paths.projectRoot, 'oxlint');
+    this.binaryPath = options.binaryPath;
     this.debounceMs = options.debounceMs ?? 60;
   }
 
@@ -191,7 +194,7 @@ export class OxlintEngine {
   /**
    * 立即执行全量或增量文件扫描，并将结果写入 DiagnosticsStore
    */
-  public async lintFiles(targetFiles?: string[]): Promise<{ scannedFiles: string[]; durationMs: number }> {
+  public async lintFiles(targetFiles?: string[]): Promise<TriggerLintResult> {
     const startMs = Date.now();
     const isFullScan = !targetFiles || targetFiles.length === 0;
     const normalizedTargets = isFullScan
@@ -218,11 +221,11 @@ export class OxlintEngine {
 
     try {
       const { stdout } = await runOxlintAllowingLintErrors(
-        this.binaryPath,
+        this.binaryPath ?? resolveLocalBinary(this.workspace.paths.projectRoot, 'oxlint'),
         args,
         this.workspace.paths.projectRoot,
       );
-      const diagnostics = parseOxlintJsonOutput(stdout, this.workspace.paths.projectRoot);
+      const diagnostics = parseOxlintJsonOutput(stdout, this.workspace.paths.projectRoot, true);
 
       if (isFullScan) {
         this.store.replaceSourceDiagnostics('oxlint', diagnostics);
@@ -238,14 +241,15 @@ export class OxlintEngine {
       };
       return { scannedFiles: normalizedTargets, durationMs: Date.now() - startMs };
     } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
       this.state = {
         name: 'oxlint',
         active: true,
         status: 'error',
         lastUpdatedAt: new Date().toISOString(),
-        detail: err instanceof Error ? err.message : String(err),
+        detail,
       };
-      return { scannedFiles: normalizedTargets, durationMs: Date.now() - startMs };
+      return { scannedFiles: [], durationMs: Date.now() - startMs, lintFailure: detail };
     }
   }
 }
@@ -280,7 +284,7 @@ async function runOxlintAllowingLintErrors(
     });
   } catch (err: unknown) {
     const execErr = err as { code?: string | number; stdout?: string; stderr?: string };
-    if (typeof execErr.stdout === 'string' && execErr.stdout.trim().startsWith('{')) {
+    if (execErr.code === 1 && typeof execErr.stdout === 'string' && /^[{\[]/.test(execErr.stdout.trim())) {
       return { stdout: execErr.stdout, stderr: execErr.stderr ?? '' };
     }
     throw err;

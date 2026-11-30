@@ -26,13 +26,6 @@ const SOURCE_EXTS: &[&str] = &[
     "ts", "tsx", "vue", "js", "jsx", "mjs", "cjs", "rs", "json", "toml", "css", "scss",
 ];
 
-struct FileEntry {
-    rel_path: String,
-    score: i32,
-    line_count: usize,
-    symbols: Vec<String>,
-}
-
 fn load_gitignore_tokens(project_root: &Path) -> HashSet<String> {
     let mut ignored = HashSet::new();
     for d in IGNORED_DIRS {
@@ -198,19 +191,16 @@ fn walk_collect(
     depth: usize,
     max_depth: usize,
     ignored: &HashSet<String>,
-    focus_paths: &[String],
-    out: &mut Vec<FileEntry>,
+    out: &mut Vec<String>,
 ) {
-    if depth > max_depth || out.len() >= 1200 {
+    if depth > max_depth {
         return;
     }
     let Ok(entries) = fs::read_dir(current) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
-    paths.sort();
-
-    for path in paths {
+    for entry in entries.flatten() {
+        let path = entry.path();
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -227,97 +217,32 @@ fn walk_collect(
         }
 
         if path.is_dir() {
-            walk_collect(root, &path, depth + 1, max_depth, ignored, focus_paths, out);
-        } else if path.is_file() {
-            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-            if !SOURCE_EXTS.contains(&ext) {
-                continue;
-            }
-            let Ok(meta) = fs::metadata(&path) else {
-                continue;
-            };
-            if meta.len() > 512 * 1024 {
-                continue;
-            }
-            let content = fs::read_to_string(&path).unwrap_or_default();
-            let line_count = content.lines().count();
-            let symbols = extract_compact_symbols(&rel, &content);
-            let score = score_file(&rel, focus_paths);
-            out.push(FileEntry {
-                rel_path: rel,
-                score,
-                line_count,
-                symbols,
-            });
+            walk_collect(root, &path, depth + 1, max_depth, ignored, out);
+        } else if is_source_path(&rel) {
+            out.push(rel);
         }
     }
 }
 
+fn is_source_path(rel: &str) -> bool {
+    Path::new(rel).extension().and_then(|s| s.to_str())
+        .is_some_and(|ext| SOURCE_EXTS.contains(&ext))
+}
 
-fn collect_via_git_ls_files(
-    root: &Path,
-    max_depth: usize,
-    focus_paths: &[String],
-    out: &mut Vec<FileEntry>,
-) -> bool {
-    let output = match Command::new("git")
-        .args([
-            "-C",
-            &root.to_string_lossy(),
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ])
-        .output()
-    {
-        Ok(o) if o.status.success() => o,
-        _ => return false,
-    };
-
-    let mut rel_paths: Vec<String> = output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|slice| !slice.is_empty())
-        .map(|slice| String::from_utf8_lossy(slice).replace('\\', "/"))
-        .collect();
-    rel_paths.sort();
-
-    for rel in rel_paths {
-        if out.len() >= 1200 {
-            break;
-        }
-        let depth = rel.matches('/').count();
-        if depth > max_depth {
-            continue;
-        }
-        if rel.split('/').any(|seg| IGNORED_DIRS.contains(&seg)) {
-            continue;
-        }
-        let full_path = root.join(&rel);
-        let ext = full_path.extension().and_then(|s| s.to_str()).unwrap_or("");
-        if !SOURCE_EXTS.contains(&ext) {
-            continue;
-        }
-        let Ok(meta) = fs::metadata(&full_path) else {
-            continue;
-        };
-        if !meta.is_file() || meta.len() > 512 * 1024 {
-            continue;
-        }
-        let content = fs::read_to_string(&full_path).unwrap_or_default();
-        let line_count = content.lines().count();
-        let symbols = extract_compact_symbols(&rel, &content);
-        let score = score_file(&rel, focus_paths);
-        out.push(FileEntry {
-            rel_path: rel,
-            score,
-            line_count,
-            symbols,
-        });
+fn collect_via_git_ls_files(root: &Path, max_depth: usize) -> Option<Vec<String>> {
+    let output = Command::new("git").current_dir(root)
+        .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+        .output().ok()?;
+    if !output.status.success() {
+        return None;
     }
-    true
+    let paths = output.stdout.split(|&b| b == 0)
+        .map(|bytes| String::from_utf8_lossy(bytes).replace('\\', "/"))
+        .filter(|rel| is_source_path(rel)
+            && rel.matches('/').count() <= max_depth
+            && !rel.split('/').any(|seg| IGNORED_DIRS.contains(&seg)))
+        .collect();
+    Some(paths)
 }
 
 /// 生成 Token 预算受控的仓库结构与符号地图（吸收 atlas 的焦点排序与目录压缩思想）
@@ -331,34 +256,51 @@ pub fn generate_repo_map(
     if !root.exists() {
         return format!("[Repo Map Error] Project root not found: {}", project_root);
     }
-    let mut entries: Vec<FileEntry> = Vec::new();
-    if !collect_via_git_ls_files(root, max_depth, focus_paths, &mut entries) {
-        let ignored = load_gitignore_tokens(root);
-        walk_collect(root, root, 0, max_depth, &ignored, focus_paths, &mut entries);
-    }
-
-    let total_files = entries.len();
-    entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.rel_path.cmp(&b.rel_path)));
+    let paths = collect_via_git_ls_files(root, max_depth).unwrap_or_else(|| {
+        let mut paths = Vec::new();
+        walk_collect(root, root, 0, max_depth, &load_gitignore_tokens(root), &mut paths);
+        paths
+    });
+    let mut ranked: Vec<_> = paths.into_iter()
+        .map(|rel| (std::cmp::Reverse(score_file(&rel, focus_paths)), rel))
+        .collect();
+    ranked.sort_unstable();
+    ranked.dedup();
 
     let char_budget = token_budget.max(200) * 4;
-    let mut lines: Vec<String> = Vec::new();
-    let mut used_chars: usize = 0;
-    let mut shown: usize = 0;
-
-    for entry in &entries {
-        let line = if entry.symbols.is_empty() {
-            format!("{} ({}L)", entry.rel_path, entry.line_count)
-        } else {
-            format!("{} ({}L) :: {}", entry.rel_path, entry.line_count, entry.symbols.join(", "))
-        };
-        if used_chars + line.len() + 1 > char_budget && shown > 0 {
+    let mut lines = Vec::new();
+    let mut used_chars = 0;
+    let mut total_files = 0;
+    let mut budget_full = false;
+    for (_, rel) in ranked {
+        if total_files >= 1200 {
             break;
         }
-        used_chars += line.len() + 1;
-        lines.push(line);
-        shown += 1;
+        let full_path = root.join(&rel);
+        let Ok(meta) = fs::metadata(&full_path) else { continue };
+        if !meta.is_file() || meta.len() > 512 * 1024 {
+            continue;
+        }
+        total_files += 1;
+        if budget_full {
+            continue;
+        }
+        let content = fs::read_to_string(full_path).unwrap_or_default();
+        let count = content.lines().count();
+        let symbols = extract_compact_symbols(&rel, &content);
+        let line = if symbols.is_empty() {
+            format!("{rel} ({count}L)")
+        } else {
+            format!("{rel} ({count}L) :: {}", symbols.join(", "))
+        };
+        budget_full = !lines.is_empty() && used_chars + line.len() + 1 > char_budget;
+        if !budget_full {
+            used_chars += line.len() + 1;
+            lines.push(line);
+        }
     }
 
+    let shown = lines.len();
     lines.sort();
     let est_tokens = (used_chars + 3) / 4;
     let focus_label = if focus_paths.is_empty() {
@@ -499,6 +441,30 @@ pub fn skim_file_skeleton(project_root: &str, file_arg: &str) -> Result<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_precedes_scan_limit_in_plain_and_git_directories() {
+        let tmp = crate::test_workspace::TempDir::new("map-focus");
+        let root = &tmp.0;
+        let noise = root.join("a-noise");
+        fs::create_dir(&noise).unwrap();
+        fs::create_dir(root.join("z-core")).unwrap();
+        for n in 0..1200 {
+            fs::write(noise.join(format!("{n}.ts")), "").unwrap();
+        }
+        fs::write(root.join("z-core/target.ts"), "export const target = 1;").unwrap();
+
+        let check = || {
+            let map = generate_repo_map(root.to_str().unwrap(), &["z-core".into()], 200, 6);
+            assert!(map.lines().any(|line| line.starts_with("z-core/target.ts (")), "{map}");
+            assert!(map.contains("/1200 files,"));
+        };
+        check();
+        for args in [vec!["init", "--quiet"], vec!["add", "z-core/target.ts"]] {
+            assert!(Command::new("git").args(args).current_dir(root).status().unwrap().success());
+        }
+        check();
+    }
 
     #[test]
     fn git_map_excludes_ignored_generated_typescript() {
