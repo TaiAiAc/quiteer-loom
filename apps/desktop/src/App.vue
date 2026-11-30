@@ -17,6 +17,7 @@ import {
   listSafetySnapshots,
   dockBackModuleWindow,
   listenTrayEvents,
+  hideMainToTray,
   listenWindowDockBack,
   popoutModuleWindow,
   notifyDesktop,
@@ -50,6 +51,7 @@ import {
   type WorkspaceSourceItem,
   type WorkspaceSourceKind,
   pickWorkspaceDirectory,
+  validateWorkspaceDirectory,
   loadWorkspacesRegistry,
   saveWorkspacesRegistry,
   type RegisteredWorkspace,
@@ -184,16 +186,46 @@ const navigation = [
 const selectedGroup = computed(() => navigation.find(group => group.tabs.some(([id]) => id === activeTab.value)) ?? navigation[0]);
 const engineOutput = ref('');
 const engineBusy = ref(false);
-watch(projectRoot, () => { engineOutput.value = ''; });
-async function runEngine(action: ShadowEngineAction) {
-  const project = projectRoot.value;
-  engineBusy.value = true;
+const devStatus = ref('');
+const devLogs = ref('');
+const showDevLogs = ref(false);
+let engineVersion = 0;
+
+function displayDevState(result: Awaited<ReturnType<typeof runShadowEngine>>): void {
+  const labels = { starting: '正在启动', ready: '正在运行', stopped: '已停止' };
+  devStatus.value = result.state ? labels[result.state] : '状态未知';
+  if (result.state === 'ready' && result.url) devStatus.value += ` · ${result.url}`;
+  devLogs.value = result.logs ?? '';
+}
+
+async function refreshDevState(): Promise<void> {
+  if (activeTab.value !== 'toolchain' || !health.value || engineBusy.value || !isTauriRuntime()) return;
+  const version = ++engineVersion;
   try {
-    const result = await runShadowEngine(project, action);
-    if (project === projectRoot.value) engineOutput.value = result;
+    const result = await runShadowEngine(projectRoot.value, 'get_runtime_logs');
+    if (version === engineVersion) displayDevState(result);
+  } catch {
+    if (version === engineVersion) devStatus.value = '无法读取开发服务状态';
+  }
+}
+
+async function runEngine(action: ShadowEngineAction) {
+  const version = ++engineVersion;
+  engineBusy.value = true;
+  engineOutput.value = '';
+  try {
+    const result = await runShadowEngine(projectRoot.value, action);
+    if (version !== engineVersion) return;
+    if (action === 'run_shadow_build') engineOutput.value = result.compactText;
+    else {
+      displayDevState(result);
+      showDevLogs.value = action === 'get_runtime_logs';
+    }
   } catch (err) {
-    if (project === projectRoot.value) engineOutput.value = String(err);
-  } finally { engineBusy.value = false; }
+    if (version === engineVersion) engineOutput.value = String(err);
+  } finally {
+    if (version === engineVersion) engineBusy.value = false;
+  }
 }
 
 const INTEGRATION_SWITCHES: Array<{ key: keyof typeof DEFAULT_AGENT_BUNDLE_OPTIONS; label: string; desc: string; tag: string }> = [
@@ -255,6 +287,14 @@ async function acceptConfirmDialog(): Promise<void> {
   confirmDialog.value.onConfirm = null;
   if (fn) await fn();
 }
+const trayHintOpen = ref(false);
+async function confirmHideMain(): Promise<void> {
+  try {
+    await hideMainToTray();
+    trayHintOpen.value = false;
+  } catch (err) { showToast(String(err)); }
+}
+
 async function triggerSelfCheck(manual = false): Promise<void> {
   selfCheck.value = await runStartupSelfCheck();
   if (manual) showToast(`启动自检完成：${selfCheck.value.items.filter((i) => i.ok).length}/${selfCheck.value.items.length} 项通过`);
@@ -310,27 +350,43 @@ function showToast(msg: string): void {
   }, 2600);
 }
 
-async function handlePickTopbarDir(): Promise<void> {
-  const picked = await pickWorkspaceDirectory();
-  if (picked.cancelled || !picked.path) return;
-  projectRoot.value = picked.path;
-  localStorage.setItem('quiteer_last_project', picked.path);
-  const existing = workspaces.value.find((w) => w.path === picked.path);
-  if (existing) {
-    selectedWorkspaceId.value = existing.id;
-  } else {
-    const ws: RegisteredWorkspace = {
-      id: `ws-${Date.now().toString(36)}`,
-      name: picked.name || picked.path.split(/[\\/]/).pop() || 'workspace',
-      path: picked.path,
-      sources: [],
-    };
-    workspaces.value.unshift(ws);
-    selectedWorkspaceId.value = ws.id;
-    await saveWorkspacesRegistry(workspaces.value);
-  }
-  await connectAndStart();
-  void refreshShieldState();
+const directoryPicker = ref<{ connect: boolean; path: string; error: string; busy: boolean } | null>(null);
+
+function openDirectoryPicker(connect: boolean): void {
+  directoryPicker.value = { connect, path: projectRoot.value, error: '', busy: false };
+}
+
+async function browseDirectory(): Promise<void> {
+  const dialog = directoryPicker.value;
+  if (!dialog || dialog.busy) return;
+  dialog.busy = true;
+  dialog.error = '';
+  try {
+    const picked = await pickWorkspaceDirectory(dialog.path);
+    if (!picked.cancelled && picked.path) dialog.path = picked.path;
+  } catch (err) {
+    dialog.error = String(err);
+  } finally { dialog.busy = false; }
+}
+
+async function confirmDirectory(): Promise<void> {
+  const dialog = directoryPicker.value;
+  if (!dialog || dialog.busy || !dialog.path) return;
+  dialog.busy = true;
+  dialog.error = '';
+  try {
+    const picked = await validateWorkspaceDirectory(dialog.path);
+    if (dialog !== directoryPicker.value) return;
+    await selectRegisteredWorkspace(picked.path, picked.name);
+    directoryPicker.value = null;
+    if (dialog.connect) {
+      projectRoot.value = picked.path;
+      await connectAndStart();
+      void refreshShieldState();
+    } else showToast(`已选中工作区：${picked.name}`);
+  } catch (err) {
+    dialog.error = String(err);
+  } finally { dialog.busy = false; }
 }
 
 let connectionVersion = 0;
@@ -368,6 +424,11 @@ function clearLiveState(): void {
   lastErrorCount = null;
   lastLoopSignature = '';
   lintError.value = '';
+  ++engineVersion;
+  engineBusy.value = false;
+  devStatus.value = '';
+  devLogs.value = '';
+  showDevLogs.value = false;
   engineOutput.value = '';
 }
 
@@ -399,7 +460,7 @@ async function refreshLiveState(project: string, version: number): Promise<void>
       Date.parse(lint.lastUpdatedAt ?? '') > lintFailedAt) lintError.value = '';
   telemetry.value = tel.status === 'fulfilled' ? tel.value : null;
   errorMsg.value = d.status === 'rejected' ? String(d.reason) : null;
-  await updateTrayStatus(diagnosticSummary.value);
+  await Promise.all([updateTrayStatus(diagnosticSummary.value), refreshDevState()]);
 }
 
 async function connectAndStart(): Promise<void> {
@@ -422,6 +483,8 @@ async function connectAndStart(): Promise<void> {
     if (version !== connectionVersion) return;
     preflight.value = pf;
     if (health.value) {
+      await selectRegisteredWorkspace(project);
+      if (version !== connectionVersion) return;
       void refreshTodos();
       showToast(diagnosticNotice.value || '已连接守护进程并同步诊断');
     }
@@ -744,7 +807,7 @@ const sourceDraft = ref<WorkspaceSourceItem>({
 });
 
 const selectedWorkspace = computed(
-  () => workspaces.value.find((w) => w.id === selectedWorkspaceId.value) ?? workspaces.value[0],
+  () => workspaces.value.find((w) => w.id === selectedWorkspaceId.value),
 );
 const filteredWorkspaceSources = computed(() => {
   const list = selectedWorkspace.value?.sources ?? [];
@@ -766,34 +829,32 @@ function defaultPluginForKind(kind: WorkspaceSourceKind): string {
   return 'custom-plugin';
 }
 
+let registryVersion = 0;
 async function initWorkspaces(): Promise<void> {
+  const version = ++registryVersion;
   const saved = await loadWorkspacesRegistry();
-  if (saved.length > 0) {
-    workspaces.value = saved;
-    selectedWorkspaceId.value = saved[0].id;
-  }
+  if (version !== registryVersion) return;
+  workspaces.value = saved;
+  selectedWorkspaceId.value = (saved.find(ws => ws.path === projectRoot.value)
+    ?? saved.find(ws => ws.id === selectedWorkspaceId.value) ?? (projectRoot.value ? undefined : saved[0]))?.id ?? '';
 }
 
-async function handlePickWorkspaceDir(): Promise<void> {
-  const picked = await pickWorkspaceDirectory();
-  if (picked.cancelled || !picked.path) return;
-  const existing = workspaces.value.find((w) => w.path === picked.path);
-  if (existing) {
-    selectedWorkspaceId.value = existing.id;
-    showToast(`工作区 ${existing.name} 已存在，已为你选中`);
-    return;
-  }
-  const ws: RegisteredWorkspace = {
-    id: `ws-${Date.now().toString(36)}`,
-    name: picked.name || picked.path.split(/[\/]/).pop() || 'workspace',
-    path: picked.path,
-    sources: [],
-  };
-  workspaces.value.unshift(ws);
-  selectedWorkspaceId.value = ws.id;
-  await saveWorkspacesRegistry(workspaces.value);
-  showToast(`已读取目录并添加工作区：${ws.name}`);
+async function selectRegisteredWorkspace(path: string, name?: string): Promise<void> {
+  ++registryVersion;
+  let ws = workspaces.value.find(item => item.path === path);
+  if (!ws) {
+    ws = { id: `ws-${path}`, path, name: name || path.split(/[\\/]/).filter(Boolean).pop() || path, sources: [] };
+    workspaces.value.unshift(ws);
+    selectedWorkspaceId.value = ws.id;
+    await saveWorkspacesRegistry(workspaces.value);
+  } else selectedWorkspaceId.value = ws.id;
 }
+
+watch(projectRoot, path => {
+  selectedWorkspaceId.value = workspaces.value.find(ws => ws.path === path)?.id ?? '';
+}, { flush: 'sync' });
+
+watch(selectedWorkspaceId, () => { sourceFormOpen.value = false; }, { flush: 'sync' });
 
 function activateWorkspace(ws: RegisteredWorkspace): void {
   projectRoot.value = ws.path;
@@ -890,17 +951,27 @@ async function handleDeleteSource(alias: string): Promise<void> {
   });
 }
 
+const todoReadError = ref('');
 async function refreshTodos(): Promise<void> {
   const project = projectRoot.value;
   const version = ++todoQueryVersion;
   hasTodoDraft.value = Boolean(localStorage.getItem(todoDraftKey.value));
   if (!project.trim()) return;
-  const list = await queryWorkspaceTodos(project);
-  if (version === todoQueryVersion) todos.value = list;
+  try {
+    const list = await queryWorkspaceTodos(project);
+    if (version !== todoQueryVersion) return;
+    todos.value = list;
+    todoReadError.value = '';
+  } catch (error) {
+    if (version !== todoQueryVersion) return;
+    todos.value = [];
+    todoReadError.value = String(error);
+  }
 }
 
 watch(projectRoot, (_project, _previous, onCleanup) => {
   ++todoQueryVersion;
+  todoReadError.value = '';
   todos.value = [];
   todoForm.value = null;
   hasTodoDraft.value = Boolean(localStorage.getItem(todoDraftKey.value));
@@ -1028,6 +1099,7 @@ async function handleDockBack(): Promise<void> {
 
 function switchTab(id: string): void {
   activeTab.value = id;
+  if (id === 'toolchain') void refreshDevState();
   if (id === 'todos') void refreshTodos();
   if (id === 'cockpit') void refreshShieldState();
   if (id === 'workspaces') void initWorkspaces();
@@ -1039,6 +1111,12 @@ function switchTab(id: string): void {
 }
 
 onMounted(async () => {
+  unlistenTray = await listenTrayEvents({
+    onConfirmHide: popoutModuleId.value ? undefined : () => { trayHintOpen.value = true; },
+    onQuickScan: () => void runLintNow(),
+    onQuickSnapshot: () => void handleCreateSnapshot(),
+    onNavigate: (tab) => switchTab(tab),
+  });
   installedAgents.value = await detectInstalledAgents();
   runtimePrereqs.value = await detectRuntimePrereqs();
   void triggerSelfCheck(false);
@@ -1053,11 +1131,6 @@ onMounted(async () => {
     installedSkills.value = await listInstalledSkills(projectRoot.value);
     void refreshTodos();
   }
-  unlistenTray = await listenTrayEvents({
-    onQuickScan: () => void runLintNow(),
-    onQuickSnapshot: () => void handleCreateSnapshot(),
-    onNavigate: (tab) => switchTab(tab),
-  });
   unlistenDock = await listenWindowDockBack((modId) => {
     poppedModules.value = poppedModules.value.filter((x) => x !== modId);
     // 子窗口回归/关闭时，主窗口自动切回该模块详情页
@@ -1198,7 +1271,7 @@ onUnmounted(() => {
           placeholder="未选择项目 — 点击「选择目录」或粘贴本地项目绝对路径"
           @keyup.enter="connectAndStart"
         />
-        <button class="btn btn-soft" type="button" title="打开系统目录选择器选择本地项目" @click="handlePickTopbarDir">
+        <button class="btn btn-soft" type="button" title="打开系统目录选择器选择本地项目" @click="openDirectoryPicker(true)">
           选择目录
         </button>
         <button class="btn btn-primary" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
@@ -1466,6 +1539,11 @@ onUnmounted(() => {
             </div>
           </div>
           <p v-if="engineBusy" role="status">正在执行…</p>
+          <p v-if="devStatus" role="status">开发服务 · {{ devStatus }}</p>
+          <details v-if="showDevLogs && devLogs" open>
+            <summary>开发服务日志（含历史输出）</summary>
+            <pre class="engine-output">{{ devLogs }}</pre>
+          </details>
           <pre v-if="engineOutput" class="engine-output">{{ engineOutput }}</pre>
         </div>
         <div class="card">
@@ -1496,7 +1574,7 @@ onUnmounted(() => {
           <div class="tip-title">项目环境体检（Preflight）</div>
           <div class="tip-body">
             栈识别：
-            <strong>{{ [preflight.hasVue && 'Vue', preflight.hasElectron && 'Electron', preflight.hasTauri && 'Tauri'].filter(Boolean).join(' + ') || 'TypeScript' }}</strong>
+            <strong>{{ [preflight.hasVue && 'Vue', preflight.hasElectron && 'Electron', preflight.hasTauri && 'Tauri'].filter(Boolean).join(' + ') || (preflight.hasTsconfig ? 'TypeScript' : '未检测到框架或 TypeScript 配置') }}</strong>
             · ESLint 模式：<code>{{ preflight.eslintMode }}</code>
             · 类型检查通道：<strong>{{ preflight.recommendedTypecheck }}</strong>
           </div>
@@ -1580,7 +1658,7 @@ onUnmounted(() => {
           <div class="card">
             <div class="card-header">
               <div class="card-title">工作区列表 ({{ workspaces.length }})</div>
-              <button class="btn btn-primary btn-sm" type="button" @click="handlePickWorkspaceDir">+ 选择目录</button>
+              <button class="btn btn-primary btn-sm" type="button" @click="openDirectoryPicker(false)">+ 选择目录</button>
             </div>
             <div v-if="workspaces.length === 0" class="empty-hint">
               尚未添加本地工作区，点击右上角「+ 选择目录」接入你的第一个真实项目
@@ -1691,7 +1769,8 @@ onUnmounted(() => {
             <input v-model="todoSearch" class="project-input" style="max-width: 220px" placeholder="搜索待办..." />
           </div>
 
-          <div v-if="filteredTodos.length === 0" class="empty-hint">当前筛选条件下暂无待办，点左上角「+ 新增待办」录入</div>
+          <div v-if="todoReadError" class="empty-hint" role="alert">{{ todoReadError }}</div>
+          <div v-else-if="filteredTodos.length === 0" class="empty-hint">当前筛选条件下暂无待办，点左上角「+ 新增待办」录入</div>
           <div v-for="t in filteredTodos" :key="t.id" class="todo-row">
             <button class="btn btn-sm" @click="handleToggleTodoStatus(t)">
               {{ t.status === 'done' ? '✓' : '○' }}
@@ -2123,6 +2202,30 @@ onUnmounted(() => {
     </transition>
   
     <Teleport to="body">
+      <ModalLayer v-if="trayHintOpen" class="todo-modal-mask" role="alertdialog" aria-labelledby="tray-title" @dismiss="trayHintOpen = false">
+        <div class="card">
+          <h3 id="tray-title">将主窗口收进系统托盘？</h3>
+          <p>应用和已启动的后台服务会继续运行。打开托盘图标菜单，选「打开主工作台」即可返回，选「退出 Quiteer Loom」可完全退出。</p>
+          <div class="header-actions">
+            <button class="btn" type="button" autofocus @click="trayHintOpen = false">留在工作台</button>
+            <button class="btn btn-primary" type="button" @click="confirmHideMain">收进托盘</button>
+          </div>
+        </div>
+      </ModalLayer>
+      <ModalLayer v-if="directoryPicker" class="todo-modal-mask" aria-labelledby="directory-title" @dismiss="directoryPicker = null">
+        <form class="card" @submit.prevent="confirmDirectory">
+          <h3 id="directory-title">选择工作区目录</h3>
+          <label>完整目录路径
+            <input v-model="directoryPicker.path" class="project-input" autofocus placeholder="输入或粘贴绝对路径" />
+          </label>
+          <button class="btn btn-sm" type="button" :disabled="directoryPicker.busy" @click="browseDirectory">浏览目录…</button>
+          <p v-if="directoryPicker.error" role="alert">{{ directoryPicker.error }}</p>
+          <div class="header-actions">
+            <button class="btn" type="button" @click="directoryPicker = null">取消</button>
+            <button class="btn btn-primary" type="submit" :disabled="directoryPicker.busy || !directoryPicker.path">选择此目录</button>
+          </div>
+        </form>
+      </ModalLayer>
       <ModalLayer v-if="confirmDialog.open" class="todo-modal-mask" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-body" @dismiss="confirmDialog.open = false">
         <div class="confirm-dialog">
           <div id="confirm-title" class="confirm-title">{{ confirmDialog.title }}</div>

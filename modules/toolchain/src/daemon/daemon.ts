@@ -260,9 +260,13 @@ export class ShadowToolchainDaemon {
       // 被动提醒机制：仅在当前 0 错误（Agent 空闲可收尾）且存在工作区待办时，附带 1 行极简提示
       if (params.includeCompactText !== false && params.caller !== 'desktop' && !lintFailure && summary.errorCount === 0 &&
           (!typecheckFreshness || !('detail' in typecheckFreshness))) {
-        const pendingTodos = listWorkspaceTodos(this.workspace, 'pending');
-        if (pendingTodos.length > 0) {
-          compactText += `\n[Workspace Todos: ${pendingTodos.length} pending — run \`shadow-check todo\` and ask the user if they want to handle them next]`;
+        try {
+          const pendingTodos = listWorkspaceTodos(this.workspace, 'pending');
+          if (pendingTodos.length > 0) {
+            compactText += `\n[Workspace Todos: ${pendingTodos.length} pending — run \`shadow-check todo\` and ask the user if they want to handle them next]`;
+          }
+        } catch (error) {
+          compactText += `\n[Workspace Todos: ${String(error)}]`;
         }
       }
 

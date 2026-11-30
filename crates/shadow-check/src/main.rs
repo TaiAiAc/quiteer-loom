@@ -486,7 +486,6 @@ fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, stric
     };
     if json_output {
         println!("{}", raw);
-        return ExitCode::SUCCESS;
     }
     if let Ok(v) = parse_json(&raw) {
         if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
@@ -494,10 +493,16 @@ fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, stric
             eprintln!("[shadow-check] {}", msg);
             return ExitCode::from(1);
         }
+        if json_output {
+            return ExitCode::SUCCESS;
+        }
         if let Some(text) = v.get("result").and_then(|r| r.get("compactText")).and_then(|t| t.as_str()) {
             println!("{}", text);
             return ExitCode::SUCCESS;
         }
+    } else {
+        eprintln!("[shadow-check] Invalid daemon response");
+        return ExitCode::from(1);
     }
     println!("{}", raw);
     ExitCode::SUCCESS

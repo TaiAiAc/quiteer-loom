@@ -194,3 +194,29 @@ test('repo map ranks focused paths before its 1200-file scan limit', (t) => {
   execFileSync('git', ['add', 'z-core/target.ts'], { cwd: root });
   checkFocus();
 });
+
+test('a damaged todo store fails closed for reads and every mutation until restored', t => {
+  const root = makeTempDir('loom-corrupt-todos-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const host = path.join(root, 'host');
+  fs.mkdirSync(host);
+  const ws = new ShadowWorkspace(host, path.join(root, 'cache'));
+  const { id } = addWorkspaceTodo(ws, { title: 'original' });
+  const file = path.join(ws.paths.rootDir, 'todos.json');
+  const original = fs.readFileSync(file, 'utf8');
+  for (const damaged of [original.slice(0, -8), '', 'null', '{}', '{"items":[],"nextSeq":null}', '[{}]']) {
+    fs.writeFileSync(file, damaged);
+    for (const operation of [
+      () => listWorkspaceTodos(ws),
+      () => addWorkspaceTodo(ws, { title: 'replacement' }),
+      () => editWorkspaceTodo(ws, { id, title: 'edited' }),
+      () => updateWorkspaceTodoStatus(ws, id, 'done'),
+      () => deleteWorkspaceTodo(ws, id),
+    ]) {
+      assert.throws(operation, /原文件已保留/);
+      assert.equal(fs.readFileSync(file, 'utf8'), damaged);
+    }
+  }
+  fs.writeFileSync(file, original);
+  assert.equal(addWorkspaceTodo(ws, { title: 'after restore' }).id, 'T-02');
+});

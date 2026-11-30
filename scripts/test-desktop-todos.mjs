@@ -2,7 +2,7 @@
 // Run with node --test scripts/test-desktop-todos.mjs and a Playwright Chromium install.
 // PLAYWRIGHT_MODULE and CHROMIUM_PATH can select an existing QA installation.
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -288,6 +288,125 @@ test('desktop todo form and project isolation', async t => {
     assert.ok(!(await items(a)).some(item => item.id === 'T-01'));
     await button('ESC 关闭').click();
     assert.equal(await row('external edit').count(), 0);
+  });
+  await t.test('clearing a saved body survives reload without changing status or attachment', async () => {
+    const todo = await ipc(a, 'add_todo', { title: 'clear body', note: 'first\nsecond',
+      contentHtml: '<p>first</p><p>second</p>', attachments: [{ name: 'saved.png', dataBase64: 'AQID' }] });
+    await ipc(a, 'update_todo_status', { id: todo.id, status: 'done' });
+    await button('待办').click();
+    await row('clear body').getByRole('button', { name: '编辑' }).click();
+    await modal.locator('[contenteditable=true]').fill('');
+    await save();
+    await modal.waitFor({ state: 'hidden' });
+    await button('工作区配置').click();
+    await button('待办').click();
+    const [saved] = (await items(a)).filter(item => item.id === todo.id);
+    assert.equal(saved.status, 'done');
+    assert.deepEqual(saved.attachments, todo.attachments);
+    assert.ok(!saved.note && !saved.contentHtml);
+    await row('clear body').getByRole('button', { name: '编辑' }).click();
+    assert.equal((await modal.locator('[contenteditable=true]').innerText()).trim(), '');
+    await button('ESC 关闭').click();
+  });
+
+  await t.test('real browser storage quota preserves the previous draft and the unsaved images', async () => {
+    await button('+ 新增待办').click();
+    await title.fill('saved version');
+    const input = modal.locator('input[type=file]');
+    const picture = { name: 'one.png', mimeType: 'image/png', buffer: Buffer.alloc(812 * 1024, 1) };
+    await input.setInputFiles(picture);
+    await modal.locator('.att-thumb img').first().waitFor();
+    const key = 'quiteer-loom:todo-draft:' + a;
+    const original = await page.evaluate(key => {
+      const saved = localStorage.getItem(key);
+      localStorage.setItem('quota-fixture', 'q'.repeat(3 * 1024 * 1024));
+      return saved;
+    }, key);
+    try {
+      await input.setInputFiles({ ...picture, name: 'two.png', buffer: Buffer.alloc(812 * 1024, 2) });
+      await modal.locator('.att-thumb img').nth(1).waitFor();
+      await title.fill('new version');
+      await button('存为草稿').click();
+      await modal.getByRole('alert').filter({ hasText: '本次草稿未保存' }).waitFor();
+      assert.equal(await title.inputValue(), 'new version');
+      assert.equal(await modal.locator('.att-thumb img').count(), 2);
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), key), original);
+    } finally { await page.evaluate(() => localStorage.removeItem('quota-fixture')); }
+    await button('存为草稿').click();
+    await button('继续草稿').click();
+    assert.equal(await title.inputValue(), 'new version');
+    assert.equal(await modal.locator('.att-thumb img').count(), 2);
+    await button('清空草稿').click();
+    await button('ESC 关闭').click();
+  });
+
+  await t.test('corruption appears as a read error in the list and preserves the editor on save', async () => {
+    const file = path.join(daemons.get(a).workspace.paths.rootDir, 'todos.json');
+    const original = await readFile(file);
+    const broken = original.subarray(0, original.length >> 1);
+    try {
+      await writeFile(file, broken);
+      await button('待办').click();
+      await page.getByRole('alert').filter({ hasText: '原文件已保留' }).waitFor();
+      assert.equal(await page.getByText(/当前筛选条件下暂无待办/).count(), 0);
+      await button('+ 新增待办').click();
+      await title.fill('unsaved draft');
+      await save();
+      await modal.getByRole('alert').filter({ hasText: '原文件已保留' }).waitFor();
+      assert.equal(await title.inputValue(), 'unsaved draft');
+      assert.deepEqual(await readFile(file), broken);
+      await button('存为草稿').click();
+    } finally { await writeFile(file, original); }
+  });
+
+  await t.test('both directory entries and typed project switches select the correct link storage', async () => {
+    const workspacePage = await browser.newPage();
+    workspacePage.setDefaultTimeout(6000);
+    await workspacePage.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle' });
+    let registry = '[]';
+    await workspacePage.exposeFunction('workspaceInvoke', async (cmd, args = {}) => {
+      const project = args.projectRoot;
+      const methods = { query_daemon_health: 'health', query_diagnostics: 'get_diagnostics',
+        query_telemetry: 'get_telemetry', query_todos: 'list_todos' };
+      if (cmd in methods) return JSON.stringify({ ok: true, result: await ipc(project, methods[cmd], { caller: 'desktop' }) });
+      if (cmd === 'write_workspaces_registry') { registry = args.jsonStr; return '{}'; }
+      if (cmd === 'read_workspaces_registry') return registry;
+      if (cmd === 'validate_workspace_directory') {
+        assert.ok([a, b].includes(args.path));
+        return JSON.stringify({ path: args.path, name: path.basename(args.path) });
+      }
+      if (cmd === 'save_workspace_source') return nativeReply(daemons.get(project).workspace.paths.socketPath,
+        'save_source', JSON.parse(args.sourceJson));
+      return '{}';
+    });
+    await workspacePage.evaluate(() => { window.__TAURI_INTERNALS__ = { invoke: window.workspaceInvoke }; });
+    const click = name => workspacePage.getByRole('button', { name, exact: true }).click();
+    await click('选择目录');
+    await workspacePage.getByLabel('完整目录路径').fill(a);
+    await workspacePage.getByLabel('完整目录路径').press('Enter');
+    await click('工作区');
+    await workspacePage.getByText('A · 外部链接 (0)').waitFor();
+    await click('+ 选择目录');
+    await workspacePage.getByLabel('完整目录路径').fill(a);
+    await click('选择此目录');
+    await click('+ 添加链接');
+    await workspacePage.getByPlaceholder(/链接名称/).fill('A draft');
+    const input = workspacePage.locator('.topbar input');
+    await input.fill(b);
+    await input.press('Enter');
+    await workspacePage.getByText('B · 外部链接 (0)').waitFor();
+    assert.equal(await workspacePage.getByPlaceholder(/链接名称/).count(), 0);
+    assert.match(await workspacePage.locator('.task-row.active').innerText(), /当前激活/);
+    await click('+ 添加链接');
+    await workspacePage.getByPlaceholder(/链接名称/).fill('橙子测试');
+    await workspacePage.getByPlaceholder(/完整链接/).fill('https://example.invalid/orange');
+    await click('保存链接');
+    await workspacePage.getByText('已保存到工作区「B」：橙子测试').waitFor();
+    assert.deepEqual(await ipc(a, 'list_sources', {}).then(result => result.sources ?? result), []);
+    const file = path.join(daemons.get(b).workspace.paths.rootDir, 'sources.json');
+    assert.equal(JSON.parse(await readFile(file, 'utf8'))[0].label, '橙子测试');
+    assert.deepEqual(JSON.parse(registry).map(ws => [ws.path, ws.sources.length]), [[b, 1], [a, 0]]);
+    await workspacePage.close();
   });
   for (const project of [a, b]) assert.deepEqual(await readdir(project), []);
 });

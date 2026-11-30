@@ -79,6 +79,7 @@ export async function updateTrayStatus(statusText: string): Promise<void> {
 }
 
 export async function listenTrayEvents(handlers: {
+  onConfirmHide?: () => void;
   onQuickScan: () => void;
   onQuickSnapshot: () => void;
   onNavigate: (tab: string) => void;
@@ -89,7 +90,10 @@ export async function listenTrayEvents(handlers: {
     const un1 = await listen('tray://quick-scan', () => handlers.onQuickScan());
     const un2 = await listen('tray://quick-snapshot', () => handlers.onQuickSnapshot());
     const un3 = await listen<string>('tray://navigate', (e) => handlers.onNavigate(e.payload));
+    const un4 = handlers.onConfirmHide
+      ? await listen('tray://confirm-hide', handlers.onConfirmHide, { target: 'main' }) : undefined;
     return () => {
+      un4?.();
       un1();
       un2();
       un3();
@@ -97,6 +101,10 @@ export async function listenTrayEvents(handlers: {
   } catch {
     return () => {};
   }
+}
+
+export async function hideMainToTray(): Promise<void> {
+  await getTauriInvoke()?.('hide_main_to_tray');
 }
 
 export async function startManagedDaemon(projectRoot: string): Promise<void> {
@@ -677,17 +685,13 @@ export interface WorkspaceTodoItem {
 }
 
 export async function queryWorkspaceTodos(projectRoot: string): Promise<WorkspaceTodoItem[]> {
-  if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const raw = await invoke<string>('query_todos', { projectRoot });
-      const parsed = JSON.parse(raw);
-      return parsed?.result?.todos ?? [];
-    } catch {
-      return [];
-    }
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  const reply = JSON.parse(await invoke<string>('query_todos', { projectRoot }));
+  if (!reply.ok || !Array.isArray(reply.result?.todos)) {
+    throw new Error(reply.error?.message || '无法读取待办列表');
   }
-  return [];
+  return reply.result.todos;
 }
 
 async function writeTodo(command: string, args: Record<string, unknown>) {
@@ -886,16 +890,16 @@ export interface RegisteredWorkspace {
   sources: WorkspaceSourceItem[];
 }
 
-export async function pickWorkspaceDirectory(): Promise<{ cancelled: boolean; path?: string; name?: string }> {
-  if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      return JSON.parse(await invoke<string>('pick_workspace_directory'));
-    } catch {
-      return { cancelled: true };
-    }
-  }
-  return { cancelled: true };
+export async function pickWorkspaceDirectory(initialDir: string): Promise<{ cancelled: boolean; path?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('系统目录选择器需要桌面环境，请输入目录路径。');
+  return JSON.parse(await invoke<string>('pick_workspace_directory', { initialDir }));
+}
+
+export async function validateWorkspaceDirectory(path: string): Promise<{ path: string; name: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('请在桌面端确认本地目录。');
+  return JSON.parse(await invoke<string>('validate_workspace_directory', { path }));
 }
 
 export async function loadWorkspacesRegistry(): Promise<RegisteredWorkspace[]> {
@@ -1033,10 +1037,17 @@ export async function queryBranchOverlaps(projectRoot: string): Promise<BranchOv
 
 export type ShadowEngineAction = 'run_shadow_build' | 'start_shadow_dev' | 'stop_shadow_dev' | 'get_runtime_logs';
 
-export async function runShadowEngine(projectRoot: string, action: ShadowEngineAction): Promise<string> {
+interface ShadowEngineResult {
+  compactText: string;
+  state?: 'starting' | 'ready' | 'stopped';
+  url?: string;
+  logs?: string;
+}
+
+export async function runShadowEngine(projectRoot: string, action: ShadowEngineAction): Promise<ShadowEngineResult> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('请在桌面应用中连接项目后运行');
   const reply = JSON.parse(await invoke<string>('run_shadow_engine', { projectRoot, action }));
   if (!reply.ok) throw new Error(reply.error?.message ?? '影子引擎调用失败');
-  return reply.result.compactText;
+  return reply.result;
 }

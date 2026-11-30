@@ -91,25 +91,29 @@ function maxTodoSeq(items: WorkspaceTodo[]): number {
  */
 function readTodoStore(workspace: ShadowWorkspace): TodoStoreFile {
   const file = todosFilePath(workspace);
-  if (!fs.existsSync(file)) {
-    return { nextSeq: 1, items: [] };
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { nextSeq: 1, items: [] };
+    throw error;
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-    if (Array.isArray(parsed)) {
-      const items = parsed as WorkspaceTodo[];
-      return { nextSeq: maxTodoSeq(items) + 1, items };
+    const parsed = JSON.parse(raw);
+    const legacy = Array.isArray(parsed);
+    const items = legacy ? parsed : parsed?.items;
+    if (!Array.isArray(items) || items.some(item => !item || typeof item.id !== 'string' ||
+        !/^T-\d+$/.test(item.id) || typeof item.title !== 'string')) {
+      throw new Error('待办记录格式无效');
     }
-    if (parsed && typeof parsed === 'object') {
-      const obj = parsed as { nextSeq?: unknown; items?: unknown };
-      const items = Array.isArray(obj.items) ? (obj.items as WorkspaceTodo[]) : [];
-      const persistedNext = Number.isInteger(obj.nextSeq) ? Number(obj.nextSeq) : 1;
-      return { nextSeq: Math.max(1, persistedNext, maxTodoSeq(items) + 1), items };
-    }
-  } catch {
-    // fallback below
+    const next = legacy ? 1 : parsed.nextSeq;
+    if (!Number.isSafeInteger(next) || next < 1) throw new Error('待办编号无效');
+    const nextSeq = Math.max(next, maxTodoSeq(items) + 1);
+    if (!Number.isSafeInteger(nextSeq + 1)) throw new Error('待办编号超出范围');
+    return { nextSeq, items };
+  } catch (error) {
+    throw new Error(`无法读取待办存储 ${file}，请恢复文件后重试。原文件已保留。(${String(error)})`);
   }
-  return { nextSeq: 1, items: [] };
 }
 
 function saveTodoStore(workspace: ShadowWorkspace, store: TodoStoreFile): void {
@@ -118,7 +122,21 @@ function saveTodoStore(workspace: ShadowWorkspace, store: TodoStoreFile): void {
     nextSeq: Math.max(1, store.nextSeq, maxTodoSeq(store.items) + 1),
     items: store.items,
   };
-  fs.writeFileSync(todosFilePath(workspace), JSON.stringify(normalized, null, 2) + '\n', 'utf8');
+  const file = todosFilePath(workspace);
+  let mode = 0o600;
+  try {
+    fs.accessSync(file, fs.constants.W_OK);
+    mode = fs.statSync(file).mode & 0o777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(normalized, null, 2) + '\n', { flag: 'wx', mode });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 function materializeTodoAttachments(

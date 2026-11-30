@@ -38,6 +38,7 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
     page.setDefaultTimeout(12_000);
     await page.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle' });
     const notices = [];
+    let dev = { state: 'ready', url: 'http://127.0.0.1:43210', logs: 'VITE ready on port 43210' };
     await page.exposeFunction('nativeInvoke', async (cmd, args) => {
       const methods = { query_daemon_health: 'health', query_diagnostics: 'get_diagnostics',
         query_telemetry: 'get_telemetry', trigger_lint: 'trigger_lint', query_todos: 'list_todos' };
@@ -46,6 +47,11 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
         const result = await ipc.call(methods[cmd], { caller: 'desktop' });
         return JSON.stringify({ ok: true, result });
       }
+      if (cmd === 'run_shadow_engine') {
+        assert.equal(args.action, 'get_runtime_logs');
+        return JSON.stringify({ ok: true, result: dev });
+      }
+      if (cmd === 'write_workspaces_registry') return '{}';
       if (cmd === 'update_tray_status') notices.push(args.statusText);
       if (cmd === 'send_desktop_notification') notices.push(args.body);
       if (cmd === 'run_project_preflight') return '{}';
@@ -57,6 +63,12 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
     await page.getByRole('button', { name: '查看诊断', exact: true }).click();
     const compact = page.locator('pre.code-box').last();
     await page.waitForFunction(() => document.querySelector('pre.code-box')?.textContent.includes('OK: 0 diagnostics'));
+    await page.getByText('开发服务 · 正在运行 · http://127.0.0.1:43210').waitFor();
+    dev = { state: 'stopped', logs: 'VITE ready on port 43210' };
+    await page.getByText('开发服务 · 已停止').waitFor();
+    assert.doesNotMatch(await page.locator('section.content').innerText(), /43210/);
+    await page.getByRole('button', { name: '查看日志' }).click();
+    await page.locator('details').getByText(/VITE ready/).waitFor();
     await daemon.stop();
     await page.getByText('未连接', { exact: true }).waitFor();
     assert.doesNotMatch(await page.locator('section.content').innerText(), /运行中 · PID|OK: 0 diagnostics/);
@@ -80,3 +92,41 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
     await writeFile(path.join(project, 'index.ts'), 'export const n: number = 1;\n');
     await compact.filter({ hasText: 'OK: 0 diagnostics' }).waitFor();
   });
+
+test('main-window close explains the tray before requesting a native hide', async t => {
+  const server = await preview({ root: 'apps/desktop', preview: { host: '127.0.0.1', port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    const callbacks = [];
+    const events = new Map();
+    window.hideCalls = 0;
+    window.mainClose = () => events.get('tray://confirm-hide')?.();
+    window.__TAURI_INTERNALS__ = {
+      transformCallback(fn) { callbacks.push(fn); return callbacks.length - 1; },
+      async invoke(cmd, args) {
+        if (cmd === 'plugin:event|listen') {
+          if (args.event === 'tray://confirm-hide' && args.target.label !== 'main') throw Error('wrong target');
+          events.set(args.event, callbacks[args.handler]);
+          return args.handler;
+        }
+        if (cmd === 'hide_main_to_tray') ++window.hideCalls;
+        if (cmd === 'read_workspaces_registry') return '[]';
+        if (cmd === 'run_startup_self_check') return '{"ok":true,"items":[]}';
+        return '{}';
+      },
+    };
+  });
+  await page.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle' });
+  await page.evaluate(() => window.mainClose());
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByText(/打开主工作台.*退出 Quiteer Loom/).waitFor();
+  await dialog.getByRole('button', { name: '留在工作台' }).click();
+  assert.equal(await page.evaluate(() => window.hideCalls), 0);
+  await page.evaluate(() => window.mainClose());
+  await dialog.getByRole('button', { name: '收进托盘' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => window.hideCalls), 1);
+});

@@ -15,7 +15,7 @@ export interface TodoDraftPayload {
   note: string;
   priority: 'high' | 'normal';
   status: 'pending' | 'in-progress' | 'done';
-  attachments: Array<TodoAttachmentUpload & { previewUrl: string }>;
+  attachments: TodoAttachmentUpload[];
   savedAt?: string;
 }
 
@@ -48,6 +48,8 @@ const priority = ref<'high' | 'normal'>('normal');
 const status = ref<'pending' | 'in-progress' | 'done'>('pending');
 const attachments = ref<Array<TodoAttachmentUpload & { previewUrl: string }>>([]);
 const draftSavedText = ref('');
+const draftError = ref('');
+const pendingImages = ref(0);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 
 let editorSession = 0;
@@ -57,6 +59,10 @@ function addImageFiles(files: FileList | File[]): void {
   Array.from(files).forEach((file) => {
     if (!file.type.startsWith('image/')) return;
     const reader = new FileReader();
+    ++pendingImages.value;
+    reader.onloadend = () => {
+      if (session === editorSession) --pendingImages.value;
+    };
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
       if (!dataUrl || session !== editorSession || !props.open) return;
@@ -123,36 +129,37 @@ const editor = useEditor({
   },
 });
 
-function persistDraft(): void {
-  if (!props.open || props.editingTodo) return;
+function persistDraft(): boolean {
+  if (!props.open || props.editingTodo) return true;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
   const empty = !title.value.trim() && !plain && attachments.value.length === 0;
-  if (empty) {
-    localStorage.removeItem(props.draftKey);
-    draftSavedText.value = '';
-    emit('draftChange', false);
-    return;
-  }
-  const payload: TodoDraftPayload = {
-    title: title.value,
-    contentHtml: html,
-    note: plain,
-    priority: priority.value,
-    status: status.value,
-    attachments: attachments.value,
-    savedAt: new Date().toLocaleTimeString(),
-  };
   try {
-    localStorage.setItem(props.draftKey, JSON.stringify(payload));
-    draftSavedText.value = `草稿已自动保存 ${payload.savedAt}`;
-    emit('draftChange', true);
+    if (empty) {
+      localStorage.removeItem(props.draftKey);
+      draftSavedText.value = '';
+      emit('draftChange', false);
+    } else {
+      const payload: TodoDraftPayload = {
+        title: title.value, contentHtml: html, note: plain, priority: priority.value, status: status.value,
+        attachments: attachments.value.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 })),
+        savedAt: new Date().toLocaleTimeString(),
+      };
+      localStorage.setItem(props.draftKey, JSON.stringify(payload));
+      draftSavedText.value = `草稿已自动保存 ${payload.savedAt}`;
+      emit('draftChange', true);
+    }
+    draftError.value = '';
+    return true;
   } catch {
-    // ignore storage quota errors
+    draftSavedText.value = '';
+    draftError.value = '本次草稿未保存，已有草稿会保留。请移除部分图片后重试，或复制当前文字。';
+    return false;
   }
 }
 
 function clearDraft(): void {
+  draftError.value = '';
   title.value = '';
   priority.value = 'normal';
   status.value = 'pending';
@@ -164,6 +171,7 @@ function clearDraft(): void {
 }
 
 function hydrateModal(): void {
+  draftError.value = '';
   if (props.editingTodo) {
     title.value = props.editingTodo.title;
     priority.value = props.editingTodo.priority;
@@ -187,7 +195,8 @@ function hydrateModal(): void {
       title.value = saved.title || '';
       priority.value = saved.priority || 'normal';
       status.value = saved.status || 'pending';
-      attachments.value = Array.isArray(saved.attachments) ? saved.attachments : [];
+      attachments.value = Array.isArray(saved.attachments)
+        ? saved.attachments.map(a => ({ ...a, previewUrl: a.dataBase64 })) : [];
       editor.value?.commands.setContent(saved.contentHtml || saved.note || '');
       draftSavedText.value = saved.savedAt ? `已恢复草稿 (${saved.savedAt})` : '已恢复草稿';
       return;
@@ -202,6 +211,7 @@ watch(
   () => [props.open, props.editingTodo?.id],
   ([isOpen]) => {
     ++editorSession;
+    pendingImages.value = 0;
     if (isOpen) hydrateModal();
   },
   { immediate: true },
@@ -212,13 +222,13 @@ watch([title, priority, status], () => {
 });
 
 function handleSubmit(): void {
-  if (props.saving || !title.value.trim()) return;
+  if (props.saving || pendingImages.value || !title.value.trim()) return;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
   emit('submit', {
     title: title.value.trim(),
-    note: plain || undefined,
-    contentHtml: plain ? html : undefined,
+    note: plain,
+    contentHtml: editor.value?.isEmpty ? '' : html,
     priority: priority.value,
     status: status.value,
     attachments: attachments.value.map((a) => ({
@@ -230,8 +240,7 @@ function handleSubmit(): void {
 }
 
 function handleSaveDraftAndClose(): void {
-  if (props.saving) return;
-  persistDraft();
+  if (props.saving || pendingImages.value || !persistDraft()) return;
   emit('close');
 }
 
@@ -379,6 +388,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <p v-if="draftError" role="alert">{{ draftError }}</p>
         <p v-if="saveError" role="alert">{{ saveError }}</p>
         <div class="todo-modal-foot">
           <div class="modal-meta-controls">
@@ -411,13 +421,13 @@ onBeforeUnmount(() => {
             <button v-if="!editingTodo && draftSavedText" class="btn btn-sm" type="button" @click="clearDraft">
               清空草稿
             </button>
-            <button v-if="!editingTodo" class="btn btn-sm" type="button" @click="handleSaveDraftAndClose">
+            <button v-if="!editingTodo" class="btn btn-sm" type="button" :disabled="!!pendingImages" @click="handleSaveDraftAndClose">
               存为草稿
             </button>
             <button
               class="btn btn-primary"
               type="button"
-              :disabled="saving || !title.trim()"
+              :disabled="saving || !!pendingImages || !title.trim()"
               @click="handleSubmit"
             >
               {{ editingTodo ? '保存修改' : '创建待办 (⌘↵)' }}
