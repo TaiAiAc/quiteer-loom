@@ -20,6 +20,11 @@ export interface FileLockConflict {
   remainingSeconds: number;
 }
 
+export interface ReleaseLocksResult {
+  locks: FileLeaseLock[];
+  releasedFiles: string[];
+}
+
 export interface WorktreeSummary {
   path: string;
   branch: string;
@@ -139,23 +144,58 @@ export function acquireFileLocks(
   return { ok: true, locks: active, conflicts: [] };
 }
 
+/**
+ * 明确三种释放语义：
+ * 1. all === true：释放全部锁；
+ * 2. 同时传 sessionId 与 file：仅释放该会话持有的指定文件锁（绝不误解该会话的其他文件）；
+ * 3. 仅传 file：释放指定文件锁；仅传 sessionId：释放该会话持有的全部锁。
+ */
+export function releaseFileLocksDetailed(
+  workspace: ShadowWorkspace,
+  input: { file?: string; sessionId?: string; all?: boolean },
+): ReleaseLocksResult {
+  const active = readRawLocks(workspace);
+  if (input.all) {
+    writeRawLocks(workspace, []);
+    return { locks: [], releasedFiles: active.map((l) => l.file) };
+  }
+
+  const targetFile = input.file ? normalizeRelFile(workspace.paths.projectRoot, input.file) : null;
+  const targetSession = input.sessionId?.trim() || null;
+
+  if (!targetFile && !targetSession) {
+    return { locks: active, releasedFiles: [] };
+  }
+
+  const remaining: FileLeaseLock[] = [];
+  const releasedFiles: string[] = [];
+
+  for (const lock of active) {
+    let shouldRelease = false;
+    if (targetFile && targetSession) {
+      shouldRelease = lock.file === targetFile && lock.sessionId === targetSession;
+    } else if (targetFile) {
+      shouldRelease = lock.file === targetFile;
+    } else if (targetSession) {
+      shouldRelease = lock.sessionId === targetSession;
+    }
+
+    if (shouldRelease) {
+      releasedFiles.push(lock.file);
+    } else {
+      remaining.push(lock);
+    }
+  }
+
+  writeRawLocks(workspace, remaining);
+  return { locks: remaining, releasedFiles };
+}
+
 export function releaseFileLocks(
   workspace: ShadowWorkspace,
   input: { file?: string; sessionId?: string; all?: boolean },
 ): FileLeaseLock[] {
-  if (input.all) {
-    writeRawLocks(workspace, []);
-    return [];
-  }
-  const active = readRawLocks(workspace);
-  const targetFile = input.file ? normalizeRelFile(workspace.paths.projectRoot, input.file) : null;
-  const remaining = active.filter((l) => {
-    if (targetFile && l.file === targetFile) return false;
-    if (input.sessionId && l.sessionId === input.sessionId) return false;
-    return true;
-  });
-  writeRawLocks(workspace, remaining);
-  return remaining;
+  return releaseFileLocksDetailed(workspace, input).locks;
 }
 
 export function formatLocksCompact(locks: FileLeaseLock[]): string {
@@ -170,17 +210,48 @@ export function formatLocksCompact(locks: FileLeaseLock[]): string {
   return lines.join('\n');
 }
 
-function safeGit(cwd: string, args: string[]): string {
+function safeGitRaw(cwd: string, args: string[]): string {
   try {
     return execFileSync('git', args, {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 4000,
-    }).trim();
+    });
   } catch {
     return '';
   }
+}
+
+function safeGit(cwd: string, args: string[]): string {
+  return safeGitRaw(cwd, args).trim();
+}
+
+/**
+ * 使用 `git status --porcelain=v1 -z` 按 NUL 记录严格解析，保留首行状态空格（避免 ` M alpha.ts` 被 trim 截成 `lpha.ts`）
+ */
+export function parsePorcelainV1Z(rawOutput: string): string[] {
+  const files: string[] = [];
+  const records = rawOutput.split('\0');
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!rec || rec.length < 4) continue;
+    const x = rec[0];
+    const y = rec[1];
+    const filePath = rec.slice(3).replace(/\\/g, '/');
+    if (filePath) {
+      files.push(filePath);
+    }
+    // Rename / Copy 在 -z 模式下会紧跟一条原路径记录，一并纳入并跳过消费
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      const origPath = records[i + 1];
+      if (origPath) {
+        files.push(origPath.replace(/\\/g, '/'));
+        i += 1;
+      }
+    }
+  }
+  return files;
 }
 
 /**
@@ -191,6 +262,12 @@ export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport
   const worktrees: WorktreeSummary[] = [];
 
   if (rawWt) {
+    const baseBranch = safeGit(projectRoot, ['rev-parse', '--verify', 'main'])
+      ? 'main'
+      : safeGit(projectRoot, ['rev-parse', '--verify', 'master'])
+        ? 'master'
+        : '';
+
     const blocks = rawWt.split(/\n\n+/);
     for (const block of blocks) {
       const pathMatch = block.match(/^worktree\s+(.+)$/m);
@@ -198,23 +275,14 @@ export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport
       const wtPath = pathMatch[1].trim();
       const branchMatch = block.match(/^branch\s+refs\/heads\/(.+)$/m);
       const branch = branchMatch ? branchMatch[1].trim() : 'detached';
-      const statusOut = safeGit(wtPath, ['status', '--porcelain']);
-      const files = new Set<string>();
-      for (const line of statusOut.split(/\r?\n/)) {
-        if (line.length > 3) {
-          const f = line.slice(3).trim().replace(/^"|"$/g, '');
-          if (f) files.add(f);
-        }
-      }
-      const baseBranch = safeGit(projectRoot, ['rev-parse', '--verify', 'main'])
-        ? 'main'
-        : safeGit(projectRoot, ['rev-parse', '--verify', 'master'])
-          ? 'master'
-          : '';
+
+      const statusRaw = safeGitRaw(wtPath, ['status', '--porcelain=v1', '-z']);
+      const files = new Set<string>(parsePorcelainV1Z(statusRaw));
+
       if (baseBranch && branch !== baseBranch) {
-        const diffOut = safeGit(wtPath, ['diff', '--name-only', `${baseBranch}...HEAD`]);
-        for (const f of diffOut.split(/\r?\n/)) {
-          if (f.trim()) files.add(f.trim());
+        const diffRaw = safeGitRaw(wtPath, ['diff', '--name-only', '-z', `${baseBranch}...HEAD`]);
+        for (const f of diffRaw.split('\0')) {
+          if (f) files.add(f.replace(/\\/g, '/'));
         }
       }
       worktrees.push({ path: wtPath, branch, changedFiles: Array.from(files).sort() });

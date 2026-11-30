@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -252,6 +253,73 @@ fn walk_collect(
     }
 }
 
+
+fn collect_via_git_ls_files(
+    root: &Path,
+    max_depth: usize,
+    focus_paths: &[String],
+    out: &mut Vec<FileEntry>,
+) -> bool {
+    let output = match Command::new("git")
+        .args([
+            "-C",
+            &root.to_string_lossy(),
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        _ => return false,
+    };
+
+    let mut rel_paths: Vec<String> = output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|slice| !slice.is_empty())
+        .map(|slice| String::from_utf8_lossy(slice).replace('\\', "/"))
+        .collect();
+    rel_paths.sort();
+
+    for rel in rel_paths {
+        if out.len() >= 1200 {
+            break;
+        }
+        let depth = rel.matches('/').count();
+        if depth > max_depth {
+            continue;
+        }
+        if rel.split('/').any(|seg| IGNORED_DIRS.contains(&seg)) {
+            continue;
+        }
+        let full_path = root.join(&rel);
+        let ext = full_path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        if !SOURCE_EXTS.contains(&ext) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&full_path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > 512 * 1024 {
+            continue;
+        }
+        let content = fs::read_to_string(&full_path).unwrap_or_default();
+        let line_count = content.lines().count();
+        let symbols = extract_compact_symbols(&rel, &content);
+        let score = score_file(&rel, focus_paths);
+        out.push(FileEntry {
+            rel_path: rel,
+            score,
+            line_count,
+            symbols,
+        });
+    }
+    true
+}
+
 /// 生成 Token 预算受控的仓库结构与符号地图（吸收 atlas 的焦点排序与目录压缩思想）
 pub fn generate_repo_map(
     project_root: &str,
@@ -263,9 +331,11 @@ pub fn generate_repo_map(
     if !root.exists() {
         return format!("[Repo Map Error] Project root not found: {}", project_root);
     }
-    let ignored = load_gitignore_tokens(root);
     let mut entries: Vec<FileEntry> = Vec::new();
-    walk_collect(root, root, 0, max_depth, &ignored, focus_paths, &mut entries);
+    if !collect_via_git_ls_files(root, max_depth, focus_paths, &mut entries) {
+        let ignored = load_gitignore_tokens(root);
+        walk_collect(root, root, 0, max_depth, &ignored, focus_paths, &mut entries);
+    }
 
     let total_files = entries.len();
     entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.rel_path.cmp(&b.rel_path)));

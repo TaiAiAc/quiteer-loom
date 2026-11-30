@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { analyzeFileImpact } from '../src/tools/file-impact.js';
+import {
+  acquireFileLocks,
+  parsePorcelainV1Z,
+  releaseFileLocksDetailed,
+  scanBranchFileOverlaps,
+} from '../src/tools/file-locks.js';
+import {
+  addWorkspaceTodo,
+  deleteWorkspaceTodo,
+  listWorkspaceTodos,
+  updateWorkspaceTodoStatus,
+} from '../src/tools/todos.js';
+import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('Bug 1: deleted todo IDs are never recycled and stale IDs cannot complete new tasks', () => {
+  const proj = makeTempDir('loom-todo-proj-');
+  const cache = makeTempDir('loom-todo-cache-');
+  const ws = new ShadowWorkspace(proj, cache);
+
+  const oldTask = addWorkspaceTodo(ws, { title: '旧任务' });
+  assert.equal(oldTask.id, 'T-01');
+
+  deleteWorkspaceTodo(ws, 'T-01');
+
+  const newTask = addWorkspaceTodo(ws, { title: '新任务' });
+  assert.equal(newTask.id, 'T-02');
+
+  assert.throws(
+    () => updateWorkspaceTodoStatus(ws, 'T-01', 'done'),
+    /not found|already deleted/i,
+  );
+
+  const remaining = listWorkspaceTodos(ws, 'all');
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].id, 'T-02');
+  assert.equal(remaining[0].status, 'pending');
+});
+
+test('Bug 2: worktree overlap radar preserves leading porcelain space across staged & unstaged worktrees', () => {
+  assert.deepEqual(parsePorcelainV1Z(' M alpha.ts\0'), ['alpha.ts']);
+  assert.deepEqual(parsePorcelainV1Z('M  alpha.ts\0'), ['alpha.ts']);
+
+  const root = makeTempDir('loom-wt-main-');
+  const wt2 = makeTempDir('loom-wt-feat-');
+  fs.rmSync(wt2, { recursive: true, force: true });
+
+  const git = (cwd: string, args: string[]) =>
+    execFileSync('git', args, { cwd, stdio: 'pipe', encoding: 'utf8' });
+
+  git(root, ['init', '-b', 'main']);
+  git(root, ['config', 'user.email', 'qa@quiteer.dev']);
+  git(root, ['config', 'user.name', 'Quiteer QA']);
+  fs.writeFileSync(path.join(root, 'alpha.ts'), 'export const a = 1;\n', 'utf8');
+  git(root, ['add', 'alpha.ts']);
+  git(root, ['commit', '-m', 'init']);
+
+  git(root, ['worktree', 'add', '-b', 'feat-b', wt2]);
+
+  // Main worktree: staged edit (M  alpha.ts)
+  fs.writeFileSync(path.join(root, 'alpha.ts'), 'export const a = 2;\n', 'utf8');
+  git(root, ['add', 'alpha.ts']);
+
+  // Second worktree: unstaged edit ( M alpha.ts)
+  fs.writeFileSync(path.join(wt2, 'alpha.ts'), 'export const a = 3;\n', 'utf8');
+
+  const report = scanBranchFileOverlaps(root);
+  assert.equal(report.overlappingFiles.length, 1);
+  assert.equal(report.overlappingFiles[0].file, 'alpha.ts');
+  assert.deepEqual(report.overlappingFiles[0].branches, ['feat-b', 'main']);
+});
+
+test('Bug 3: releaseFileLocksDetailed enforces 3-way semantics when sessionId and file are both given', () => {
+  const proj = makeTempDir('loom-lock-proj-');
+  const cache = makeTempDir('loom-lock-cache-');
+  const ws = new ShadowWorkspace(proj, cache);
+
+  acquireFileLocks(ws, { sessionId: 'A', caller: 'codex', files: ['a.ts', 'b.ts'] });
+  acquireFileLocks(ws, { sessionId: 'B', caller: 'claude-code', files: ['c.ts'] });
+
+  // Both sessionId + file: unlock ONLY a.ts for session A; b.ts stays locked!
+  const res1 = releaseFileLocksDetailed(ws, { sessionId: 'A', file: 'a.ts' });
+  assert.deepEqual(res1.releasedFiles, ['a.ts']);
+  assert.deepEqual(
+    res1.locks.map((l) => `${l.sessionId}:${l.file}`).sort(),
+    ['A:b.ts', 'B:c.ts'],
+  );
+
+  // Wrong sessionId + file: releases nothing
+  const res2 = releaseFileLocksDetailed(ws, { sessionId: 'B', file: 'b.ts' });
+  assert.deepEqual(res2.releasedFiles, []);
+  assert.equal(res2.locks.length, 2);
+
+  // SessionId only: releases all locks of session A
+  const res3 = releaseFileLocksDetailed(ws, { sessionId: 'A' });
+  assert.deepEqual(res3.releasedFiles, ['b.ts']);
+  assert.deepEqual(res3.locks.map((l) => l.file), ['c.ts']);
+});
+
+test('Bug 4: analyzeFileImpact resolves tsconfig paths aliases and warns on unresolved aliases', () => {
+  const proj = makeTempDir('loom-impact-proj-');
+  fs.mkdirSync(path.join(proj, 'src', 'core'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, 'tsconfig.json'),
+    JSON.stringify(
+      {
+        compilerOptions: {
+          baseUrl: '.',
+          paths: { '@core/*': ['src/core/*'] },
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(proj, 'src', 'core', 'alpha.ts'), 'export const alpha = 1;\n', 'utf8');
+  fs.writeFileSync(
+    path.join(proj, 'src', 'use.ts'),
+    "import { alpha } from '@core/alpha';\nimport { x } from '@missing/helper';\nexport const v = alpha + x;\n",
+    'utf8',
+  );
+
+  const res = analyzeFileImpact(proj, 'src/core/alpha.ts');
+  assert.deepEqual(res.importers, ['src/use.ts']);
+  assert.equal(res.incomplete, true);
+  assert.deepEqual(res.unresolvedAliases, ['@missing/helper']);
+  assert.match(res.compactText, /incomplete/i);
+});

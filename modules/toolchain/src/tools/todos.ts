@@ -39,6 +39,11 @@ export interface WorkspaceTodo {
   completedAt?: string;
 }
 
+interface TodoStoreFile {
+  nextSeq: number;
+  items: WorkspaceTodo[];
+}
+
 function todosFilePath(workspace: ShadowWorkspace): string {
   return path.join(workspace.paths.rootDir, 'todos.json');
 }
@@ -70,6 +75,49 @@ function stripHtmlToPlain(html?: string): string | undefined {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return plain || undefined;
+}
+
+function maxTodoSeq(items: WorkspaceTodo[]): number {
+  return items.reduce((max, t) => {
+    const m = t.id.match(/^T-(\d+)$/);
+    return m ? Math.max(max, Number.parseInt(m[1], 10)) : max;
+  }, 0);
+}
+
+/**
+ * 读取待办存储（兼容旧版纯数组 todos.json 与新版 { nextSeq, items } 格式），
+ * 保证 nextSeq 单调递增、删除任务后永不回收旧编号。
+ */
+function readTodoStore(workspace: ShadowWorkspace): TodoStoreFile {
+  const file = todosFilePath(workspace);
+  if (!fs.existsSync(file)) {
+    return { nextSeq: 1, items: [] };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    if (Array.isArray(parsed)) {
+      const items = parsed as WorkspaceTodo[];
+      return { nextSeq: maxTodoSeq(items) + 1, items };
+    }
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as { nextSeq?: unknown; items?: unknown };
+      const items = Array.isArray(obj.items) ? (obj.items as WorkspaceTodo[]) : [];
+      const persistedNext = Number.isInteger(obj.nextSeq) ? Number(obj.nextSeq) : 1;
+      return { nextSeq: Math.max(1, persistedNext, maxTodoSeq(items) + 1), items };
+    }
+  } catch {
+    // fallback below
+  }
+  return { nextSeq: 1, items: [] };
+}
+
+function saveTodoStore(workspace: ShadowWorkspace, store: TodoStoreFile): void {
+  workspace.ensureInitialized();
+  const normalized: TodoStoreFile = {
+    nextSeq: Math.max(1, store.nextSeq, maxTodoSeq(store.items) + 1),
+    items: store.items,
+  };
+  fs.writeFileSync(todosFilePath(workspace), JSON.stringify(normalized, null, 2) + '\n', 'utf8');
 }
 
 function materializeTodoAttachments(
@@ -117,25 +165,11 @@ export function listWorkspaceTodos(
   workspace: ShadowWorkspace,
   statusFilter?: TodoStatus | 'all',
 ): WorkspaceTodo[] {
-  const file = todosFilePath(workspace);
-  let list: WorkspaceTodo[] = [];
-  if (fs.existsSync(file)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (Array.isArray(parsed)) list = parsed as WorkspaceTodo[];
-    } catch {
-      list = [];
-    }
-  }
+  const { items } = readTodoStore(workspace);
   if (!statusFilter || statusFilter === 'all') {
-    return list;
+    return items;
   }
-  return list.filter((t) => t.status === statusFilter);
-}
-
-function saveTodos(workspace: ShadowWorkspace, list: WorkspaceTodo[]): void {
-  workspace.ensureInitialized();
-  fs.writeFileSync(todosFilePath(workspace), JSON.stringify(list, null, 2) + '\n', 'utf8');
+  return items.filter((t) => t.status === statusFilter);
 }
 
 export function addWorkspaceTodo(
@@ -148,18 +182,15 @@ export function addWorkspaceTodo(
     priority?: TodoPriority;
   },
 ): WorkspaceTodo {
-  const list = listWorkspaceTodos(workspace, 'all');
-  const nextNum =
-    list.reduce((max, t) => {
-      const m = t.id.match(/^T-(\d+)$/);
-      return m ? Math.max(max, Number.parseInt(m[1], 10)) : max;
-    }, 0) + 1;
+  const store = readTodoStore(workspace);
+  const assignedSeq = store.nextSeq;
+  store.nextSeq = assignedSeq + 1;
 
   const attachments = materializeTodoAttachments(workspace, input.attachments);
   const plainNote = input.note?.trim() || stripHtmlToPlain(input.contentHtml);
 
   const todo: WorkspaceTodo = {
-    id: `T-${String(nextNum).padStart(2, '0')}`,
+    id: `T-${String(assignedSeq).padStart(2, '0')}`,
     title: input.title.trim(),
     note: plainNote,
     contentHtml: input.contentHtml?.trim() || undefined,
@@ -169,8 +200,8 @@ export function addWorkspaceTodo(
     createdAt: new Date().toISOString(),
   };
 
-  list.unshift(todo);
-  saveTodos(workspace, list);
+  store.items.unshift(todo);
+  saveTodoStore(workspace, store);
   return todo;
 }
 
@@ -179,14 +210,14 @@ export function updateWorkspaceTodoStatus(
   id: string,
   status: TodoStatus,
 ): WorkspaceTodo {
-  const list = listWorkspaceTodos(workspace, 'all');
-  const target = list.find((t) => t.id.toLowerCase() === id.trim().toLowerCase());
+  const store = readTodoStore(workspace);
+  const target = store.items.find((t) => t.id.toLowerCase() === id.trim().toLowerCase());
   if (!target) {
-    throw new Error(`Todo not found: ${id}`);
+    throw new Error(`Todo not found or already deleted: ${id}`);
   }
   target.status = status;
   target.completedAt = status === 'done' ? new Date().toISOString() : undefined;
-  saveTodos(workspace, list);
+  saveTodoStore(workspace, store);
   return target;
 }
 
@@ -203,9 +234,9 @@ export function editWorkspaceTodo(
     status?: TodoStatus;
   },
 ): WorkspaceTodo {
-  const list = listWorkspaceTodos(workspace, 'all');
-  const target = list.find((t) => t.id.toLowerCase() === input.id.trim().toLowerCase());
-  if (!target) throw new Error(`Todo not found: ${input.id}`);
+  const store = readTodoStore(workspace);
+  const target = store.items.find((t) => t.id.toLowerCase() === input.id.trim().toLowerCase());
+  if (!target) throw new Error(`Todo not found or already deleted: ${input.id}`);
   if (typeof input.title === 'string' && input.title.trim()) target.title = input.title.trim();
   if (typeof input.contentHtml === 'string') {
     target.contentHtml = input.contentHtml.trim() || undefined;
@@ -228,16 +259,17 @@ export function editWorkspaceTodo(
     target.status = input.status;
     target.completedAt = input.status === 'done' ? new Date().toISOString() : undefined;
   }
-  saveTodos(workspace, list);
+  saveTodoStore(workspace, store);
   return target;
 }
 
 export function deleteWorkspaceTodo(workspace: ShadowWorkspace, id: string): WorkspaceTodo[] {
-  const list = listWorkspaceTodos(workspace, 'all').filter(
+  const store = readTodoStore(workspace);
+  store.items = store.items.filter(
     (t) => t.id.toLowerCase() !== id.trim().toLowerCase(),
   );
-  saveTodos(workspace, list);
-  return list;
+  saveTodoStore(workspace, store);
+  return store.items;
 }
 
 export function formatTodosCompact(todos: WorkspaceTodo[]): string {
@@ -248,13 +280,10 @@ export function formatTodosCompact(todos: WorkspaceTodo[]): string {
   const lines = [`[Workspace Todos: ${pendingCount} pending / ${todos.length} total]`];
   for (const t of todos) {
     const icon = t.status === 'done' ? 'x' : t.status === 'in-progress' ? '~' : ' ';
-    const prio = t.priority === 'high' ? '[HIGH] ' : '';
-    const note = t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 140)}` : '';
-    const imgs =
-      t.attachments && t.attachments.length > 0
-        ? ' ' + t.attachments.map((a) => `[img: ${a.path}]`).join(' ')
-        : '';
-    lines.push(`- [${icon}] ${t.id} ${prio}${t.title}${note}${imgs}`);
+    const prio = t.priority === 'high' ? ' [P1]' : '';
+    const att = t.attachments && t.attachments.length > 0 ? ` (${t.attachments.length} img)` : '';
+    const note = t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 80)}` : '';
+    lines.push(`- [${icon}] ${t.id}${prio}: ${t.title}${att}${note}`);
   }
   return lines.join('\n');
 }
