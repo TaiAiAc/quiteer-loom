@@ -79,11 +79,26 @@ export interface GetDiagnosticsParams {
   freshTimeoutMs?: number;
 }
 
+/** Freshness of the typecheck data, independent of the diagnostic counts. */
+export type TypecheckFreshness =
+  | { status: 'complete' | 'not_applicable' }
+  | {
+      status: 'not_covered' | 'timeout' | 'checker_exited' | 'checker_unavailable' | 'unverified';
+      detail: string;
+      files?: string[];
+      /** A fresh batch exists, but may not cover every requested file. */
+      diagnosticsCurrent?: boolean;
+      /** Lint errors that still apply when the typecheck data is incomplete. */
+      lintErrorCount?: number;
+    };
+
 export interface GetDiagnosticsResult {
   summary: DiagnosticSummary;
   diagnostics: UnifiedDiagnostic[];
   compactText: string;
   engineStatus: EngineHealthMap;
+  /** Present for fresh requests from daemons that report typecheck coverage. */
+  typecheckFreshness?: TypecheckFreshness;
 }
 
 export interface TriggerLintParams {

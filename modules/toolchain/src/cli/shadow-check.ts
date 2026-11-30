@@ -117,7 +117,23 @@ async function main(): Promise<void> {
       console.error(res.compactText);
     }
 
-    if (res.summary.errorCount > 0) {
+    let errorCount = res.summary.errorCount;
+    if (opts.freshLint) {
+      const freshness = res.typecheckFreshness;
+      if (freshness?.status !== 'complete' && freshness?.status !== 'not_applicable') {
+        const status = freshness?.status ?? 'unverified';
+        const detail = freshness && 'detail' in freshness
+          ? freshness.detail
+          : 'The daemon did not confirm a TypeScript watch cycle covering the save';
+        const files = freshness && 'files' in freshness && freshness.files?.length
+          ? `: ${freshness.files.join(', ')}` : '';
+        console.error(`[shadow-check] Typecheck incomplete (${status}): ${detail}${files}`);
+        if (opts.strict) process.exit(1);
+        if (freshness && 'lintErrorCount' in freshness) errorCount = freshness.lintErrorCount ?? errorCount;
+      }
+    }
+
+    if (errorCount > 0) {
       process.exit(opts.errorExitCode);
     }
     process.exit(0);

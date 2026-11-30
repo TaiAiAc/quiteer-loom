@@ -7,6 +7,7 @@ import type {
   GetDiagnosticsResult,
   TriggerLintParams,
   TriggerLintResult,
+  TypecheckFreshness,
 } from '@shadow/protocol';
 import { ensureShadowOxlintConfig } from '../config/oxlint-migrator.js';
 import { generateShadowTsconfig } from '../config/tsconfig-generator.js';
@@ -15,7 +16,7 @@ import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
 import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
-import { collectTypecheckFreshCutoffMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FreshCycleGate } from '../engines/fresh-cycle-gate.js';
+import { FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
 import { TelemetryTracker } from '../telemetry/tracker.js';
 import { analyzeFileImpact } from '../tools/file-impact.js';
@@ -193,24 +194,24 @@ export class ShadowToolchainDaemon {
     this.ipcServer.register('get_diagnostics', async (rawParams) => {
       const t0 = Date.now();
       const params = (rawParams ?? {}) as GetDiagnosticsParams;
-      if (params.fresh && this.options.enableTypecheck !== false) {
-        const state = this.typecheckEngine?.getState();
-        if (!state || (state.status !== 'disabled' && state.status !== 'error' && state.status !== 'idle')) {
-          const cutoff = collectTypecheckFreshCutoffMs(this.workspace.paths.projectRoot, params.files);
-          if (cutoff > 0) {
-            await this.typecheckCycleGate.waitForCutoff(
-              cutoff,
-              params.freshTimeoutMs ?? DEFAULT_FRESH_WAIT_TIMEOUT_MS,
-            );
-          }
-        }
-      }
+      const checked: TypecheckFreshness | undefined = params.fresh
+        ? await this.typecheckEngine?.getFreshness(params.files, params.freshTimeoutMs) ??
+          { status: 'checker_unavailable', detail: 'TypeScript checking is not enabled' }
+        : undefined;
       const allMatched = this.store.query({
         files: params.files,
         severities: params.severities,
         sources: params.sources,
         maxItems: 0,
       });
+      const typecheckFreshness = checked && 'detail' in checked && !checked.diagnosticsCurrent
+        ? {
+            ...checked,
+            lintErrorCount: allMatched.filter((d) =>
+              d.severity === 'error' && (d.source === 'oxlint' || d.source === 'oxfmt'),
+            ).length,
+          }
+        : checked;
       const maxItems = params.maxItems ?? 100;
       const sliced = maxItems > 0 ? allMatched.slice(0, maxItems) : allMatched;
       const summary = this.store.summarize(allMatched);
@@ -221,8 +222,13 @@ export class ShadowToolchainDaemon {
               totalBeforeTruncation: allMatched.length,
             });
 
+      if (typecheckFreshness && 'detail' in typecheckFreshness && compactText === 'OK: 0 diagnostics') {
+        compactText = `Typecheck incomplete (${typecheckFreshness.status}): ${typecheckFreshness.detail}`;
+      }
+
       // 被动提醒机制：仅在当前 0 错误（Agent 空闲可收尾）且存在工作区待办时，附带 1 行极简提示
-      if (params.includeCompactText !== false && params.caller !== 'desktop' && summary.errorCount === 0) {
+      if (params.includeCompactText !== false && params.caller !== 'desktop' && summary.errorCount === 0 &&
+          (!typecheckFreshness || !('detail' in typecheckFreshness))) {
         const pendingTodos = listWorkspaceTodos(this.workspace, 'pending');
         if (pendingTodos.length > 0) {
           compactText += `\n[Workspace Todos: ${pendingTodos.length} pending — run \`shadow-check todo\` and ask the user if they want to handle them next]`;
@@ -247,6 +253,7 @@ export class ShadowToolchainDaemon {
         summary,
         diagnostics: sliced,
         compactText,
+        ...(typecheckFreshness ? { typecheckFreshness } : {}),
         engineStatus: {
           lint: this.oxlintEngine.getState(),
           typecheck: this.typecheckEngine?.getState() ?? {

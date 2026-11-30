@@ -2,7 +2,7 @@ mod admin_ops;
 mod repo_map;
 
 use shadow_core::ipc::{send_ndjson_request, send_ndjson_request_with_timeout};
-use shadow_core::json::{escape_json_string, parse_json};
+use shadow_core::json::{escape_json_string, parse_json, JsonValue};
 use shadow_core::workspace::resolve_workspace_endpoint;
 use std::collections::HashSet;
 use std::env;
@@ -63,7 +63,7 @@ fn print_agent_help() {
     println!(
         "shadow-check (Quiteer Loom Agent CLI)
 Usage:
-  shadow-check [check] [files...] [--fresh] [--agent <name>] [--project <dir>] [--json]
+  shadow-check [check] [files...] [--fresh] [--strict] [--agent <name>] [--project <dir>] [--json]
   shadow-check context [--agent <name>] [--project <dir>] [--json]
   shadow-check status  [--project <dir>] [--json]
   shadow-check impact <file> [--agent <name>] [--project <dir>]
@@ -1097,11 +1097,6 @@ fn main() -> ExitCode {
     }
 
     let result = parsed.get("result");
-    let error_count = result
-        .and_then(|r| r.get("summary"))
-        .and_then(|s| s.get("errorCount"))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0);
     let diag_count = result
         .and_then(|r| r.get("diagnostics"))
         .and_then(|d| d.as_array())
@@ -1116,11 +1111,67 @@ fn main() -> ExitCode {
         }
     }
 
-    if error_count > 0 {
-        ExitCode::from(opts.error_exit_code)
-    } else {
-        ExitCode::SUCCESS
+    let (code, warning) = check_outcome(result, opts.fresh_lint, opts.strict, opts.error_exit_code);
+    if let Some(warning) = warning {
+        eprintln!("[shadow-check] {}", warning);
     }
+    ExitCode::from(code)
+}
+
+fn check_outcome(
+    result: Option<&JsonValue>,
+    fresh: bool,
+    strict: bool,
+    diagnostic_exit: u8,
+) -> (u8, Option<String>) {
+    let mut errors = result
+        .and_then(|r| r.get("summary"))
+        .and_then(|s| s.get("errorCount"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0);
+    let freshness = result.and_then(|r| r.get("typecheckFreshness"));
+    let warning = if fresh { fresh_warning(freshness) } else { None };
+    if warning.is_some() {
+        if strict {
+            return (1, warning);
+        }
+        // Preserve cached diagnostics in JSON without blocking a Hook on
+        // stale type errors. Old daemons still use their legacy count.
+        if let Some(lint_errors) = freshness
+            .and_then(|f| f.get("lintErrorCount"))
+            .and_then(|n| n.as_u64())
+        {
+            errors = lint_errors;
+        }
+    }
+    (if errors > 0 { diagnostic_exit } else { 0 }, warning)
+}
+
+fn fresh_warning(freshness: Option<&JsonValue>) -> Option<String> {
+    let status = freshness
+        .and_then(|f| f.get("status"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("unverified");
+    if matches!(status, "complete" | "not_applicable") {
+        return None;
+    }
+    let detail = freshness
+        .and_then(|f| f.get("detail"))
+        .and_then(|d| d.as_str())
+        .unwrap_or("The daemon did not confirm a TypeScript watch cycle covering the save");
+    let files = freshness
+        .and_then(|f| f.get("files"))
+        .and_then(|f| f.as_array())
+        .map(|files| {
+            files.iter().filter_map(|f| f.as_str()).collect::<Vec<_>>().join(", ")
+        })
+        .unwrap_or_default();
+    let suffix = if files.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", files)
+    };
+    Some(format!("Typecheck incomplete ({}): {}{}", status, detail, suffix))
 }
 
 fn handle_unreachable(strict: bool, err: &str) -> ExitCode {
@@ -1136,6 +1187,42 @@ fn handle_unreachable(strict: bool, err: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_incomplete_freshness_and_accepts_complete_checks() {
+        for status in ["not_covered", "timeout", "checker_exited"] {
+            let f = parse_json(&format!(
+                r#"{{"status":"{}","detail":"fixture","files":["src/one.ts"]}}"#,
+                status
+            ))
+            .unwrap();
+            let warning = fresh_warning(Some(&f)).unwrap();
+            assert!(warning.contains(status));
+            assert!(warning.contains("src/one.ts"));
+        }
+        assert!(fresh_warning(None).unwrap().contains("unverified"));
+        for status in ["complete", "not_applicable"] {
+            let f = parse_json(&format!(r#"{{"status":"{}"}}"#, status)).unwrap();
+            assert_eq!(fresh_warning(Some(&f)), None);
+        }
+    }
+
+    #[test]
+    fn fresh_exit_policy_retains_real_errors_and_fails_open_on_incomplete_hooks() {
+        let bad = parse_json(r#"{"summary":{"errorCount":1},"typecheckFreshness":{"status":"complete"}}"#).unwrap();
+        let clean = parse_json(r#"{"summary":{"errorCount":0},"typecheckFreshness":{"status":"complete"}}"#).unwrap();
+        let stale = parse_json(r#"{"summary":{"errorCount":1},"typecheckFreshness":{"status":"timeout","lintErrorCount":0}}"#).unwrap();
+        let lint = parse_json(r#"{"summary":{"errorCount":1},"typecheckFreshness":{"status":"timeout","lintErrorCount":1}}"#).unwrap();
+        let legacy = parse_json(r#"{"summary":{"errorCount":0}}"#).unwrap();
+        assert_eq!(check_outcome(Some(&bad), true, true, 2), (2, None));
+        assert_eq!(check_outcome(Some(&clean), true, true, 2), (0, None));
+        assert_eq!(check_outcome(Some(&stale), true, false, 2).0, 0);
+        assert_eq!(check_outcome(Some(&stale), true, true, 2).0, 1);
+        assert_eq!(check_outcome(Some(&lint), true, false, 3).0, 3);
+        assert_eq!(check_outcome(Some(&stale), false, true, 2), (2, None));
+        assert_eq!(check_outcome(Some(&legacy), true, false, 2).0, 0);
+        assert_eq!(check_outcome(Some(&legacy), true, true, 2).0, 1);
+    }
 
     #[test]
     fn extracts_claude_code_hook_file_path() {

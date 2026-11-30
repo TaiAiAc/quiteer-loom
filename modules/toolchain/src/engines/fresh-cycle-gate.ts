@@ -24,6 +24,12 @@ export class FreshCycleGate {
     // In-flight waiters stay parked until a later cycle covers them or they time out.
   }
 
+  /** The bound checker has ended; there is no future cycle to wait for. */
+  public abort(): void {
+    this.reset();
+    for (const waiter of this.waiters.splice(0)) waiter.resolve(false);
+  }
+
   public isCompiling(): boolean {
     return this.compiling;
   }
@@ -95,7 +101,15 @@ export class FreshCycleGate {
 
 export const DEFAULT_FRESH_WAIT_TIMEOUT_MS = 15_000;
 
-const TYPECHECK_FRESH_EXTS = new Set([
+/**
+ * File mtimes/ctimes can be stamped from a coarse kernel clock and lag
+ * Date.now(). Do not reuse a watch cycle when its start and a subsequent
+ * write fall in the same filesystem clock tick. The watcher already debounces
+ * incremental compilation; this margin adds no fixed sleep per check.
+ */
+export const FRESH_FILE_CLOCK_MARGIN_MS = 8;
+
+export const TYPECHECK_FRESH_EXTS = new Set([
   '.ts',
   '.tsx',
   '.mts',
@@ -126,7 +140,8 @@ const FRESH_WALK_IGNORED_DIRS = new Set([
 
 function safeMtimeMs(filePath: string): number {
   try {
-    return fs.statSync(filePath).mtimeMs;
+    const stat = fs.statSync(filePath);
+    return Math.max(stat.mtimeMs, stat.ctimeMs);
   } catch {
     return 0;
   }
