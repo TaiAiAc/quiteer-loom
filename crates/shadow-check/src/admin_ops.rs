@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub fn home_dir() -> PathBuf {
     env::var("HOME")
@@ -163,16 +163,9 @@ fn write_with_bak(path: &Path, content: &str) -> Result<Option<String>, String> 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir failed {}: {}", parent.display(), e))?;
     }
-    let mut bak_path = None;
-    if path.exists() {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let bak = PathBuf::from(format!("{}.bak.{}", path.to_string_lossy(), ts));
-        fs::copy(path, &bak).map_err(|e| format!("backup failed {}: {}", bak.display(), e))?;
-        bak_path = Some(bak.to_string_lossy().to_string());
-    }
+    let bak_path = shadow_core::backup::backup_existing(path)
+        .map_err(|e| format!("backup failed {}: {}", path.display(), e))?
+        .map(|bak| bak.to_string_lossy().into_owned());
     fs::write(path, content).map_err(|e| format!("write failed {}: {}", path.display(), e))?;
     Ok(bak_path)
 }
@@ -657,7 +650,11 @@ pub fn run_list_snapshots(project_root: &str) -> Result<(), String> {
 pub fn run_workspaces(args: &[String]) -> Result<(), String> {
     let reg_path = home_dir().join(".config/quiteer-loom/workspaces.json");
     let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
-    let raw = fs::read_to_string(&reg_path).unwrap_or_else(|_| "[]".to_string());
+    let raw = match fs::read_to_string(&reg_path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "[]".into(),
+        Err(e) => return Err(format!("无法读取工作区列表：{e}")),
+    };
 
     if sub == "list" {
         println!("{}", raw);
@@ -671,7 +668,13 @@ pub fn run_workspaces(args: &[String]) -> Result<(), String> {
             .cloned()
             .or_else(|| abs.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
             .unwrap_or_else(|| "workspace".to_string());
-        let id = format!("ws-{}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+        let entries = parse_json(&raw).map_err(|e| format!("工作区列表无法读取：{e}"))?;
+        let list = entries.as_array().ok_or("工作区列表格式有误")?;
+        if list.iter().any(|ws| ws.get("path").and_then(|p| p.as_str()) == abs.to_str()) {
+            println!("OK: already registered {}", abs.display());
+            return Ok(());
+        }
+        let id = format!("ws-{}", abs.display());
         let entry = format!(
             r#"{{"id":{},"name":{},"path":{},"sources":[]}}"#,
             escape_json_string(&id),
@@ -679,7 +682,7 @@ pub fn run_workspaces(args: &[String]) -> Result<(), String> {
             escape_json_string(&abs.to_string_lossy())
         );
         let trimmed = raw.trim();
-        let updated = if trimmed == "[]" || trimmed.is_empty() {
+        let updated = if list.is_empty() {
             format!("[{}]", entry)
         } else {
             format!("[{},{}", entry, &trimmed[1..])
@@ -762,7 +765,10 @@ mod tests {
         if env::var_os("LOOM_SETUP_TEST_ROOT").is_none() {
             let root = crate::test_workspace::TempDir::new("setup");
             let bin = root.0.join(format!("fixture{}", env::consts::EXE_SUFFIX));
-            fs::copy(env::current_exe().unwrap(), &bin).unwrap();
+            let test_runner = env::current_exe().unwrap();
+            if fs::hard_link(&test_runner, &bin).is_err() {
+                fs::copy(test_runner, &bin).unwrap();
+            }
             let output = Command::new(bin).args(["--exact", TEST_NAME, "--nocapture"])
                 .current_dir(&root.0).env("HOME", &root.0).env("USERPROFILE", &root.0)
                 .env("LOOM_SETUP_TEST_ROOT", &root.0).output().unwrap();
@@ -783,13 +789,17 @@ mod tests {
         fs::create_dir_all(settings.parent().unwrap()).unwrap();
         fs::write(&settings, b"{\"previous\":true}\n").unwrap();
         run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false).unwrap();
+        let first_setup = fs::read(&settings).unwrap();
+        run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false).unwrap();
         let backups: Vec<_> = fs::read_dir(settings.parent().unwrap()).unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.file_name().unwrap().to_string_lossy().strip_prefix("settings.json.bak.")
                 .is_some_and(|ts| ts.parse::<u64>().is_ok()))
             .collect();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(fs::read(&backups[0]).unwrap(), b"{\"previous\":true}\n");
+        assert_eq!(backups.len(), 2);
+        let versions: Vec<_> = backups.iter().map(|p| fs::read(p).unwrap()).collect();
+        assert!(versions.contains(&b"{\"previous\":true}\n".to_vec()));
+        assert!(versions.contains(&first_setup));
         assert!(fs::read_to_string(settings).unwrap().contains("PostToolUse"));
     }
 }

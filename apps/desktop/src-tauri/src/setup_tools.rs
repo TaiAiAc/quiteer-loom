@@ -3,7 +3,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn home_dir() -> PathBuf {
     env::var("HOME")
@@ -116,16 +115,9 @@ pub fn write_agent_config_with_backup(
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
     }
 
-    let mut backup_path: Option<String> = None;
-    if full_path.exists() {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let bak = PathBuf::from(format!("{}.bak.{}", full_path.to_string_lossy(), ts));
-        fs::copy(&full_path, &bak).map_err(|e| format!("创建备份失败: {}", e))?;
-        backup_path = Some(bak.to_string_lossy().to_string());
-    }
+    let backup_path = shadow_core::backup::backup_existing(&full_path)
+        .map_err(|e| format!("创建备份失败: {e}"))?
+        .map(|bak| bak.to_string_lossy().into_owned());
 
     fs::write(&full_path, content).map_err(|e| format!("写入配置文件失败: {}", e))?;
 

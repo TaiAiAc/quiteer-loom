@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createGitSafetySnapshot } from '../src/tools/snapshot.js';
 import { generateRepoMap } from '../src/tools/repo-map.js';
 import { analyzeFileImpact } from '../src/tools/file-impact.js';
 import {
@@ -178,20 +179,20 @@ test('repo map ranks focused paths before its 1200-file scan limit', (t) => {
   const root = makeTempDir('loom-map-focus-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'a-noise'));
-  fs.mkdirSync(path.join(root, 'z-core'));
+  fs.mkdirSync(path.join(root, 'target'));
   for (let i = 0; i < 1200; i++) {
     fs.writeFileSync(path.join(root, 'a-noise', i + '.ts'), '');
   }
-  fs.writeFileSync(path.join(root, 'z-core', 'target.ts'), 'export const target = 1;');
+  fs.writeFileSync(path.join(root, 'target', 'target.ts'), 'export const target = 1;');
 
   function checkFocus() {
-    const map = generateRepoMap(root, { focus: ['z-core'], tokenBudget: 200 });
-    assert.match(map.compactText, /^z-core\/target\.ts \(\d+L\) :: target$/m);
+    const map = generateRepoMap(root, { focus: ['target'], tokenBudget: 200 });
+    assert.match(map.compactText, /^target\/target\.ts \(\d+L\) :: target$/m);
     assert.equal(map.totalFiles, 1200);
   }
   checkFocus();
   execFileSync('git', ['init', '--quiet'], { cwd: root });
-  execFileSync('git', ['add', 'z-core/target.ts'], { cwd: root });
+  execFileSync('git', ['add', 'target/target.ts'], { cwd: root });
   checkFocus();
 });
 
@@ -219,4 +220,27 @@ test('a damaged todo store fails closed for reads and every mutation until resto
   }
   fs.writeFileSync(file, original);
   assert.equal(addWorkspaceTodo(ws, { title: 'after restore' }).id, 'T-02');
+});
+
+test('same-label safety snapshots keep independently readable contents', async t => {
+  const root = makeTempDir('loom-snapshots-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('config', 'user.email', 'qa@example.invalid');
+  git('config', 'user.name', 'QA');
+  const file = path.join(root, 'file');
+  fs.writeFileSync(file, 'initial');
+  git('add', 'file');
+  git('commit', '-qm', 'fixture');
+  t.mock.method(Date, 'now', () => 1800000000000);
+  fs.writeFileSync(file, 'first');
+  const first = await createGitSafetySnapshot(root, 'checkpoint');
+  fs.writeFileSync(file, 'second');
+  const second = await createGitSafetySnapshot(root, 'checkpoint');
+  assert.notEqual(first.refName, second.refName);
+  assert.equal(git('show', first.refName + ':file'), 'first');
+  assert.equal(git('show', second.refName + ':file'), 'second');
+  assert.equal(git('show', 'HEAD:file'), 'initial');
+  assert.equal(git('stash', 'list'), '');
 });

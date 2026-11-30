@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,7 +59,7 @@ function writeWithBackup(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   if (fs.existsSync(filePath)) {
     const ts = Math.floor(Date.now() / 1000);
-    fs.copyFileSync(filePath, `${filePath}.bak.${ts}`);
+    fs.copyFileSync(filePath, `${filePath}.bak.${ts}-${randomUUID()}`, fs.constants.COPYFILE_EXCL);
   }
   fs.writeFileSync(filePath, content, 'utf8');
 }

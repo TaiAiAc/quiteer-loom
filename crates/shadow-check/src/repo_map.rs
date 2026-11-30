@@ -28,9 +28,6 @@ const SOURCE_EXTS: &[&str] = &[
 
 fn load_gitignore_tokens(project_root: &Path) -> HashSet<String> {
     let mut ignored = HashSet::new();
-    for d in IGNORED_DIRS {
-        ignored.insert((*d).to_string());
-    }
     if let Ok(raw) = fs::read_to_string(project_root.join(".gitignore")) {
         for line in raw.lines() {
             let trimmed = line.trim();
@@ -185,12 +182,20 @@ fn score_file(rel_path: &str, focus_paths: &[String]) -> i32 {
     score
 }
 
+// Permit a normally skipped build directory only when the requested path names it.
+fn skip_default_dir(dir: &Path, focus: &[PathBuf]) -> bool {
+    let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    IGNORED_DIRS.contains(&name)
+        && (name == ".git" || !focus.iter().any(|requested| requested.starts_with(dir)))
+}
+
 fn walk_collect(
     root: &Path,
     current: &Path,
     depth: usize,
     max_depth: usize,
     ignored: &HashSet<String>,
+    focus: &[PathBuf],
     out: &mut Vec<String>,
 ) {
     if depth > max_depth {
@@ -216,8 +221,10 @@ fn walk_collect(
             continue;
         }
 
+        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) { continue; }
         if path.is_dir() {
-            walk_collect(root, &path, depth + 1, max_depth, ignored, out);
+            if skip_default_dir(Path::new(&rel), focus) { continue; }
+            walk_collect(root, &path, depth + 1, max_depth, ignored, focus, out);
         } else if is_source_path(&rel) {
             out.push(rel);
         }
@@ -229,7 +236,7 @@ fn is_source_path(rel: &str) -> bool {
         .is_some_and(|ext| SOURCE_EXTS.contains(&ext))
 }
 
-fn collect_via_git_ls_files(root: &Path, max_depth: usize) -> Option<Vec<String>> {
+fn collect_via_git_ls_files(root: &Path, max_depth: usize, focus: &[PathBuf]) -> Option<Vec<String>> {
     let output = Command::new("git").current_dir(root)
         .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
         .output().ok()?;
@@ -240,7 +247,7 @@ fn collect_via_git_ls_files(root: &Path, max_depth: usize) -> Option<Vec<String>
         .map(|bytes| String::from_utf8_lossy(bytes).replace('\\', "/"))
         .filter(|rel| is_source_path(rel)
             && rel.matches('/').count() <= max_depth
-            && !rel.split('/').any(|seg| IGNORED_DIRS.contains(&seg)))
+            && !Path::new(rel).ancestors().skip(1).any(|dir| skip_default_dir(dir, focus)))
         .collect();
     Some(paths)
 }
@@ -256,9 +263,11 @@ pub fn generate_repo_map(
     if !root.exists() {
         return format!("[Repo Map Error] Project root not found: {}", project_root);
     }
-    let paths = collect_via_git_ls_files(root, max_depth).unwrap_or_else(|| {
+    let focus: Vec<PathBuf> = focus_paths.iter()
+        .map(|p| PathBuf::from(p.trim().trim_start_matches("./").replace('\\', "/"))).collect();
+    let paths = collect_via_git_ls_files(root, max_depth, &focus).unwrap_or_else(|| {
         let mut paths = Vec::new();
-        walk_collect(root, root, 0, max_depth, &load_gitignore_tokens(root), &mut paths);
+        walk_collect(root, root, 0, max_depth, &load_gitignore_tokens(root), &focus, &mut paths);
         paths
     });
     let mut ranked: Vec<_> = paths.into_iter()
@@ -448,19 +457,19 @@ mod tests {
         let root = &tmp.0;
         let noise = root.join("a-noise");
         fs::create_dir(&noise).unwrap();
-        fs::create_dir(root.join("z-core")).unwrap();
+        fs::create_dir(root.join("target")).unwrap();
         for n in 0..1200 {
             fs::write(noise.join(format!("{n}.ts")), "").unwrap();
         }
-        fs::write(root.join("z-core/target.ts"), "export const target = 1;").unwrap();
+        fs::write(root.join("target/target.ts"), "export const target = 1;").unwrap();
 
         let check = || {
-            let map = generate_repo_map(root.to_str().unwrap(), &["z-core".into()], 200, 6);
-            assert!(map.lines().any(|line| line.starts_with("z-core/target.ts (")), "{map}");
+            let map = generate_repo_map(root.to_str().unwrap(), &["target".into()], 200, 6);
+            assert!(map.lines().any(|line| line.starts_with("target/target.ts (")), "{map}");
             assert!(map.contains("/1200 files,"));
         };
         check();
-        for args in [vec!["init", "--quiet"], vec!["add", "z-core/target.ts"]] {
+        for args in [vec!["init", "--quiet"], vec!["add", "target/target.ts"]] {
             assert!(Command::new("git").args(args).current_dir(root).status().unwrap().success());
         }
         check();

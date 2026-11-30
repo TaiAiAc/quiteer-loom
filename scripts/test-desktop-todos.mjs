@@ -309,6 +309,55 @@ test('desktop todo form and project isolation', async t => {
     await button('ESC 关闭').click();
   });
 
+  await t.test('document-scoped clipboard images survive closing the page, with and without text', async () => {
+    for (const note of ['', 'caption']) {
+      const label = 'clipboard ' + (note || 'only');
+      await button('+ 新增待办').click();
+      await title.fill(label);
+      const src = await modal.locator('[contenteditable=true]').evaluate((el, note) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        return new Promise(resolve => canvas.toBlob(blob => {
+          const url = URL.createObjectURL(blob);
+          el.focus();
+          document.execCommand('insertHTML', false, '<img src="' + url + '"><p>' + note + '</p>');
+          resolve(url);
+        }, 'image/png'));
+      }, note);
+      await modal.locator('img[src^="data:image/png;base64,"]').waitFor();
+      await save();
+      await modal.waitFor({ state: 'hidden' });
+      await page.evaluate(src => URL.revokeObjectURL(src), src);
+      const persisted = (await items(a)).find(item => item.title === label);
+      assert.match(persisted.contentHtml, /data:image\/png;base64,/);
+      assert.doesNotMatch(persisted.contentHtml, /blob:/);
+      const other = await openTodos();
+      try {
+        await other.locator('.topbar input').fill(a);
+        const saved = other.locator('.todo-row').filter({ hasText: label });
+        assert.equal(await saved.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 1);
+        if (note) assert.match(await saved.innerText(), /caption/);
+      } finally { await other.close(); }
+    }
+    await button('+ 新增待办').click();
+    await title.fill('unreadable clipboard image');
+    const body = modal.locator('[contenteditable=true]');
+    await body.click();
+    await body.evaluate(el => {
+      const url = URL.createObjectURL(new Blob([], { type: 'image/png' }));
+      URL.revokeObjectURL(url);
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/html', '<img src="' + url + '">');
+      el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+    });
+    await modal.getByRole('alert').filter({ hasText: '正文图片无法保存' }).waitFor();
+    assert.ok(await modal.locator('.btn-primary').isDisabled());
+    assert.ok(!(await items(a)).some(item => item.title === 'unreadable clipboard image'));
+    await body.fill('recovered');
+    await save();
+    await modal.waitFor({ state: 'hidden' });
+  });
+
   await t.test('real browser storage quota preserves the previous draft and the unsaved images', async () => {
     await button('+ 新增待办').click();
     await title.fill('saved version');
@@ -406,6 +455,21 @@ test('desktop todo form and project isolation', async t => {
     const file = path.join(daemons.get(b).workspace.paths.rootDir, 'sources.json');
     assert.equal(JSON.parse(await readFile(file, 'utf8'))[0].label, '橙子测试');
     assert.deepEqual(JSON.parse(registry).map(ws => [ws.path, ws.sources.length]), [[b, 1], [a, 0]]);
+    registry = JSON.stringify(JSON.parse(registry).map(ws => ({ ...ws, id: 'ws-legacy' })));
+    await click('待办');
+    await click('工作区配置');
+    const bCard = workspacePage.locator('.task-row').filter({ hasText: b });
+    await bCard.getByRole('button', { name: '移除' }).click();
+    const confirm = workspacePage.getByRole('alertdialog');
+    await confirm.getByText('移除工作区「B」？').waitFor();
+    assert.ok((await confirm.innerText()).includes(b));
+    await confirm.getByRole('button', { name: '取消' }).click();
+    assert.equal(JSON.parse(registry).length, 2);
+    await bCard.getByRole('button', { name: '移除' }).click();
+    await confirm.getByRole('button', { name: '确认移除' }).click();
+    await workspacePage.getByText('A · 外部链接 (0)').waitFor();
+    assert.deepEqual(JSON.parse(registry).map(ws => [ws.path, ws.id]), [[a, 'ws-legacy']]);
+    assert.equal(await input.inputValue(), a);
     await workspacePage.close();
   });
   for (const project of [a, b]) assert.deepEqual(await readdir(project), []);

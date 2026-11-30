@@ -5,6 +5,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
 import StarterKit from '@tiptap/starter-kit';
+import type { Editor } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/vue-3';
 import { onBeforeUnmount, ref, watch } from 'vue';
 import type { TodoAttachmentUpload, WorkspaceTodoItem } from '../composables/useShadowBridge';
@@ -61,7 +62,9 @@ function addImageFiles(files: FileList | File[]): void {
     const reader = new FileReader();
     ++pendingImages.value;
     reader.onloadend = () => {
-      if (session === editorSession) --pendingImages.value;
+      if (session !== editorSession) return;
+      --pendingImages.value;
+      persistDraft();
     };
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
@@ -72,10 +75,59 @@ function addImageFiles(files: FileList | File[]): void {
         dataBase64: dataUrl,
         previewUrl: dataUrl,
       });
-      persistDraft();
     };
     reader.readAsDataURL(file);
   });
+}
+
+// WebKit may insert a document-scoped blob URL directly into contenteditable.
+const inlineReads = new Set<string>();
+const failedInlineReads = new Set<string>();
+const inlineImageError = ref('');
+function captureInlineImages(instance: Editor): void {
+  const sources = new Set<string>();
+  instance.state.doc.descendants(node => {
+    if (node.type.name === 'image' && String(node.attrs.src).startsWith('blob:')) sources.add(node.attrs.src);
+  });
+  for (const src of failedInlineReads) if (!sources.has(src)) failedInlineReads.delete(src);
+  inlineImageError.value = failedInlineReads.size ? '正文图片无法保存，请移除后重新粘贴或上传。' : '';
+  const session = editorSession;
+  for (const src of sources) {
+    if (inlineReads.has(src) || failedInlineReads.has(src)) continue;
+    inlineReads.add(src);
+    ++pendingImages.value;
+    void (async () => {
+      try {
+        const response = await fetch(src);
+        if (!response.ok) throw new Error('无法读取剪贴板图片');
+        const blob = await response.blob();
+        if (!blob.type.startsWith('image/')) throw new Error('剪贴板数据不是图片');
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+        if (session !== editorSession) return;
+        const tr = instance.state.tr;
+        instance.state.doc.descendants((node, pos) => {
+          if (node.type.name === 'image' && node.attrs.src === src) {
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, src: data });
+          }
+        });
+        if (tr.docChanged) instance.view.dispatch(tr.setMeta('addToHistory', false));
+      } catch {
+        if (session === editorSession) failedInlineReads.add(src);
+      } finally {
+        if (session === editorSession) {
+          inlineReads.delete(src);
+          --pendingImages.value;
+          captureInlineImages(instance);
+          persistDraft();
+        }
+      }
+    })();
+  }
 }
 
 const editor = useEditor({
@@ -124,7 +176,8 @@ const editor = useEditor({
       return false;
     },
   },
-  onUpdate() {
+  onUpdate({ editor }) {
+    captureInlineImages(editor);
     persistDraft();
   },
 });
@@ -133,7 +186,8 @@ function persistDraft(): boolean {
   if (!props.open || props.editingTodo) return true;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
-  const empty = !title.value.trim() && !plain && attachments.value.length === 0;
+  if (pendingImages.value || inlineImageError.value) return false;
+  const empty = !title.value.trim() && !plain && attachments.value.length === 0 && !html.includes('<img ');
   try {
     if (empty) {
       localStorage.removeItem(props.draftKey);
@@ -212,7 +266,13 @@ watch(
   ([isOpen]) => {
     ++editorSession;
     pendingImages.value = 0;
-    if (isOpen) hydrateModal();
+    inlineReads.clear();
+    failedInlineReads.clear();
+    inlineImageError.value = '';
+    if (isOpen) {
+      hydrateModal();
+      if (editor.value) captureInlineImages(editor.value);
+    }
   },
   { immediate: true },
 );
@@ -222,13 +282,13 @@ watch([title, priority, status], () => {
 });
 
 function handleSubmit(): void {
-  if (props.saving || pendingImages.value || !title.value.trim()) return;
+  if (props.saving || pendingImages.value || inlineImageError.value || !title.value.trim()) return;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
   emit('submit', {
     title: title.value.trim(),
     note: plain,
-    contentHtml: editor.value?.isEmpty ? '' : html,
+    contentHtml: editor.value?.isEmpty && !html.includes('<img ') ? '' : html,
     priority: priority.value,
     status: status.value,
     attachments: attachments.value.map((a) => ({
@@ -388,6 +448,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <p v-if="inlineImageError" role="alert">{{ inlineImageError }}</p>
         <p v-if="draftError" role="alert">{{ draftError }}</p>
         <p v-if="saveError" role="alert">{{ saveError }}</p>
         <div class="todo-modal-foot">
@@ -427,7 +488,7 @@ onBeforeUnmount(() => {
             <button
               class="btn btn-primary"
               type="button"
-              :disabled="saving || !!pendingImages || !title.trim()"
+              :disabled="saving || !!pendingImages || !!inlineImageError || !title.trim()"
               @click="handleSubmit"
             >
               {{ editingTodo ? '保存修改' : '创建待办 (⌘↵)' }}

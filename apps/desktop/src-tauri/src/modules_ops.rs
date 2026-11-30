@@ -144,11 +144,6 @@ pub fn sync_project_rules(
     targets: Vec<String>,
 ) -> Result<String, String> {
     let mut synced = Vec::new();
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
     for target in targets {
         if !GLOBAL_RULE_TARGETS.contains(&target.as_str()) {
             return Err(format!("安全拦截：仅允许写入用户全局规则目录，禁止写入 {}", target));
@@ -157,10 +152,7 @@ pub fn sync_project_rules(
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("创建全局规则目录失败: {}", e))?;
         }
-        if dest.exists() {
-            let bak = std::path::PathBuf::from(format!("{}.bak.{}", dest.to_string_lossy(), ts));
-            let _ = fs::copy(&dest, &bak);
-        }
+        shadow_core::backup::backup_existing(&dest).map_err(|e| format!("创建备份失败: {e}"))?;
         fs::write(&dest, content).map_err(|e| format!("写入 {} 失败: {}", target, e))?;
         synced.push(escape_json_string(&target));
     }
@@ -215,6 +207,9 @@ pub fn create_safety_snapshot(project_root: &str, label: &str) -> Result<String,
         .output()
         .map_err(|e| format!("创建快照失败: {}", e))?;
 
+    if !stash.status.success() {
+        return Err(format!("创建快照失败: {}", String::from_utf8_lossy(&stash.stderr)));
+    }
     let mut sha = String::from_utf8_lossy(&stash.stdout).trim().to_string();
     if sha.is_empty() {
         // 工作区干净时回退记录当前 HEAD
@@ -230,7 +225,7 @@ pub fn create_safety_snapshot(project_root: &str, label: &str) -> Result<String,
 
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     let clean_label: String = label
         .chars()
@@ -240,7 +235,7 @@ pub fn create_safety_snapshot(project_root: &str, label: &str) -> Result<String,
     let ref_name = format!("refs/quiteer-snapshots/{}-{}", ts, clean_label);
 
     let upd = Command::new("git")
-        .args(["-C", project_root, "update-ref", &ref_name, &sha])
+        .args(["-C", project_root, "update-ref", &ref_name, &sha, ""])
         .status()
         .map_err(|e| format!("写入快照引用失败: {}", e))?;
 

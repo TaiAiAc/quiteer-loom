@@ -739,7 +739,7 @@ const filteredTodos = computed(() => {
 
 // 多工作区配置中心（支持选择目录新增工作区，每个工作区聚合多条飞书/蓝湖/MasterGo 链接及版本号备注）
 const workspaces = ref<RegisteredWorkspace[]>([]);
-const selectedWorkspaceId = ref('');
+const selectedWorkspacePath = ref('');
 const feishuSession = ref<FeishuSessionState>({ loggedIn: false });
 const feishuQrModalOpen = ref(false);
 async function refreshFeishuSession(): Promise<void> {
@@ -807,7 +807,7 @@ const sourceDraft = ref<WorkspaceSourceItem>({
 });
 
 const selectedWorkspace = computed(
-  () => workspaces.value.find((w) => w.id === selectedWorkspaceId.value),
+  () => workspaces.value.find((w) => w.path === selectedWorkspacePath.value),
 );
 const filteredWorkspaceSources = computed(() => {
   const list = selectedWorkspace.value?.sources ?? [];
@@ -835,8 +835,8 @@ async function initWorkspaces(): Promise<void> {
   const saved = await loadWorkspacesRegistry();
   if (version !== registryVersion) return;
   workspaces.value = saved;
-  selectedWorkspaceId.value = (saved.find(ws => ws.path === projectRoot.value)
-    ?? saved.find(ws => ws.id === selectedWorkspaceId.value) ?? (projectRoot.value ? undefined : saved[0]))?.id ?? '';
+  selectedWorkspacePath.value = (saved.find(ws => ws.path === projectRoot.value)
+    ?? saved.find(ws => ws.path === selectedWorkspacePath.value) ?? (projectRoot.value ? undefined : saved[0]))?.path ?? '';
 }
 
 async function selectRegisteredWorkspace(path: string, name?: string): Promise<void> {
@@ -845,44 +845,44 @@ async function selectRegisteredWorkspace(path: string, name?: string): Promise<v
   if (!ws) {
     ws = { id: `ws-${path}`, path, name: name || path.split(/[\\/]/).filter(Boolean).pop() || path, sources: [] };
     workspaces.value.unshift(ws);
-    selectedWorkspaceId.value = ws.id;
+    selectedWorkspacePath.value = ws.path;
     await saveWorkspacesRegistry(workspaces.value);
-  } else selectedWorkspaceId.value = ws.id;
+  } else selectedWorkspacePath.value = ws.path;
 }
 
 watch(projectRoot, path => {
-  selectedWorkspaceId.value = workspaces.value.find(ws => ws.path === path)?.id ?? '';
+  selectedWorkspacePath.value = workspaces.value.find(ws => ws.path === path)?.path ?? '';
 }, { flush: 'sync' });
 
-watch(selectedWorkspaceId, () => { sourceFormOpen.value = false; }, { flush: 'sync' });
+watch(selectedWorkspacePath, () => { sourceFormOpen.value = false; }, { flush: 'sync' });
 
 function activateWorkspace(ws: RegisteredWorkspace): void {
   projectRoot.value = ws.path;
   localStorage.setItem('quiteer_last_project', ws.path);
-  selectedWorkspaceId.value = ws.id;
+  selectedWorkspacePath.value = ws.path;
   showToast(`已切换当前激活工作区：${ws.name}`);
   void connectAndStart();
   void refreshShieldState();
 }
 
-async function handleDeleteWorkspace(id: string): Promise<void> {
-  const target = workspaces.value.find((w) => w.id === id);
+async function handleDeleteWorkspace(target: RegisteredWorkspace): Promise<void> {
   requestConfirm({
-    title: `移除工作区「${target?.name ?? id}」？`,
-    message: '仅移除工作区列表及已关联的外部链接配置，不会删除你电脑上的任何代码文件。',
+    title: `移除工作区「${target.name}」？`,
+    message: `移除目录 ${target.path} 的工作区登记及关联链接。宿主目录和待办将保留。`,
     confirmLabel: '确认移除',
     danger: true,
     onConfirm: async () => {
-      workspaces.value = workspaces.value.filter((w) => w.id !== id);
-      if (selectedWorkspaceId.value === id) {
-        selectedWorkspaceId.value = workspaces.value[0]?.id ?? '';
+      const remaining = workspaces.value.filter((w) => w.path !== target.path);
+      await saveWorkspacesRegistry(remaining);
+      workspaces.value = remaining;
+      if (selectedWorkspacePath.value === target.path) {
+        selectedWorkspacePath.value = workspaces.value[0]?.path ?? '';
       }
-      if (target && projectRoot.value === target.path) {
+      if (projectRoot.value === target.path) {
         projectRoot.value = workspaces.value[0]?.path ?? '';
-        if (projectRoot.value) localStorage.setItem('quiteer_last_project', projectRoot.value);
+        if (projectRoot.value) void connectAndStart();
         else localStorage.removeItem('quiteer_last_project');
       }
-      await saveWorkspacesRegistry(workspaces.value);
       showToast('已移除该工作区配置');
     },
   });
@@ -1665,11 +1665,11 @@ onUnmounted(() => {
             </div>
             <div
               v-for="ws in workspaces"
-              :key="ws.id"
+              :key="ws.path"
               class="task-row"
-              :class="{ active: selectedWorkspace?.id === ws.id }"
+              :class="{ active: selectedWorkspace?.path === ws.path }"
               style="cursor: pointer"
-              @click="selectedWorkspaceId = ws.id"
+              @click="selectedWorkspacePath = ws.path"
             >
               <div class="task-row-top">
                 <strong>{{ ws.name }}</strong>
@@ -1680,7 +1680,7 @@ onUnmounted(() => {
               <div class="task-row-meta mono" style="word-break: break-all">{{ ws.path }}</div>
               <div class="header-actions" style="margin-top: 6px">
                 <button v-if="projectRoot !== ws.path" class="btn btn-sm" type="button" @click.stop="activateWorkspace(ws)">设为当前</button>
-                <button class="btn btn-sm" type="button" @click.stop="handleDeleteWorkspace(ws.id)">移除</button>
+                <button class="btn btn-sm" type="button" @click.stop="handleDeleteWorkspace(ws)">移除</button>
               </div>
             </div>
           </div>

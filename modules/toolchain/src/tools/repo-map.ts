@@ -37,7 +37,7 @@ const SOURCE_EXTS = new Set([
 ]);
 
 function loadGitignoreSet(projectRoot: string): Set<string> {
-  const ignored = new Set(DEFAULT_IGNORED_DIRS);
+  const ignored = new Set<string>();
   const gitignorePath = path.join(projectRoot, '.gitignore');
   if (fs.existsSync(gitignorePath)) {
     try {
@@ -150,10 +150,17 @@ export function generateRepoMap(projectRoot: string, opts: RepoMapOptions = {}):
   const maxDepth = Math.max(1, opts.maxDepth ?? 6);
   const candidates: { relPath: string; score: number }[] = [];
 
+  const focusDirs = focus.map(f => f.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''));
+  function skipDefaultDir(dir: string): boolean {
+    return DEFAULT_IGNORED_DIRS.has(path.posix.basename(dir)) &&
+      !focusDirs.some(f => f === dir || f.startsWith(dir + '/'));
+  }
+
   function addCandidate(relPath: string): void {
     if (!SOURCE_EXTS.has(path.extname(relPath).toLowerCase())) return;
     const parts = relPath.split('/');
-    if (parts.length - 1 > maxDepth || parts.some(p => p.startsWith('.') || DEFAULT_IGNORED_DIRS.has(p))) return;
+    if (parts.length - 1 > maxDepth || parts.some(p => p.startsWith('.')) ||
+        parts.slice(0, -1).some((_, i) => skipDefaultDir(parts.slice(0, i + 1).join('/')))) return;
     candidates.push({ relPath, score: scorePath(relPath, focus) });
   }
 
@@ -176,7 +183,9 @@ export function generateRepoMap(projectRoot: string, opts: RepoMapOptions = {}):
         const fullPath = path.join(dir, item.name);
         const relPath = path.relative(projectRoot, fullPath).split(path.sep).join('/');
         if (item.name.startsWith('.') || ignored.has(item.name) || ignored.has(relPath)) continue;
-        if (item.isDirectory()) walk(fullPath, depth + 1);
+        if (item.isDirectory()) {
+          if (!skipDefaultDir(relPath)) walk(fullPath, depth + 1);
+        }
         else if (item.isFile()) addCandidate(relPath);
       }
     }
