@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AgentTaskPacket, DaemonHealthResult, GetDiagnosticsResult, QuiteerPluginManifest, TaskPacketListItem, TelemetrySnapshot } from '@shadow/protocol';
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   createSafetySnapshot,
   detectInstalledAgents,
@@ -74,7 +74,7 @@ import { runShadowEngine, type ShadowEngineAction } from './composables/useShado
 import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
 import ModalLayer from './components/ModalLayer.vue';
-import TodoComposerModal from './components/TodoComposerModal.vue';
+const TodoComposerModal = defineAsyncComponent(() => import('./components/TodoComposerModal.vue'));
 
 const urlParams = new URLSearchParams(window.location.search);
 const popoutModuleId = ref<string | null>(urlParams.get('popout'));
@@ -165,7 +165,6 @@ function copyBatchDispatch(): void {
   );
 }
 
-const avatarFailed = ref(false);
 const loading = ref(false);
 const errorMsg = ref<string | null>(null);
 const copiedKey = ref<string | null>(null);
@@ -248,6 +247,8 @@ function toggleDarkMode(): void {
   localStorage.setItem('quiteer-loom:theme', darkMode.value ? 'dark' : 'light');
 }
 const selfCheck = ref<StartupSelfCheckResult | null>(null);
+const selfCheckError = ref('');
+const checkingStartup = ref(false);
 const confirmDialog = ref<{
   open: boolean;
   title: string;
@@ -296,8 +297,18 @@ async function confirmHideMain(): Promise<void> {
 }
 
 async function triggerSelfCheck(manual = false): Promise<void> {
-  selfCheck.value = await runStartupSelfCheck();
-  if (manual) showToast(`启动自检完成：${selfCheck.value.items.filter((i) => i.ok).length}/${selfCheck.value.items.length} 项通过`);
+  if (!isTauriRuntime() || checkingStartup.value) return;
+  checkingStartup.value = true;
+  try {
+    selfCheck.value = await runStartupSelfCheck();
+    selfCheckError.value = '';
+    if (manual) showToast(`启动自检完成：${selfCheck.value.items.filter(i => i.ok).length}/${selfCheck.value.items.length} 项通过`);
+  } catch (err) {
+    selfCheck.value = null;
+    selfCheckError.value = `无法读取启动自检结果：${String(err)}`;
+  } finally {
+    checkingStartup.value = false;
+  }
 }
 const integrationToggles = ref<typeof DEFAULT_AGENT_BUNDLE_OPTIONS>({ ...DEFAULT_AGENT_BUNDLE_OPTIONS });
 const enabledIntegrationCount = computed(
@@ -1197,9 +1208,10 @@ onUnmounted(() => {
 
 <template>
   <div class="shell" :class="{ 'shell-popout': Boolean(popoutModuleId) }">
+    <a class="skip-content" href="#workspace-content">跳到工作区内容</a>
     <aside v-if="!popoutModuleId" class="sidebar">
       <div class="brand">
-        <svg class="brand-logo" viewBox="0 0 40 40" aria-label="Quiteer Loom Logo">
+        <svg class="brand-logo" viewBox="0 0 40 40" aria-hidden="true">
           <rect width="40" height="40" rx="10" fill="#F4F6F5" stroke="#E5E8E6" />
           <circle cx="21.5" cy="20.5" r="9.5" fill="none" stroke="#B7E1C8" stroke-width="3.6" />
           <line x1="25" y1="24" x2="31" y2="30" stroke="#2F855A" stroke-width="3.6" stroke-linecap="round" />
@@ -1207,17 +1219,17 @@ onUnmounted(() => {
           <line x1="22.5" y1="22" x2="28.5" y2="28" stroke="#141715" stroke-width="3.6" stroke-linecap="round" />
         </svg>
         <div>
-          <div class="brand-title">Quiteer Loom</div>
+          <div class="brand-title" translate="no">Quiteer Loom</div>
           <div class="brand-sub">
-            <span class="mini-dot" :class="{ muted: !health }" />
-            {{ isTauriRuntime() ? 'Desktop · 托盘常驻' : 'UI Preview' }}
+            {{ isTauriRuntime() ? '桌面工作台' : '工作台预览' }}
           </div>
         </div>
       </div>
 
       <nav class="nav" aria-label="主导航">
-        <button v-for="group in navigation" :key="group.title" class="nav-item"
-          :class="{ active: selectedGroup === group }" @click="switchTab(group.tabs[0][0])">
+        <button v-for="group in navigation" :key="group.title" class="nav-item" type="button"
+          :class="{ active: selectedGroup === group }" :aria-current="selectedGroup === group ? 'true' : undefined" @click="switchTab(group.tabs[0][0])">
+          <span class="nav-mark" :class="'mark-' + group.tabs[0][0]" aria-hidden="true"></span>
           {{ group.title }}
         </button>
       </nav>
@@ -1239,43 +1251,37 @@ onUnmounted(() => {
         </button>
 
         <div class="profile-card">
-          <img
-            v-if="!avatarFailed"
-            src="https://github.com/TaiAiAc.png"
-            alt="Quiteer Avatar"
-            class="avatar"
-            @error="avatarFailed = true"
-          />
-          <div v-else class="avatar avatar-fallback">Q</div>
           <div class="profile-info">
-            <div class="profile-name">Quiteer</div>
-            <div class="profile-sub">零污染 · 宿主严格只读</div>
+            <div class="profile-name">本地影子工作区</div>
+            <div class="profile-sub">缓存与项目源码分开存放</div>
           </div>
         </div>
       </div>
     </aside>
 
-    <main class="main">
+    <main class="main" id="workspace-content" tabindex="-1">
       <header v-if="popoutModuleId" class="topbar popout-topbar">
         <div class="detail-left">
           <span class="mini-dot" />
-          <span class="card-title">Quiteer Loom · {{ currentDetailTitle }}（独立窗口）</span>
+          <h1 class="detail-title">{{ currentDetailTitle }} · 独立窗口</h1>
         </div>
         <button class="btn btn-soft" @click="handleDockBack">↙ 回归主窗口</button>
       </header>
 
       <header v-else class="topbar">
+        <label for="project-path" class="project-label">项目目录</label>
         <input
+          id="project-path" name="project-path" autocomplete="off" :spellcheck="false"
           v-model="projectRoot"
           class="project-input"
-          placeholder="未选择项目 — 点击「选择目录」或粘贴本地项目绝对路径"
+          placeholder="粘贴本地项目的绝对路径…"
           @keyup.enter="connectAndStart"
         />
         <button class="btn btn-soft" type="button" title="打开系统目录选择器选择本地项目" @click="openDirectoryPicker(true)">
           选择目录
         </button>
         <button class="btn btn-primary" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
-          {{ loading ? '启动中...' : health ? '刷新同步' : '一键启动并连接' }}
+          {{ loading ? '启动中…' : health ? '刷新同步' : '一键启动并连接' }}
         </button>
         <button v-if="health" class="btn" title="停止当前项目后台守护进程" @click="stopCurrentDaemon">
           停止
@@ -1292,7 +1298,7 @@ onUnmounted(() => {
       <div v-if="!popoutModuleId && activeTab !== 'overview'" class="detail-bar">
         <div class="detail-left">
           <button class="btn" @click="switchTab('overview')">← 返回总览</button>
-          <span class="detail-title">{{ currentDetailTitle }}</span>
+          <h1 class="detail-title">{{ currentDetailTitle }}</h1>
         </div>
         <button
           class="btn btn-soft"
@@ -1304,10 +1310,17 @@ onUnmounted(() => {
       </div>
 
       <!-- 主窗口总览首页（干净网格卡片入口） -->
-      <section v-if="activeTab === 'overview'" class="content">
-        <div v-if="selfCheck" class="card" style="padding: 10px 14px; margin-bottom: 12px">
+      <section v-if="activeTab === 'overview'" class="content overview">
+        <header class="overview-heading">
+          <h1>{{ popoutModuleId ? '工作台' : '总览' }}</h1>
+          <span class="connection-state"><i class="mini-dot" :class="{ muted: !health }" aria-hidden="true" />
+            {{ health ? '守护进程已连接' : loading ? '连接中…' : '守护进程未连接' }}
+          </span>
+        </header>
+        <div v-if="selfCheck || selfCheckError" class="card startup-check" :aria-busy="checkingStartup">
           <div class="header-actions" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
-            <div class="header-actions" style="flex-wrap: wrap; gap: 6px">
+            <p v-if="selfCheckError" role="alert">{{ selfCheckError }}</p>
+            <div v-else-if="selfCheck" class="header-actions">
               <span class="pill" :class="selfCheck.ok ? 'pill-green' : 'pill-muted'">
                 {{ selfCheck.ok ? '启动自检通过' : '启动自检有提醒' }} ({{ selfCheck.items.filter((i) => i.ok).length }}/{{ selfCheck.items.length }})
               </span>
@@ -1315,15 +1328,16 @@ onUnmounted(() => {
                 {{ item.ok ? '✓' : '!' }} {{ item.label }}
               </span>
             </div>
-            <button class="btn btn-sm" type="button" @click="triggerSelfCheck(true)">重新自检</button>
+            <button class="btn btn-sm" type="button" :disabled="checkingStartup" @click="triggerSelfCheck(true)">重新自检</button>
           </div>
         </div>
-        <div class="tip-banner tip-sage">
-          <div class="tip-title">让你的 Agent 使用 Quiteer Loom</div>
-          <div class="tip-body">
-            在桌面端整理项目资料和待办。接入后，Agent 可以在自己的工作流里查询待办、获取代码诊断。
+        <div class="project-brief">
+          <div>
+            <h2>{{ projectRoot.trim() ? '当前项目' : '连接你的本地项目' }}</h2>
+            <p v-if="projectRoot.trim()" class="project-location">{{ projectRoot }}</p>
+            <p v-else>在顶部选择项目目录，即可查看待办、运行诊断和启动开发服务。</p>
           </div>
-          <button class="btn btn-primary btn-sm" type="button" @click="switchTab('setup')">一键接入 AI 工具</button>
+          <button class="btn btn-soft" type="button" @click="switchTab('setup')">一键接入 AI 工具</button>
         </div>
 
         <div v-if="projectRoot.trim()" class="stats-grid">
@@ -1350,6 +1364,7 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <h2 class="overview-section-title">工具目录</h2>
         <div class="hub-grid">
           <button
             v-for="mod in DESKTOP_MODULES"
@@ -1363,18 +1378,10 @@ onUnmounted(() => {
               <span v-else class="pill pill-muted">{{ mod.badge }}</span>
             </div>
             <div class="hub-card-desc">{{ mod.description }}</div>
-            <div class="hub-card-foot">进入详情页 →</div>
+
           </button>
 
-          <button class="hub-card" @click="switchTab('setup')">
-            <div class="hub-card-top">
-              <span class="card-title">一键接入 AI 工具</span>
-              <span v-if="poppedModules.includes('setup')" class="pill pill-green">独立窗口中 ↗</span>
-              <span v-else class="pill pill-green">4 端零配置</span>
-            </div>
-            <div class="hub-card-desc">自动探测 Claude Code / 反重力 / Codex / Cursor，带 .bak 备份一键写入与黄金套装勾选。</div>
-            <div class="hub-card-foot">进入详情页 →</div>
-          </button>
+
         </div>
       </section>
 
@@ -1557,7 +1564,7 @@ onUnmounted(() => {
             <div class="header-actions">
               <span class="pill" :class="health ? 'pill-green' : 'pill-muted'">{{ health ? '已连接' : loading ? '连接中' : '未连接' }}</span>
               <button class="btn btn-primary btn-sm" type="button" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
-                {{ loading ? '启动中...' : health ? '重新同步' : '启动守护进程' }}
+                {{ loading ? '启动中…' : health ? '重新同步' : '启动守护进程' }}
               </button>
               <button v-if="health" class="btn btn-sm" type="button" :disabled="scanning" @click="runLintNow">增量 Lint</button>
               <button v-if="health" class="btn btn-sm" type="button" @click="stopCurrentDaemon">停止</button>
@@ -1643,7 +1650,7 @@ onUnmounted(() => {
             <div class="confirm-dialog" style="text-align: center" role="dialog" aria-modal="true">
               <div class="confirm-title">使用飞书 App 扫码登录</div>
               <div class="confirm-body">扫码授权后自动通过本地回调保存登录态至 <code>~/.config/quiteer-loom/secrets/</code> 并自动续期，全程无需手填 App Secret。</div>
-              <div style="width: 168px; height: 168px; margin: 0 auto 14px; border: 1px solid #e5e8e6; border-radius: 12px; display: grid; place-items: center; background: #fafbfa; font-size: 12px; color: #2f855a">
+              <div style="width: 168px; height: 168px; margin: 0 auto 14px; border: 1px solid #e5e8e6; border-radius: 12px; display: grid; place-items: center; background: var(--bg-code); font-size: 12px; color: var(--sage-text)">
                 飞书 OAuth 扫码区<br/>127.0.0.1:41928
               </div>
               <div class="confirm-actions" style="justify-content: center">
@@ -1668,16 +1675,16 @@ onUnmounted(() => {
               :key="ws.path"
               class="task-row"
               :class="{ active: selectedWorkspace?.path === ws.path }"
-              style="cursor: pointer"
-              @click="selectedWorkspacePath = ws.path"
             >
-              <div class="task-row-top">
-                <strong>{{ ws.name }}</strong>
+              <button class="workspace-select" type="button" :aria-pressed="selectedWorkspacePath === ws.path"
+                @click="selectedWorkspacePath = ws.path">
+                <span class="task-row-top"><strong>{{ ws.name }}</strong>
                 <span class="pill" :class="projectRoot === ws.path ? 'pill-green' : 'pill-muted'">
                   {{ projectRoot === ws.path ? '当前激活' : `${ws.sources.length} 链接` }}
                 </span>
-              </div>
-              <div class="task-row-meta mono" style="word-break: break-all">{{ ws.path }}</div>
+                </span>
+                <span class="task-row-meta mono">{{ ws.path }}</span>
+              </button>
               <div class="header-actions" style="margin-top: 6px">
                 <button v-if="projectRoot !== ws.path" class="btn btn-sm" type="button" @click.stop="activateWorkspace(ws)">设为当前</button>
                 <button class="btn btn-sm" type="button" @click.stop="handleDeleteWorkspace(ws)">移除</button>
@@ -1701,20 +1708,20 @@ onUnmounted(() => {
               <button class="btn btn-sm" :class="{ 'btn-primary': sourceKindFilter === 'mastergo' }" @click="sourceKindFilter = 'mastergo'">MasterGo</button>
             </div>
 
-            <div v-if="sourceFormOpen" class="card" style="background: #fafbfa; margin-bottom: 12px">
+            <div v-if="sourceFormOpen" class="card" style="background: var(--bg-code); margin-bottom: 12px">
               <div class="header-actions" style="flex-wrap: wrap; gap: 8px; margin-bottom: 8px">
-                <select v-model="sourceDraft.kind" class="ver-select" @change="sourceDraft.pluginId = defaultPluginForKind(sourceDraft.kind)">
+                <select v-model="sourceDraft.kind" aria-label="链接类型" name="kind" class="ver-select" @change="sourceDraft.pluginId = defaultPluginForKind(sourceDraft.kind)">
                   <option value="feishu-table">飞书表格 / Bug 表</option>
                   <option value="lanhu">蓝湖原型</option>
                   <option value="mastergo">MasterGo 设计稿</option>
                   <option value="custom">自定义</option>
                 </select>
-                <input v-model="sourceDraft.label" class="project-input" style="flex: 1; min-width: 140px" placeholder="链接名称（如：2.4.0 结算页原型）" />
-                <input v-model="sourceDraft.releaseVersion" class="project-input" style="max-width: 130px" placeholder="版本号备注 (v2.4.0)" />
-                <input v-model="sourceDraft.alias" class="project-input" style="max-width: 140px" placeholder="短别名 (lanhu-240)" />
+                <input v-model="sourceDraft.label" aria-label="链接名称" name="label" class="project-input" style="flex: 1; min-width: 140px" placeholder="链接名称（如：2.4.0 结算页原型）" />
+                <input v-model="sourceDraft.releaseVersion" aria-label="版本号备注" name="releaseVersion" class="project-input" style="max-width: 130px" placeholder="版本号备注 (v2.4.0)" />
+                <input v-model="sourceDraft.alias" aria-label="短别名" name="alias" class="project-input" style="max-width: 140px" placeholder="短别名 (lanhu-240)" />
               </div>
               <div class="header-actions" style="flex-wrap: wrap; gap: 8px">
-                <input v-model="sourceDraft.url" class="project-input" style="flex: 1; min-width: 240px" placeholder="粘贴飞书表格 / 蓝湖项目 / MasterGo 页面完整链接..." />
+                <input v-model="sourceDraft.url" aria-label="完整链接" name="url" class="project-input" style="flex: 1; min-width: 240px" placeholder="粘贴飞书表格 / 蓝湖项目 / MasterGo 页面完整链接..." />
                 <button class="btn btn-primary btn-sm" type="button" @click="handleSaveSource">保存链接</button>
                 <button class="btn btn-sm" type="button" @click="sourceFormOpen = false">取消</button>
               </div>
@@ -1766,13 +1773,13 @@ onUnmounted(() => {
               <button class="btn btn-sm" :class="{ 'btn-primary': todoFilter === 'pending' }" @click="todoFilter = 'pending'">待处理 ({{ pendingTodoCount }})</button>
               <button class="btn btn-sm" :class="{ 'btn-primary': todoFilter === 'done' }" @click="todoFilter = 'done'">已完成</button>
             </div>
-            <input v-model="todoSearch" class="project-input" style="max-width: 220px" placeholder="搜索待办..." />
+            <input v-model="todoSearch" aria-label="搜索待办" name="todoSearch" class="project-input" style="max-width: 220px" placeholder="搜索待办…" />
           </div>
 
           <div v-if="todoReadError" class="empty-hint" role="alert">{{ todoReadError }}</div>
           <div v-else-if="filteredTodos.length === 0" class="empty-hint">当前筛选条件下暂无待办，点左上角「+ 新增待办」录入</div>
           <div v-for="t in filteredTodos" :key="t.id" class="todo-row">
-            <button class="btn btn-sm" @click="handleToggleTodoStatus(t)">
+            <button class="btn btn-sm" :aria-label="(t.status === 'done' ? '恢复待办：' : '完成待办：') + t.title" @click="handleToggleTodoStatus(t)">
               {{ t.status === 'done' ? '✓' : '○' }}
             </button>
             <div style="flex: 1; min-width: 0">
@@ -1785,7 +1792,9 @@ onUnmounted(() => {
               <div v-else-if="t.note" class="todo-rich-body">{{ t.note }}</div>
               <div v-if="t.attachments && t.attachments.length > 0" class="att-strip">
                 <div v-for="att in t.attachments" :key="att.id" class="att-thumb">
-                  <img v-if="att.previewUrl" :src="att.previewUrl" :alt="att.name" @click="lightboxSrc = att.previewUrl" />
+                  <button v-if="att.previewUrl" type="button" class="preview-thumb" :aria-label="'预览 ' + att.name" @click="lightboxSrc = att.previewUrl">
+                    <img :src="att.previewUrl" :alt="att.name" width="72" height="54" />
+                  </button>
                   <span v-else class="att-path-chip" :title="att.path">🖼 {{ att.name }}</span>
                 </div>
               </div>
@@ -1811,7 +1820,10 @@ onUnmounted(() => {
         />
 
         <ModalLayer v-if="lightboxSrc" class="lightbox-mask" aria-label="预览截图" @dismiss="lightboxSrc = null">
-          <img :src="lightboxSrc" class="lightbox-img" alt="预览截图" @click="lightboxSrc = null" />
+          <button class="preview-thumb zoom-out" type="button" aria-label="收起截图" @click="lightboxSrc = null">
+            <img :src="lightboxSrc" class="lightbox-img" alt="预览截图" />
+          </button>
+          <button class="btn lightbox-close" type="button" autofocus @click="lightboxSrc = null">关闭预览</button>
         </ModalLayer>
       </section>
 
@@ -1891,7 +1903,7 @@ onUnmounted(() => {
                   <button class="btn btn-sm" :class="{ 'btn-primary': taskViewMode === 'list' }" @click="taskViewMode = 'list'">列表</button>
                   <button class="btn btn-sm" :class="{ 'btn-primary': taskViewMode === 'raw' }" @click="taskViewMode = 'raw'">纯文本</button>
                 </div>
-                <input v-model="taskSearch" class="project-input" style="max-width: 220px" placeholder="筛选任务条目..." />
+                <input v-model="taskSearch" aria-label="筛选任务" name="taskSearch" class="project-input" style="max-width: 220px" placeholder="筛选任务条目…" />
               </div>
               <pre v-if="taskViewMode === 'raw'" class="code-box">{{ selectedTask.compactText }}</pre>
               <div v-else>
@@ -2021,7 +2033,7 @@ onUnmounted(() => {
             <button class="btn btn-sm" type="button" @click="refreshGitSafety">刷新快照与 Worktree</button>
           </div>
           <div class="header-actions" style="gap: 8px; flex-wrap: wrap">
-            <input v-model="snapshotLabel" class="project-input" style="max-width: 280px" placeholder="快照标签（如 before-refactor）" />
+            <input v-model="snapshotLabel" aria-label="快照标签" name="snapshotLabel" class="project-input" style="max-width: 280px" placeholder="快照标签（如 before-refactor）" />
             <button class="btn btn-primary btn-sm" type="button" :disabled="!projectRoot.trim()" @click="handleCreateSnapshot">
               立即打安全快照
             </button>
@@ -2135,6 +2147,7 @@ onUnmounted(() => {
                 :class="{ on: integrationToggles[item.key] }"
                 type="button"
                 role="switch"
+                :aria-label="item.label"
                 :aria-checked="integrationToggles[item.key]"
                 @click="toggleIntegration(item.key)"
               >
@@ -2197,10 +2210,12 @@ onUnmounted(() => {
       </section>
     </main>
 
-    <transition name="toast-fade">
-      <div v-if="toastMessage" class="toast">{{ toastMessage }}</div>
-    </transition>
-  
+    <div class="toast-region" role="status" aria-live="polite">
+      <transition name="toast-fade">
+        <div v-if="toastMessage" class="toast">{{ toastMessage }}</div>
+      </transition>
+    </div>
+
     <Teleport to="body">
       <ModalLayer v-if="trayHintOpen" class="todo-modal-mask" role="alertdialog" aria-labelledby="tray-title" @dismiss="trayHintOpen = false">
         <div class="card">
@@ -2213,7 +2228,7 @@ onUnmounted(() => {
         </div>
       </ModalLayer>
       <ModalLayer v-if="directoryPicker" class="todo-modal-mask" aria-labelledby="directory-title" @dismiss="directoryPicker = null">
-        <form class="card" @submit.prevent="confirmDirectory">
+        <form class="card" novalidate @submit.prevent="confirmDirectory">
           <h3 id="directory-title">选择工作区目录</h3>
           <label>完整目录路径
             <input v-model="directoryPicker.path" class="project-input" autofocus placeholder="输入或粘贴绝对路径" />

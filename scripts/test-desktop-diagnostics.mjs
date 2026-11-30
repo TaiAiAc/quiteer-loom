@@ -130,3 +130,32 @@ test('main-window close explains the tray before requesting a native hide', asyn
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await page.evaluate(() => window.hideCalls), 1);
 });
+
+test('overview only reports startup checks returned by the native bridge', async t => {
+  const server = await preview({ root: 'apps/desktop', preview: { host: '127.0.0.1', port: 0 } });
+  t.after(() => server.close());
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle' });
+  assert.equal(await page.locator('.startup-check').count(), 0);
+  await page.addInitScript(() => {
+    let attempts = 0;
+    window.__TAURI_INTERNALS__ = {
+      transformCallback() { return 0; },
+      async invoke(command) {
+        if (command === 'run_startup_self_check') {
+          if (++attempts === 1) throw new Error('IPC unavailable');
+          return JSON.stringify({ ok: true, items: [{ id: 'cli', label: 'CLI', ok: true, detail: '就绪' }] });
+        }
+        if (command === 'read_workspaces_registry') return '[]';
+        return '{}';
+      },
+    };
+  });
+  await page.reload();
+  await page.getByRole('alert').filter({ hasText: 'IPC unavailable' }).waitFor();
+  assert.equal(await page.getByText('启动自检通过', { exact: false }).count(), 0);
+  await page.getByRole('button', { name: '重新自检' }).click();
+  await page.getByText('启动自检通过 (1/1)').waitFor();
+});

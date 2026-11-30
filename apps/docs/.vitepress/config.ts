@@ -8,6 +8,15 @@ export default defineConfig({
   lastUpdated: true,
   themeConfig: {
     logo: '/logo.svg',
+    outline: { label: '本页目录', level: 2 },
+    docFooter: { prev: '上一篇', next: '下一篇' },
+    lastUpdated: { text: '最近更新' },
+    darkModeSwitchLabel: '外观',
+    lightModeSwitchTitle: '切换浅色模式',
+    darkModeSwitchTitle: '切换夜间模式',
+    sidebarMenuLabel: '文档目录',
+    returnToTopLabel: '回到顶部',
+    skipToContentLabel: '跳到正文',
     nav: [
       { text: '工作原理', link: '/guide/architecture' },
       { text: 'Harness 配合', link: '/guide/harness-workflow' },

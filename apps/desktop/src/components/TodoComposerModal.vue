@@ -146,6 +146,9 @@ const editor = useEditor({
   editorProps: {
     attributes: {
       class: 'tiptap-prosemirror',
+      role: 'textbox',
+      'aria-label': '待办正文',
+      'aria-multiline': 'true',
     },
     handlePaste(_view, event) {
       const items = event.clipboardData?.items;
@@ -340,7 +343,7 @@ onBeforeUnmount(() => {
 
         <input
           v-model="title"
-          class="todo-modal-title-input"
+          class="todo-modal-title-input" aria-label="待办标题" name="todo-title"
           placeholder="输入待办标题（例如：修复设置页低分辨率下弹窗层级遮挡）"
           autofocus
         />
@@ -443,8 +446,10 @@ onBeforeUnmount(() => {
 
         <div v-if="attachments.length > 0" class="att-strip modal-att-strip">
           <div v-for="(att, idx) in attachments" :key="idx" class="att-thumb">
-            <img :src="att.previewUrl" :alt="att.name" @click="emit('previewImage', att.previewUrl)" />
-            <button class="att-rm" type="button" @click="attachments.splice(idx, 1); persistDraft()">×</button>
+            <button class="preview-thumb" type="button" :aria-label="'预览 ' + att.name" @click="emit('previewImage', att.previewUrl)">
+              <img :src="att.previewUrl" :alt="att.name" width="72" height="54" />
+            </button>
+            <button class="att-rm" type="button" :aria-label="'移除附件 ' + att.name" @click="attachments.splice(idx, 1); persistDraft()">×</button>
           </div>
         </div>
 

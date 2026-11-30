@@ -808,29 +808,13 @@ export interface StartupSelfCheckResult {
 }
 
 export async function runStartupSelfCheck(): Promise<StartupSelfCheckResult> {
-  const checkedAt = new Date().toLocaleTimeString();
-  if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const parsed = JSON.parse(await invoke<string>('run_startup_self_check')) as {
-        ok: boolean;
-        items: StartupSelfCheckItem[];
-      };
-      return { ok: parsed.ok, checkedAt, items: parsed.items };
-    } catch {
-      // fallback
-    }
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { ok, items } = JSON.parse(await invoke<string>('run_startup_self_check'));
+  if (typeof ok !== 'boolean' || !Array.isArray(items) || !items.length ||
+      !items.every(item => item && typeof item.ok === 'boolean' && typeof item.label === 'string')) {
+    throw new Error('自检返回了无效结果');
   }
-  return {
-    ok: true,
-    checkedAt,
-    items: [
-      { id: 'cli', label: 'Rust shadow-check', ok: true, detail: 'Sidecar 就绪' },
-      { id: 'toolchain', label: '内置守护进程与 Oxlint', ok: true, detail: '已随包内置' },
-      { id: 'cache', label: '影子缓存可写性', ok: true, detail: '~/.cache/shadow-toolchain 可写' },
-      { id: 'runners', label: '外部运行器 (npx/uvx)', ok: true, detail: 'npx=就绪, uvx=按需' },
-    ],
-  };
+  return { ok, items, checkedAt: new Date().toLocaleTimeString() };
 }
 
 

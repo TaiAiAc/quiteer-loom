@@ -15,6 +15,14 @@ Quiteer Loom 不是另一个接管编码的 AI 编辑器，而是**纯被 Harnes
 2. **绝不绑架 Harness 进程**：不包装或劫持 Codex / Antigravity 终端，所有交互严格通过标准 PostToolUse Hook、CLI 子命令或 MCP stdio 协议完成。
 3. **零预置业务厂商与零强制依赖**：仓库内不含飞书/MasterGo/蓝湖硬编码实现，全部通过 `~/.config/quiteer-loom/plugins/` 外挂加载；密钥单独存于 `~/.config/quiteer-loom/secrets/`（`0600` 权限）；不使用 Vitest。
 
+## 安装命令行 {#install-cli}
+
+在 macOS 或 Linux 安装 `shadow-check`：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh | bash
+```
+
 ## 本地首次构建与启动
 
 ```bash
