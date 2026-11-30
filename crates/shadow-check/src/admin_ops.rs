@@ -422,23 +422,7 @@ pub fn run_daemon(project_root: &str, args: &[String]) -> Result<(), String> {
     let action = args.first().map(|s| s.as_str()).unwrap_or("status");
     let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
 
-    let mut script_candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(d) = exe.parent() {
-            script_candidates.push(d.join("resources/toolchain/dist/cli/daemon-cli.js"));
-            script_candidates.push(d.join("../Resources/resources/toolchain/dist/cli/daemon-cli.js"));
-            script_candidates.push(d.join("../Resources/toolchain/dist/cli/daemon-cli.js"));
-        }
-    }
-    if let Ok(mut cur) = env::current_dir() {
-        for _ in 0..5 {
-            script_candidates.push(cur.join("modules/toolchain/dist/cli/daemon-cli.js"));
-            if !cur.pop() {
-                break;
-            }
-        }
-    }
-    let daemon_script = script_candidates.into_iter().find(|p| p.exists());
+    let daemon_script = resolve_toolchain_script("dist/cli/daemon-cli.js");
 
     if action == "start" {
         let mut cmd = if let Some(script) = daemon_script {

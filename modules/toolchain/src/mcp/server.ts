@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { AgentCaller, ProjectContextSummary } from '@shadow/protocol';
@@ -398,6 +401,17 @@ async function main(): Promise<void> {
   await server.connect(transport);
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'))) {
+function isMainModule(entry: string | undefined): boolean {
+  if (!entry) return false;
+  if (pathToFileURL(resolve(entry)).href === import.meta.url) return true;
+  try {
+    // npm bin links can point to the same module through a different path.
+    return pathToFileURL(realpathSync(entry)).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(process.argv[1])) {
   void main();
 }
