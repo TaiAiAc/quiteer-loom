@@ -84,7 +84,14 @@ export class ShadowWorkspace {
     const canonicalRoot = resolveCanonicalPath(projectRoot);
     const projectHash = computeProjectHash(canonicalRoot);
     const baseDir = resolveCacheBaseDir(cacheBaseDir);
-    const rootDir = path.join(baseDir, projectHash);
+    // Resolve existing ancestors too when the requested cache has not been created yet.
+    let ancestor = baseDir;
+    while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
+    const rootDir = path.join(fs.realpathSync(ancestor), path.relative(ancestor, baseDir), projectHash);
+    const rel = path.relative(canonicalRoot, resolveCanonicalPath(rootDir));
+    if (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)) {
+      throw new Error('Shadow cache must be outside the host project.');
+    }
 
     const socketPath =
       process.platform === 'win32'

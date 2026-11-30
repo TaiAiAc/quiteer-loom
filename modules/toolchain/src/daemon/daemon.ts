@@ -1,3 +1,5 @@
+import lockfile from 'proper-lockfile';
+import { ShadowRunner } from '../engines/shadow-runner.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -78,6 +80,8 @@ export class ShadowToolchainDaemon {
   public readonly workspace: ShadowWorkspace;
   public readonly store: DiagnosticsStore;
   public readonly telemetry: TelemetryTracker;
+  private jobs!: ShadowRunner;
+  private unlock?: () => Promise<void>;
   private readonly options: DaemonOptions;
   private readonly ipcServer: IpcServer;
   private readonly oxlintEngine: OxlintEngine;
@@ -106,9 +110,21 @@ export class ShadowToolchainDaemon {
       return this.getHealth();
     }
 
+    fs.mkdirSync(this.workspace.paths.rootDir, {recursive: true});
+    this.unlock = await lockfile.lock(this.workspace.paths.rootDir);
+    try {
+      return await this.startOwned();
+    } catch (err) {
+      if (this.running) await this.stop();
+      else await this.unlock();
+      throw err;
+    }
+  }
+
+  private async startOwned(): Promise<DaemonHealthResult> {
+    this.jobs = new ShadowRunner(this.workspace.paths);
     this.startedAt = Date.now();
     this.workspace.ensureInitialized();
-    this.workspace.writePid(process.pid);
 
     if (this.options.enableLint !== false) {
       await ensureShadowOxlintConfig(this.workspace);
@@ -122,6 +138,7 @@ export class ShadowToolchainDaemon {
 
     await this.ipcServer.start();
     this.running = true;
+    this.workspace.writePid(process.pid);
 
     if (this.options.enableLint !== false) {
       this.oxlintEngine.start();
@@ -162,10 +179,13 @@ export class ShadowToolchainDaemon {
       this.watcherClose = null;
     }
 
+    await this.jobs.shutdown();
     this.oxlintEngine.stop();
     this.typecheckEngine?.stop();
     await this.ipcServer.stop();
     this.workspace.clearPid();
+    await this.unlock?.();
+    this.unlock = undefined;
   }
 
   public getHealth(): DaemonHealthResult {
@@ -755,21 +775,12 @@ export class ShadowToolchainDaemon {
       return this.telemetry.getSnapshot(summary.errorCount);
     });
 
-    this.ipcServer.register('run_shadow_build', () => ({
-      implemented: false,
-      phase: 'Phase 2',
-      shadowBuildDir: this.workspace.paths.buildDir,
-      message: 'Shadow Build (vite.shadow.mjs / electron-vite) is scheduled for Phase 2.',
-    }));
-
-    this.ipcServer.register('get_runtime_logs', () => ({
-      implemented: false,
-      phase: 'Phase 3',
-      shadowRuntimeDir: this.workspace.paths.runtimeDir,
-      message: 'Shadow Dev runtime ring-buffer logs are scheduled for Phase 3.',
-    }));
-
-    this.ipcServer.register('shutdown', () => {
+    this.ipcServer.register('run_shadow_build', p => this.jobs.build((p as { mode?: string })?.mode));
+    this.ipcServer.register('start_shadow_dev', () => this.jobs.start());
+    this.ipcServer.register('stop_shadow_dev', () => this.jobs.stop());
+    this.ipcServer.register('get_runtime_logs', p => this.jobs.logs((p as { lines?: number })?.lines));
+    this.ipcServer.register('shutdown', async () => {
+      await this.jobs.shutdown();
       setImmediate(() => {
         void this.stop();
       });

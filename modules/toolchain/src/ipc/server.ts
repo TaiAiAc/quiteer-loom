@@ -27,7 +27,13 @@ export class IpcServer {
       fs.mkdirSync(path.dirname(this.socketPath), { recursive: true });
       // 清理上次异常退出遗留的陈旧 socket 文件
       if (fs.existsSync(this.socketPath)) {
-        fs.rmSync(this.socketPath, { force: true });
+        if (!fs.lstatSync(this.socketPath).isSocket()) throw new Error('IPC path already exists');
+        await new Promise<void>((resolve, reject) => {
+          const probe = net.createConnection(this.socketPath);
+          probe.once('connect', () => { probe.destroy(); reject(new Error('Daemon already listening')); });
+          probe.once('error', err => (err as NodeJS.ErrnoException).code === 'ECONNREFUSED' ? resolve() : reject(err));
+        });
+        fs.unlinkSync(this.socketPath);
       }
     }
 
@@ -51,13 +57,7 @@ export class IpcServer {
       srv.close(() => resolve());
     });
 
-    if (process.platform !== 'win32') {
-      try {
-        fs.rmSync(this.socketPath, { force: true });
-      } catch {
-        // ignore
-      }
-    }
+
   }
 
   private handleConnection(socket: net.Socket): void {

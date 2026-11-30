@@ -1,6 +1,6 @@
 use shadow_core::json::escape_json_string;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -304,6 +304,11 @@ const ALLOWED_SKILL_SOURCES: [&str; 8] = [
 
 const BUILTIN_QUITEER_SKILL_MD: &str = include_str!("../../../../skills/quiteer-shadow/SKILL.md");
 
+fn skill_workspace(project_root: &str) -> PathBuf {
+    let ep = shadow_core::workspace::resolve_workspace_endpoint(project_root, None);
+    shadow_core::workspace::resolve_cache_base_dir(None).join(ep.project_hash).join("skills")
+}
+
 pub fn install_curated_skill(
     project_root: &str,
     source: &str,
@@ -369,9 +374,17 @@ pub fn install_curated_skill(
 
     let mut command = Command::new(npx);
     command.args(&args);
-    if !node_skill || !global_scope || Path::new(project_root).is_dir() {
-        command.current_dir(project_root);
+    let work = skill_workspace(project_root);
+    let parent = work.ancestors().find(|p| p.exists())
+        .ok_or_else(|| "无效的影子缓存路径".to_string())?;
+    let resolved = parent.canonicalize().map_err(|e| e.to_string())?
+        .join(work.strip_prefix(parent).map_err(|e| e.to_string())?);
+    if !project_root.trim().is_empty() && Path::new(project_root).canonicalize()
+        .is_ok_and(|host| resolved.starts_with(host)) {
+        return Err("影子缓存必须位于宿主项目之外".into());
     }
+    fs::create_dir_all(&resolved).map_err(|e| e.to_string())?;
+    command.current_dir(resolved);
     let out = command.output()
         .map_err(|e| format!("调用 npx skills add 失败: {}", e))?;
 
@@ -406,7 +419,10 @@ pub fn list_installed_skills(project_root: &str) -> String {
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string());
 
+    let shadow = skill_workspace(project_root);
     let dirs = [
+        shadow.join(".agents/skills"),
+        shadow.join(".claude/skills"),
         Path::new(project_root).join(".agents/skills"),
         Path::new(project_root).join(".claude/skills"),
         Path::new(&home).join(".gemini/config/skills"),

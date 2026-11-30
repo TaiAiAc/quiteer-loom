@@ -215,7 +215,7 @@ pub fn ensure_daemon_started(
         .map_err(|e| format!("拉起后台守护进程失败 ({}): {}", cmd, e))?;
 
     if let Ok(mut map) = state.children.lock() {
-        map.insert(ep.project_hash.clone(), child);
+        map.insert(ep.socket_path.clone(), child);
     }
 
     // 轮询等待 IPC 端点就绪（最多 2.5s）
@@ -239,13 +239,11 @@ pub fn stop_managed_daemon(state: &ManagedDaemons, project_root: &str) -> Result
         r#"{{"id":{},"method":"shutdown"}}"#,
         escape_json_string(&next_id("stop"))
     );
-    let _ = send_ndjson_request(&ep.socket_path, &req);
-
+    if is_daemon_alive(&ep.socket_path) {
+        shadow_core::ipc::send_ndjson_request_with_timeout(&ep.socket_path, &req, 10_000)?;
+    }
     if let Ok(mut map) = state.children.lock() {
-        if let Some(mut child) = map.remove(&ep.project_hash) {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        if let Some(child) = map.remove(&ep.socket_path) { reap(child); }
     }
 
     Ok(format!(
@@ -254,11 +252,21 @@ pub fn stop_managed_daemon(state: &ManagedDaemons, project_root: &str) -> Result
     ))
 }
 
+fn reap(mut child: Child) {
+    for _ in 0..40 {
+        if matches!(child.try_wait(), Ok(Some(_))) { return; }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 pub fn stop_all_managed_daemons(state: &ManagedDaemons) {
     if let Ok(mut map) = state.children.lock() {
-        for (_, mut child) in map.drain() {
-            let _ = child.kill();
-            let _ = child.wait();
+        for (socket, child) in map.drain() {
+            let _ = shadow_core::ipc::send_ndjson_request_with_timeout(
+                &socket, r#"{"id":"desktop-exit","method":"shutdown"}"#, 10_000);
+            reap(child);
         }
     }
 }

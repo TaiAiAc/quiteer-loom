@@ -35,7 +35,7 @@ export function createShadowMcpServer(
 
   const server = new McpServer({
     name: 'quiteer-loom-toolchain',
-    version: '0.1.1',
+    version: '0.2.0',
   });
 
   // 1. 核心诊断查询接口
@@ -369,10 +369,20 @@ export function createShadowMcpServer(
     'Run an isolated shadow build into the shadow cache directory (Phase 2).',
     { mode: z.string().optional() },
     async ({ mode }) => {
-      const res = await client.call('run_shadow_build', { mode, caller });
+      const res = await client.call('run_shadow_build', { mode, caller }, 310_000);
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     },
   );
+
+  for (const [method, description] of [
+    ['start_shadow_dev', 'Start the isolated project development server and return its loopback URL.'],
+    ['stop_shadow_dev', 'Stop the development server and its child processes.'],
+  ] as const) {
+    server.tool(method, description, {}, async () => {
+      const result = await client.call(method, { caller }, 70_000);
+      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+    });
+  }
 
   server.tool(
     'get_runtime_logs',

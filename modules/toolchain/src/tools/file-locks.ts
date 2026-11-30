@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
@@ -54,25 +55,28 @@ function normalizeRelFile(projectRoot: string, rawFile: string): string {
 function readRawLocks(workspace: ShadowWorkspace): FileLeaseLock[] {
   const file = locksFilePath(workspace);
   if (!fs.existsSync(file)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!Array.isArray(parsed)) return [];
-    const now = Date.now();
-    return (parsed as FileLeaseLock[]).filter((l) => l && l.file && Number(l.expiresAt) > now);
-  } catch {
-    return [];
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!Array.isArray(parsed) || !parsed.every(lock => lock && typeof lock.file === 'string'
+    && typeof lock.sessionId === 'string' && Number.isFinite(lock.expiresAt))) {
+    throw new Error('Invalid lock store: ' + file);
   }
+  return parsed.filter(lock => lock.expiresAt > Date.now());
 }
 
 function writeRawLocks(workspace: ShadowWorkspace, locks: FileLeaseLock[]): void {
-  workspace.ensureInitialized();
-  fs.writeFileSync(locksFilePath(workspace), JSON.stringify(locks, null, 2) + '\n', 'utf8');
+  const file = locksFilePath(workspace);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(locks) + '\n', { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 export function listActiveFileLocks(workspace: ShadowWorkspace): FileLeaseLock[] {
-  const active = readRawLocks(workspace);
-  writeRawLocks(workspace, active);
-  return active;
+  return readRawLocks(workspace);
 }
 
 export function checkFileLockConflicts(

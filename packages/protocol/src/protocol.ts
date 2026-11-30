@@ -45,6 +45,8 @@ export type IpcMethod =
   | 'release_file_locks'
   | 'scan_branch_overlaps'
   | 'run_shadow_build'
+  | 'start_shadow_dev'
+  | 'stop_shadow_dev'
   | 'get_runtime_logs'
   | 'shutdown';
 

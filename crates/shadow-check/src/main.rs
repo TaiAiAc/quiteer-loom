@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(PartialEq, Eq)]
 enum Subcommand {
+    Build,
+    Dev,
     Check,
     Context,
     Status,
@@ -60,6 +62,7 @@ struct CliOptions {
 }
 
 fn print_agent_help() {
+    println!("Shadow engines: shadow-check build | dev start | dev logs | dev stop [--project DIR] [--json]");
     println!(
         "shadow-check (Quiteer Loom Agent CLI)
 Usage:
@@ -127,6 +130,8 @@ fn parse_cli_args() -> CliOptions {
 
     if let Some(first) = args.first() {
         match first.as_str() {
+            "build" => { subcommand = Subcommand::Build; i = 1; }
+            "dev" => { subcommand = Subcommand::Dev; i = 1; }
             "check" => {
                 subcommand = Subcommand::Check;
                 i = 1;
@@ -657,7 +662,8 @@ fn main() -> ExitCode {
             );
             if let Ok(raw) = send_ndjson_request(&ep.socket_path, &req) {
                 if let Ok(v) = parse_json(&raw) {
-                    if v.get("result").and_then(|r| r.get("ok")).and_then(|b| b.as_bool()) == Some(false) {
+                    if v.get("result").and_then(|r| r.get("ok")).and_then(|b| b.as_bool()) != Some(true) {
+                        if v.get("error").is_some() { eprintln!("Lock acquisition failed: {}", raw); }
                         if let Some(msg) = v.get("result").and_then(|r| r.get("compactText")).and_then(|s| s.as_str()) {
                             eprintln!("{}", msg);
                         }
@@ -858,6 +864,35 @@ fn main() -> ExitCode {
 
     let endpoint = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
 
+    if matches!(opts.subcommand, Subcommand::Build | Subcommand::Dev) {
+        let method = match (&opts.subcommand, opts.files.as_slice()) {
+            (Subcommand::Build, []) => "run_shadow_build",
+            (Subcommand::Dev, [action]) if action == "start" => "start_shadow_dev",
+            (Subcommand::Dev, [action]) if action == "logs" => "get_runtime_logs",
+            (Subcommand::Dev, [action]) if action == "stop" => "stop_shadow_dev",
+            _ => { eprintln!("Usage: shadow-check build | dev start|logs|stop"); return ExitCode::from(1); }
+        };
+        if matches!(method, "run_shadow_build" | "start_shadow_dev") {
+            admin_ops::ensure_daemon_with_cache(&opts.project_root, opts.cache_dir.as_deref());
+        }
+        let req = format!(r#"{{"id":"shadow","method":"{}"}}"#, method);
+        match send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 310_000) {
+            Ok(raw) => {
+                if opts.json_output { println!("{}", raw); }
+                if let Ok(v) = parse_json(&raw) {
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                        if !opts.json_output {
+                            println!("{}", v.get("result").and_then(|r| r.get("compactText")).and_then(|s| s.as_str()).unwrap_or(&raw));
+                        }
+                        return ExitCode::SUCCESS;
+                    }
+                }
+                if !opts.json_output { eprintln!("{}", raw); }
+            }
+            Err(err) => eprintln!("Shadow daemon: {}", err)
+        }
+        return ExitCode::from(1);
+    }
     if opts.subcommand == Subcommand::Status {
         return run_status_cmd(&endpoint.socket_path, opts.json_output);
     }

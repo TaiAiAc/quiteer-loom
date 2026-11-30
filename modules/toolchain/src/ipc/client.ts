@@ -27,7 +27,7 @@ export class IpcClient {
     this.timeoutMs = options.timeoutMs ?? 2_000;
   }
 
-  public async call<R = unknown, P = unknown>(method: IpcMethod, params?: P): Promise<R> {
+  public async call<R = unknown, P = unknown>(method: IpcMethod, params?: P, timeoutMs = this.timeoutMs): Promise<R> {
     const req: IpcRequest<P> = {
       id: crypto.randomUUID(),
       method,
@@ -50,8 +50,8 @@ export class IpcClient {
       };
 
       const timer = setTimeout(() => {
-        finish(() => reject(new Error(`IPC request '${method}' timed out after ${this.timeoutMs}ms`)));
-      }, this.timeoutMs);
+        finish(() => reject(new Error(`IPC request '${method}' timed out after ${timeoutMs}ms`)));
+      }, timeoutMs);
 
       socket.on('connect', () => {
         socket.write(`${JSON.stringify(req)}\n`);
@@ -105,6 +105,6 @@ export class IpcClient {
   }
 
   public shutdown(): Promise<{ stopping: boolean }> {
-    return this.call<{ stopping: boolean }>('shutdown');
+    return this.call<{ stopping: boolean }>('shutdown', undefined, 10_000);
   }
 }

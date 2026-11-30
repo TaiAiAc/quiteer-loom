@@ -1,7 +1,7 @@
 {
   "id": "quiteer-plugin-feishu-tables",
   "name": "飞书表格汇聚",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "kind": "custom",
   "description": "拉取飞书多维表格（Bitable）或普通电子表格（Sheets），自动下载鉴权截图去重归档并汇总为版本化 Agent 任务包（支持自建应用与个人 OAuth 双鉴权，默认自建应用）",
   "entry": "./src/cli.mjs",
