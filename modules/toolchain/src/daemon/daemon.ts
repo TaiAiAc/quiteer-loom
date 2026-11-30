@@ -264,9 +264,9 @@ export class ShadowToolchainDaemon {
       const res: TriggerLintResult = await this.oxlintEngine.lintFiles(params.files);
       const summary = this.store.summarize();
       if (params.caller !== 'desktop') {
-        if (res.scannedFiles.length > 0) {
+        if (params.sessionId && res.scannedFiles.length > 0) {
           acquireFileLocks(this.workspace, {
-            sessionId: (params as { sessionId?: string }).sessionId || params.caller || 'hook-cli',
+            sessionId: params.sessionId,
             caller: params.caller ?? 'hook-cli',
             files: res.scannedFiles,
           });

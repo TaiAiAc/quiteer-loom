@@ -412,9 +412,19 @@ fn encode_string_array(items: &[String]) -> String {
     format!("[{}]", escaped.join(","))
 }
 
+fn hook_session_id() -> Option<String> {
+    ["SHADOW_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_SESSION_ID"]
+        .iter()
+        .filter_map(|key| env::var(key).ok())
+        .find(|id| !id.is_empty())
+}
+
 fn build_trigger_lint_req(files: &[String], caller: &str) -> String {
+    let session = hook_session_id()
+        .map(|id| format!(r#","sessionId":{}"#, escape_json_string(&id)))
+        .unwrap_or_default();
     format!(
-        r#"{{"id":{},"method":"trigger_lint","params":{{"files":{},"caller":{}}}}}"#,
+        r#"{{"id":{},"method":"trigger_lint","params":{{"files":{},"caller":{}{session}}}}}"#,
         escape_json_string(&make_request_id("lint")),
         encode_string_array(files),
         escape_json_string(caller)
@@ -641,10 +651,7 @@ fn main() -> ExitCode {
         // v0.2.0 跨会话文件互斥锁校验：若目标文件被其他活跃会话锁定，毫秒级硬拦截（退出码 2）
         let target_files = extract_files_from_hook_payload(&stdin_buf);
         if !target_files.is_empty() {
-            let session_id = env::var("SHADOW_SESSION_ID")
-                .or_else(|_| env::var("CODEX_THREAD_ID"))
-                .or_else(|_| env::var("CLAUDE_SESSION_ID"))
-                .unwrap_or_else(|_| opts.caller.clone());
+            let session_id = hook_session_id().unwrap_or_else(|| opts.caller.clone());
             let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
             let req = format!(
                 r#"{{"id":{},"method":"acquire_file_locks","params":{{"sessionId":{},"caller":{},"files":{}}}}}"#,
@@ -1177,5 +1184,27 @@ mod tests {
             Some(true)
         );
         assert!(parsed.get("params").and_then(|p| p.get("files")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod test_workspace {
+    use std::{env, fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+
+    pub struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub fn new(name: &str) -> Self {
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let path = env::temp_dir().join(format!("loom-{name}-{}-{stamp}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }

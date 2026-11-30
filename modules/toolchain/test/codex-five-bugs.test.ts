@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { generateRepoMap } from '../src/tools/repo-map.js';
 import { analyzeFileImpact } from '../src/tools/file-impact.js';
 import {
   acquireFileLocks,
@@ -136,4 +137,16 @@ test('Bug 4: analyzeFileImpact resolves tsconfig paths aliases and warns on unre
   assert.equal(res.incomplete, true);
   assert.deepEqual(res.unresolvedAliases, ['@missing/helper']);
   assert.match(res.compactText, /incomplete/i);
+});
+
+test('MCP repo map respects Git ignore rules for untracked generated files', (t) => {
+  const root = makeTempDir('loom-mcp-map-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '--quiet'], { cwd: root });
+  fs.writeFileSync(path.join(root, '.gitignore'), '*.generated.ts\n');
+  fs.writeFileSync(path.join(root, 'api.generated.ts'), 'export const ignored = 1;');
+  fs.writeFileSync(path.join(root, 'api.ts'), 'export const visible = 1;');
+  const { compactText } = generateRepoMap(root);
+  assert.match(compactText, /api\.ts/);
+  assert.doesNotMatch(compactText, /api\.generated\.ts/);
 });

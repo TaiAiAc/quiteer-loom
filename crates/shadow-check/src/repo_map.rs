@@ -495,3 +495,23 @@ pub fn skim_file_skeleton(project_root: &str, file_arg: &str) -> Result<String, 
         out.join("\n")
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_map_excludes_ignored_generated_typescript() {
+        let root = crate::test_workspace::TempDir::new("map");
+        let dir = &root.0;
+        assert!(std::process::Command::new("git").args(["init", "--quiet"])
+            .current_dir(dir).status().unwrap().success());
+        fs::write(dir.join(".gitignore"), "*.generated.ts\n").unwrap();
+        fs::write(dir.join("api.generated.ts"), "export const generated = 1;").unwrap();
+        fs::write(dir.join("api.ts"), "export const keep = 1;").unwrap();
+
+        let map = generate_repo_map(dir.to_str().unwrap(), &[], 1000, 5);
+        assert!(map.contains("api.ts"), "{map}");
+        assert!(!map.contains("api.generated.ts"), "{map}");
+    }
+}

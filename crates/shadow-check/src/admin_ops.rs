@@ -758,3 +758,47 @@ pub fn run_feishu(args: &[String]) -> Result<(), String> {
     }
     Err(format!("未知 feishu 子命令: {}（可选: status | login | logout）", sub))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Run the real resolver and setup in a disposable installation and home.
+    // Changing HOME or cwd in the cargo test process would race parallel tests.
+    #[test]
+    fn bundled_mcp_and_setup_backup() {
+        const TEST_NAME: &str = "admin_ops::tests::bundled_mcp_and_setup_backup";
+        if env::var_os("LOOM_SETUP_TEST_ROOT").is_none() {
+            let root = crate::test_workspace::TempDir::new("setup");
+            let bin = root.0.join(format!("fixture{}", env::consts::EXE_SUFFIX));
+            fs::copy(env::current_exe().unwrap(), &bin).unwrap();
+            let output = Command::new(bin).args(["--exact", TEST_NAME, "--nocapture"])
+                .current_dir(&root.0).env("HOME", &root.0).env("USERPROFILE", &root.0)
+                .env("LOOM_SETUP_TEST_ROOT", &root.0).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+
+        let root = env::current_exe().unwrap().parent().unwrap().to_owned();
+        assert_eq!(home_dir().canonicalize().unwrap(), root.canonicalize().unwrap());
+        let script = root.join("resources/toolchain/dist/mcp/server.js");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "// bundled fixture").unwrap();
+        let (cmd, args) = resolve_mcp_command();
+        assert_eq!(Path::new(&cmd).file_stem().unwrap(), "node");
+        assert_eq!(args, vec![script.to_str().unwrap()]);
+
+        let settings = root.join(".claude/settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(&settings, b"{\"previous\":true}\n").unwrap();
+        run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false).unwrap();
+        let backups: Vec<_> = fs::read_dir(settings.parent().unwrap()).unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().strip_prefix("settings.json.bak.")
+                .is_some_and(|ts| ts.parse::<u64>().is_ok()))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), b"{\"previous\":true}\n");
+        assert!(fs::read_to_string(settings).unwrap().contains("PostToolUse"));
+    }
+}

@@ -82,15 +82,23 @@ if (fs.existsSync(daemonEntry)) {
   console.error('[prepare-sidecars] Missing modules/toolchain/dist/cli/daemon-cli.js; run `npm run build:ts` first.');
 }
 
-const runtimePkgs = ['oxlint', '@oxlint', '@modelcontextprotocol', 'chokidar', 'zod'];
-const rootNm = path.join(rootDir, 'node_modules');
-for (const pkg of runtimePkgs) {
-  const srcPkg = path.join(rootNm, pkg);
-  if (fs.existsSync(srcPkg)) {
-    copyDir(srcPkg, path.join(resDir, 'node_modules', pkg));
-    console.log(`[prepare-sidecars] Bundled runtime dep -> ${pkg}`);
-  }
+// Ask npm for the installed production dependency graph so nested versions,
+// platform-specific packages and MCP transitive dependencies survive packaging.
+const toolchainDir = path.join(rootDir, 'modules', 'toolchain');
+const runtimePaths = execSync('npm ls --workspace @shadow/module-toolchain --omit=dev --all --parseable', {
+  cwd: rootDir, encoding: 'utf8',
+}).trim().split(/\r?\n/);
+for (const pkg of runtimePaths) {
+  if (pkg === rootDir || fs.realpathSync(pkg) === fs.realpathSync(toolchainDir)) continue;
+  const base = pkg.startsWith(toolchainDir + path.sep) ? toolchainDir : rootDir;
+  const relative = path.relative(base, pkg);
+  if (!relative.startsWith('node_modules' + path.sep)) throw new Error(`Unexpected npm package path: ${pkg}`);
+  fs.cpSync(pkg, path.join(resDir, relative), {
+    recursive: true, dereference: true,
+    filter: src => src === pkg || path.basename(src) !== 'node_modules',
+  });
 }
+console.log('[prepare-sidecars] Bundled toolchain production dependencies');
 
 // 3. 复制内置插件（含飞书表格与扫码登录模块）至 resources/plugins
 const builtinPluginsSrc = path.join(rootDir, 'modules', 'plugins');

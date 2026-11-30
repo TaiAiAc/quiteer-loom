@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -154,50 +155,55 @@ export function generateRepoMap(projectRoot: string, opts: RepoMapOptions = {}):
   const focus = opts.focus ?? [];
   const tokenBudget = Math.max(200, opts.tokenBudget ?? 1200);
   const maxDepth = Math.max(1, opts.maxDepth ?? 6);
-  const ignored = loadGitignoreSet(projectRoot);
   const entries: MapEntry[] = [];
 
-  function walk(dir: string, depth: number): void {
-    if (depth > maxDepth || entries.length >= 1200) return;
-    let items: fs.Dirent[];
-    try {
-      items = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    items.sort((a, b) => a.name.localeCompare(b.name));
-    for (const item of items) {
-      if (ignored.has(item.name) || (item.name.startsWith('.') && item.name !== '.env.example')) {
-        continue;
-      }
-      const fullPath = path.join(dir, item.name);
-      const relPath = path.relative(projectRoot, fullPath).replace(/\\/g, '/');
-      if (ignored.has(relPath)) continue;
+  function addFile(relPath: string): void {
+    if (entries.length >= 1200 || !SOURCE_EXTS.has(path.extname(relPath).toLowerCase())) return;
+    const parts = relPath.split('/');
+    if (parts.length - 1 > maxDepth || parts.some(p => p.startsWith('.') || DEFAULT_IGNORED_DIRS.has(p))) return;
 
-      if (item.isDirectory()) {
-        walk(fullPath, depth + 1);
-      } else if (item.isFile()) {
-        const ext = path.extname(item.name).toLowerCase();
-        if (!SOURCE_EXTS.has(ext)) continue;
-        try {
-          const stat = fs.statSync(fullPath);
-          if (stat.size > 512 * 1024) continue;
-          const content = fs.readFileSync(fullPath, 'utf8');
-          const lineCount = content.split(/\r?\n/).length;
-          entries.push({
-            relPath,
-            score: scorePath(relPath, focus),
-            lineCount,
-            symbols: extractCompactSymbols(relPath, content),
-          });
-        } catch {
-          // ignore unreadable files
-        }
-      }
+    const fullPath = path.join(projectRoot, relPath);
+    try {
+      const stat = fs.lstatSync(fullPath);
+      if (!stat.isFile() || stat.size > 512 * 1024) return;
+      const content = fs.readFileSync(fullPath, 'utf8');
+      entries.push({
+        relPath,
+        score: scorePath(relPath, focus),
+        lineCount: content.split(/\r?\n/).length,
+        symbols: extractCompactSymbols(relPath, content),
+      });
+    } catch {
+      // A tracked file may have been deleted in the working tree.
     }
   }
 
-  walk(projectRoot, 0);
+  try {
+    const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'], {
+      cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
+    });
+    for (const file of new Set(files.split('\0'))) addFile(file);
+  } catch {
+    const ignored = loadGitignoreSet(projectRoot);
+    function walk(dir: string, depth: number): void {
+      if (depth > maxDepth || entries.length >= 1200) return;
+      let items: fs.Dirent[];
+      try {
+        items = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      for (const item of items) {
+        const fullPath = path.join(dir, item.name);
+        const relPath = path.relative(projectRoot, fullPath).split(path.sep).join('/');
+        if (item.name.startsWith('.') || ignored.has(item.name) || ignored.has(relPath)) continue;
+        if (item.isDirectory()) walk(fullPath, depth + 1);
+        else if (item.isFile()) addFile(relPath);
+      }
+    }
+    walk(projectRoot, 0);
+  }
   entries.sort((a, b) => b.score - a.score || a.relPath.localeCompare(b.relPath));
 
   const charBudget = tokenBudget * 4;

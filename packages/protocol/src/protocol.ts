@@ -87,6 +87,7 @@ export interface GetDiagnosticsResult {
 }
 
 export interface TriggerLintParams {
+  sessionId?: string;
   files?: string[];
   caller?: AgentCaller;
 }
