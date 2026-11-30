@@ -29,6 +29,7 @@ export interface TodoAttachmentInput {
  */
 export interface WorkspaceTodo {
   id: string;
+  revision?: number; // Existing v0.2.0 records start at revision zero.
   title: string;
   note?: string;
   contentHtml?: string;
@@ -166,10 +167,8 @@ export function listWorkspaceTodos(
   statusFilter?: TodoStatus | 'all',
 ): WorkspaceTodo[] {
   const { items } = readTodoStore(workspace);
-  if (!statusFilter || statusFilter === 'all') {
-    return items;
-  }
-  return items.filter((t) => t.status === statusFilter);
+  const matches = !statusFilter || statusFilter === 'all' ? items : items.filter(t => t.status === statusFilter);
+  return matches.map(item => ({ ...item, revision: item.revision ?? 0 }));
 }
 
 export function addWorkspaceTodo(
@@ -191,6 +190,7 @@ export function addWorkspaceTodo(
 
   const todo: WorkspaceTodo = {
     id: `T-${String(assignedSeq).padStart(2, '0')}`,
+    revision: 0,
     title: input.title.trim(),
     note: plainNote,
     contentHtml: input.contentHtml?.trim() || undefined,
@@ -210,15 +210,7 @@ export function updateWorkspaceTodoStatus(
   id: string,
   status: TodoStatus,
 ): WorkspaceTodo {
-  const store = readTodoStore(workspace);
-  const target = store.items.find((t) => t.id.toLowerCase() === id.trim().toLowerCase());
-  if (!target) {
-    throw new Error(`Todo not found or already deleted: ${id}`);
-  }
-  target.status = status;
-  target.completedAt = status === 'done' ? new Date().toISOString() : undefined;
-  saveTodoStore(workspace, store);
-  return target;
+  return editWorkspaceTodo(workspace, { id, status });
 }
 
 export function editWorkspaceTodo(
@@ -230,6 +222,7 @@ export function editWorkspaceTodo(
     contentHtml?: string;
     attachments?: TodoAttachmentInput[];
     keepAttachmentIds?: string[];
+    expectedRevision?: number;
     priority?: TodoPriority;
     status?: TodoStatus;
   },
@@ -237,6 +230,10 @@ export function editWorkspaceTodo(
   const store = readTodoStore(workspace);
   const target = store.items.find((t) => t.id.toLowerCase() === input.id.trim().toLowerCase());
   if (!target) throw new Error(`Todo not found or already deleted: ${input.id}`);
+  const revision = target.revision ?? 0;
+  if (input.expectedRevision !== undefined && input.expectedRevision !== revision) {
+    throw new Error(`待办 ${target.id} 已被其他操作更新，请复制当前修改，重新打开最新记录后再保存。`);
+  }
   if (typeof input.title === 'string' && input.title.trim()) target.title = input.title.trim();
   if (typeof input.contentHtml === 'string') {
     target.contentHtml = input.contentHtml.trim() || undefined;
@@ -259,6 +256,7 @@ export function editWorkspaceTodo(
     target.status = input.status;
     target.completedAt = input.status === 'done' ? new Date().toISOString() : undefined;
   }
+  target.revision = revision + 1;
   saveTodoStore(workspace, store);
   return target;
 }

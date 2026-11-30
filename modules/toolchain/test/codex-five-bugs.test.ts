@@ -15,6 +15,7 @@ import {
 import {
   addWorkspaceTodo,
   deleteWorkspaceTodo,
+  editWorkspaceTodo,
   listWorkspaceTodos,
   updateWorkspaceTodoStatus,
 } from '../src/tools/todos.js';
@@ -46,6 +47,28 @@ test('Bug 1: deleted todo IDs are never recycled and stale IDs cannot complete n
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].id, 'T-02');
   assert.equal(remaining[0].status, 'pending');
+});
+
+test('todo edits reject stale revisions, including legacy records and external status changes', t => {
+  const root = makeTempDir('loom-todo-revision-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const host = path.join(root, 'host');
+  fs.mkdirSync(host);
+  const ws = new ShadowWorkspace(host, path.join(root, 'cache'));
+  ws.ensureInitialized();
+  const id = 'T-01';
+  const legacy = { id, title: 'original', priority: 'normal', status: 'pending', createdAt: '2025-01-01' };
+  fs.writeFileSync(path.join(ws.paths.rootDir, 'todos.json'), JSON.stringify([legacy]));
+  assert.equal(listWorkspaceTodos(ws)[0].revision, 0);
+  assert.equal(editWorkspaceTodo(ws, { id, title: 'first', expectedRevision: 0 }).revision, 1);
+  assert.throws(() => editWorkspaceTodo(ws, { id, title: 'stale', expectedRevision: 0 }), /已被其他操作更新/);
+  updateWorkspaceTodoStatus(ws, id, 'done');
+  assert.throws(() => editWorkspaceTodo(ws, { id, status: 'pending', expectedRevision: 1 }), /已被其他操作更新/);
+  const [saved] = listWorkspaceTodos(ws);
+  assert.deepEqual([saved.title, saved.status, saved.revision], ['first', 'done', 2]);
+  deleteWorkspaceTodo(ws, id);
+  assert.throws(() => editWorkspaceTodo(ws, { id, title: 'gone', expectedRevision: 2 }), /already deleted/);
+  assert.deepEqual(listWorkspaceTodos(ws), []);
 });
 
 test('Bug 2: worktree overlap radar preserves leading porcelain space across staged & unstaged worktrees', () => {

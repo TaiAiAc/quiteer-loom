@@ -20,6 +20,8 @@ export interface TodoDraftPayload {
 
 const props = defineProps<{
   open: boolean;
+  saving: boolean;
+  saveError?: string;
   editingTodo?: WorkspaceTodoItem | null;
   draftKey: string;
 }>();
@@ -28,7 +30,6 @@ const emit = defineEmits<{
   close: [];
   submit: [
     payload: {
-      id?: string;
       title: string;
       note?: string;
       contentHtml?: string;
@@ -48,13 +49,16 @@ const attachments = ref<Array<TodoAttachmentUpload & { previewUrl: string }>>([]
 const draftSavedText = ref('');
 const fileInputRef = ref<HTMLInputElement | null>(null);
 
+let editorSession = 0;
+
 function addImageFiles(files: FileList | File[]): void {
+  const session = editorSession;
   Array.from(files).forEach((file) => {
     if (!file.type.startsWith('image/')) return;
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
-      if (!dataUrl) return;
+      if (!dataUrl || session !== editorSession || !props.open) return;
       attachments.value.push({
         name: file.name || `screenshot-${Date.now()}.png`,
         mimeType: file.type || 'image/png',
@@ -119,7 +123,7 @@ const editor = useEditor({
 });
 
 function persistDraft(): void {
-  if (props.editingTodo) return;
+  if (!props.open || props.editingTodo) return;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
   const empty = !title.value.trim() && !plain && attachments.value.length === 0;
@@ -196,6 +200,7 @@ function hydrateModal(): void {
 watch(
   () => [props.open, props.editingTodo?.id],
   ([isOpen]) => {
+    ++editorSession;
     if (isOpen) hydrateModal();
   },
   { immediate: true },
@@ -206,11 +211,10 @@ watch([title, priority, status], () => {
 });
 
 function handleSubmit(): void {
-  if (!title.value.trim()) return;
+  if (props.saving || !title.value.trim()) return;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
   emit('submit', {
-    id: props.editingTodo?.id,
     title: title.value.trim(),
     note: plain || undefined,
     contentHtml: plain ? html : undefined,
@@ -222,13 +226,10 @@ function handleSubmit(): void {
       dataBase64: a.dataBase64,
     })),
   });
-  if (!props.editingTodo) {
-    clearDraft();
-  }
-  emit('close');
 }
 
 function handleSaveDraftAndClose(): void {
+  if (props.saving) return;
   persistDraft();
   emit('close');
 }
@@ -253,6 +254,7 @@ function onKeydown(ev: KeyboardEvent): void {
 
 onMounted(() => window.addEventListener('keydown', onKeydown));
 onBeforeUnmount(() => {
+  ++editorSession;
   window.removeEventListener('keydown', onKeydown);
   editor.value?.destroy();
 });
@@ -261,7 +263,7 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="open" class="todo-modal-mask" @click.self="handleSaveDraftAndClose">
-      <div class="todo-modal-dialog" role="dialog" aria-modal="true">
+      <div class="todo-modal-dialog" role="dialog" aria-modal="true" :inert="saving" :aria-busy="saving">
         <div class="todo-modal-head">
           <div class="todo-modal-title-tag">
             <span class="pill pill-green">{{ editingTodo ? `编辑 ${editingTodo.id}` : '新建工作区待办' }}</span>
@@ -380,6 +382,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <p v-if="saveError" role="alert">{{ saveError }}</p>
         <div class="todo-modal-foot">
           <div class="modal-meta-controls">
             <div class="seg-group" aria-label="优先级">
@@ -417,7 +420,7 @@ onBeforeUnmount(() => {
             <button
               class="btn btn-primary"
               type="button"
-              :disabled="!title.trim()"
+              :disabled="saving || !title.trim()"
               @click="handleSubmit"
             >
               {{ editingTodo ? '保存修改' : '创建待办 (⌘↵)' }}

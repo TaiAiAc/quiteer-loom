@@ -584,6 +584,7 @@ export class ShadowToolchainDaemon {
         contentHtml?: string;
         attachments?: TodoAttachmentInput[];
         keepAttachmentIds?: string[];
+        expectedRevision?: number;
         priority?: TodoPriority;
         status?: TodoStatus;
         caller?: AgentCaller;
@@ -596,6 +597,7 @@ export class ShadowToolchainDaemon {
         contentHtml: params.contentHtml,
         attachments: params.attachments,
         keepAttachmentIds: params.keepAttachmentIds,
+        expectedRevision: params.expectedRevision,
         priority: params.priority,
         status: params.status,
       });

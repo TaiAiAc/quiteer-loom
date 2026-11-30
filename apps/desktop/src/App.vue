@@ -65,7 +65,6 @@ import {
   type RuntimePrereqs,
   type StartupSelfCheckResult,
   type WorkspaceTodoItem,
-  type TodoAttachmentItem,
   type TodoAttachmentUpload,
 } from './composables/useShadowBridge';
 import { buildAgentAdapterGuides, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
@@ -330,7 +329,6 @@ async function handlePickTopbarDir(): Promise<void> {
     await saveWorkspacesRegistry(workspaces.value);
   }
   await connectAndStart();
-  void refreshTodos();
   void refreshShieldState();
 }
 
@@ -359,6 +357,7 @@ async function connectAndStart(): Promise<void> {
     await updateTrayStatus(
       `${h.summary.errorCount} 错误 · ${h.summary.warningCount} 警告 (${h.projectHash})`,
     );
+    if (targetRoot === projectRoot.value.trim()) void refreshTodos();
     showToast('守护进程已就绪并同步诊断');
   } catch (err) {
     health.value = null;
@@ -570,8 +569,13 @@ async function handleWriteConfig(targetPath: string, content: string): Promise<v
 const todos = ref<WorkspaceTodoItem[]>([]);
 const todoFilter = ref<'all' | 'pending' | 'in-progress' | 'done'>('all');
 const todoSearch = ref('');
-const todoModalOpen = ref(false);
-const editingTodo = ref<WorkspaceTodoItem | null>(null);
+const todoForm = ref<{
+  project: string;
+  todo: WorkspaceTodoItem | null;
+  saving: boolean;
+  error: string;
+} | null>(null);
+let todoQueryVersion = 0;
 const hasTodoDraft = ref(false);
 const lightboxSrc = ref<string | null>(null);
 const todoDraftKey = computed(() => `quiteer-loom:todo-draft:${projectRoot.value || 'default'}`);
@@ -717,7 +721,6 @@ function activateWorkspace(ws: RegisteredWorkspace): void {
   selectedWorkspaceId.value = ws.id;
   showToast(`已切换当前激活工作区：${ws.name}`);
   void connectAndStart();
-  void refreshTodos();
   void refreshShieldState();
 }
 
@@ -808,27 +811,30 @@ async function handleDeleteSource(alias: string): Promise<void> {
 }
 
 async function refreshTodos(): Promise<void> {
+  const project = projectRoot.value;
+  const version = ++todoQueryVersion;
   hasTodoDraft.value = Boolean(localStorage.getItem(todoDraftKey.value));
-  if (!projectRoot.value.trim()) {
-    todos.value = [];
-    return;
-  }
-  const list = await queryWorkspaceTodos(projectRoot.value);
-  todos.value = list;
+  if (!project.trim()) return;
+  const list = await queryWorkspaceTodos(project);
+  if (version === todoQueryVersion) todos.value = list;
 }
 
-function openCreateTodoModal(): void {
-  editingTodo.value = null;
-  todoModalOpen.value = true;
-}
+watch(projectRoot, (_project, _previous, onCleanup) => {
+  ++todoQueryVersion;
+  todos.value = [];
+  todoForm.value = null;
+  hasTodoDraft.value = Boolean(localStorage.getItem(todoDraftKey.value));
+  // The top bar also accepts typed paths. Invalidate immediately, query after typing.
+  const timer = window.setTimeout(refreshTodos, 200);
+  onCleanup(() => window.clearTimeout(timer));
+}, { flush: 'sync' });
 
-function openEditTodoModal(todo: WorkspaceTodoItem): void {
-  editingTodo.value = todo;
-  todoModalOpen.value = true;
+function openTodoModal(todo: WorkspaceTodoItem | null = null): void {
+  if (todo && !todos.value.includes(todo)) return;
+  todoForm.value = { project: projectRoot.value, todo, saving: false, error: '' };
 }
 
 async function handleTodoModalSubmit(payload: {
-  id?: string;
   title: string;
   note?: string;
   contentHtml?: string;
@@ -836,79 +842,78 @@ async function handleTodoModalSubmit(payload: {
   status: 'pending' | 'in-progress' | 'done';
   attachments?: TodoAttachmentUpload[];
 }): Promise<void> {
-  if (payload.id) {
-    const target = todos.value.find((t) => t.id === payload.id);
-    await editWorkspaceTodoItem(projectRoot.value, {
-      id: payload.id,
-      title: payload.title,
-      note: payload.note,
-      contentHtml: payload.contentHtml,
-      attachments: payload.attachments,
-      priority: payload.priority,
-      status: payload.status,
-    });
-    if (target) {
-      target.title = payload.title;
-      target.note = payload.note;
-      target.contentHtml = payload.contentHtml;
-      target.priority = payload.priority;
-      target.status = payload.status;
-    }
-    showToast(`已更新待办 ${payload.id}`);
+  const form = todoForm.value;
+  if (!form || form.project !== projectRoot.value || form.saving) return;
+  const project = form.project;
+  if (!project.trim()) {
+    form.error = '请先选择项目，当前输入可存为草稿。';
     return;
   }
-
-  const created = await createWorkspaceTodo(projectRoot.value, {
-    title: payload.title,
-    note: payload.note,
-    contentHtml: payload.contentHtml,
-    attachments: payload.attachments,
-    priority: payload.priority,
-  });
-  if (created) {
-    todos.value.unshift(created);
-  } else {
-    const maxN = todos.value.reduce((m, t) => Math.max(m, Number(t.id.replace('T-', '')) || 0), 0);
-    const localAtts: TodoAttachmentItem[] = (payload.attachments ?? []).map((a, idx) => ({
-      id: `att-${Date.now()}-${idx}`,
-      name: a.name || 'paste.png',
-      mimeType: a.mimeType,
-      sha256: 'local-preview',
-      path: `~/.cache/shadow-toolchain/assets-pool/${a.name || 'paste.png'}`,
-      sizeBytes: a.dataBase64.length,
-      createdAt: new Date().toISOString(),
-      previewUrl: a.dataBase64,
-    }));
-    todos.value.unshift({
-      id: `T-${String(maxN + 1).padStart(2, '0')}`,
-      title: payload.title,
-      note: payload.note,
-      contentHtml: payload.contentHtml,
-      attachments: localAtts.length > 0 ? localAtts : undefined,
-      priority: payload.priority,
-      status: payload.status,
-      createdAt: new Date().toISOString(),
-    });
+  const draftKey = todoDraftKey.value;
+  const draftAtSubmit = localStorage.getItem(draftKey);
+  form.saving = true;
+  form.error = '';
+  try {
+    if (form.todo) {
+      await editWorkspaceTodoItem(project, {
+        ...payload, id: form.todo.id, expectedRevision: form.todo.revision,
+      });
+    } else {
+      await createWorkspaceTodo(project, payload);
+      if (localStorage.getItem(draftKey) === draftAtSubmit) localStorage.removeItem(draftKey);
+    }
+    if (project === projectRoot.value) void refreshTodos();
+    if (todoForm.value !== form) return;
+    todoForm.value = null;
+    showToast(form.todo ? `已更新待办 ${form.todo.id}` : '已创建工作区待办');
+  } catch (err) {
+    form.error = `保存失败，当前输入已保留。 ${err instanceof Error ? err.message : String(err)}`;
+    if (form.todo && project === projectRoot.value) void refreshTodos();
+  } finally {
+    form.saving = false;
   }
-  showToast('已创建工作区待办，Harness 空闲时将自动感知');
 }
 
 async function handleToggleTodoStatus(todo: WorkspaceTodoItem): Promise<void> {
-  const nextStatus = todo.status === 'done' ? 'pending' : 'done';
-  await editWorkspaceTodoItem(projectRoot.value, { id: todo.id, status: nextStatus });
-  todo.status = nextStatus;
+  if (!todos.value.includes(todo)) return;
+  const project = projectRoot.value;
+  try {
+    await editWorkspaceTodoItem(project, {
+      id: todo.id,
+      expectedRevision: todo.revision,
+      status: todo.status === 'done' ? 'pending' : 'done',
+    });
+    if (project === projectRoot.value) void refreshTodos();
+  } catch (err) {
+    if (project === projectRoot.value) {
+      void refreshTodos();
+      showToast(`更新待办失败：${String(err)}`);
+    }
+  }
 }
 
-async function handleDeleteTodo(id: string): Promise<void> {
+function handleDeleteTodo(todo: WorkspaceTodoItem): void {
+  if (!todos.value.includes(todo)) return;
+  const project = projectRoot.value;
   requestConfirm({
-    title: `删除待办 ${id}？`,
-    message: '删除后该待办条目将从当前工作区待办队列中永久移除，无法撤销。',
+    title: `删除待办 ${todo.id}？`,
+    message: `将从工作区「${project}」永久移除该待办，无法撤销。`,
     confirmLabel: '确认删除',
     danger: true,
     onConfirm: async () => {
-      await removeWorkspaceTodoItem(projectRoot.value, id);
-      todos.value = todos.value.filter((t) => t.id !== id);
-      showToast(`已删除待办 ${id}`);
+      if (project !== projectRoot.value || !todos.value.some(item => item.id === todo.id)) {
+        showToast('项目或待办已变化，已取消删除');
+        return;
+      }
+      try {
+        await removeWorkspaceTodoItem(project, todo.id);
+        if (project === projectRoot.value) {
+          void refreshTodos();
+          showToast(`已删除待办 ${todo.id}`);
+        }
+      } catch (err) {
+        if (project === projectRoot.value) showToast(`删除待办失败：${String(err)}`);
+      }
     },
   });
 }
@@ -1604,8 +1609,8 @@ onUnmounted(() => {
         <div class="card">
           <div class="card-header">
             <div class="header-actions">
-              <button class="btn btn-primary" type="button" @click="openCreateTodoModal">+ 新增待办</button>
-              <button v-if="hasTodoDraft" class="btn btn-soft btn-sm" type="button" @click="openCreateTodoModal">继续草稿</button>
+              <button class="btn btn-primary" type="button" @click="openTodoModal()">+ 新增待办</button>
+              <button v-if="hasTodoDraft" class="btn btn-soft btn-sm" type="button" @click="openTodoModal()">继续草稿</button>
               <button class="btn btn-sm" :class="{ 'btn-primary': todoFilter === 'all' }" @click="todoFilter = 'all'">全部 ({{ todos.length }})</button>
               <button class="btn btn-sm" :class="{ 'btn-primary': todoFilter === 'pending' }" @click="todoFilter = 'pending'">待处理 ({{ pendingTodoCount }})</button>
               <button class="btn btn-sm" :class="{ 'btn-primary': todoFilter === 'done' }" @click="todoFilter = 'done'">已完成</button>
@@ -1634,17 +1639,20 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="header-actions">
-              <button class="btn btn-sm" @click="openEditTodoModal(t)">编辑</button>
-              <button class="btn btn-sm" @click="handleDeleteTodo(t.id)">删除</button>
+              <button class="btn btn-sm" @click="openTodoModal(t)">编辑</button>
+              <button class="btn btn-sm" @click="handleDeleteTodo(t)">删除</button>
             </div>
           </div>
         </div>
 
         <TodoComposerModal
-          :open="todoModalOpen"
-          :editing-todo="editingTodo"
+          :key="todoDraftKey"
+          :open="todoForm !== null"
+          :saving="todoForm?.saving ?? false"
+          :save-error="todoForm?.error"
+          :editing-todo="todoForm?.todo"
           :draft-key="todoDraftKey"
-          @close="todoModalOpen = false"
+          @close="todoForm = null"
           @submit="handleTodoModalSubmit"
           @draft-change="(v) => (hasTodoDraft = v)"
           @preview-image="(src) => (lightboxSrc = src)"

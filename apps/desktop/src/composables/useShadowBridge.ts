@@ -660,6 +660,7 @@ export interface TodoAttachmentUpload {
 
 export interface WorkspaceTodoItem {
   id: string;
+  revision?: number;
   title: string;
   note?: string;
   contentHtml?: string;
@@ -684,6 +685,27 @@ export async function queryWorkspaceTodos(projectRoot: string): Promise<Workspac
   return [];
 }
 
+async function writeTodo(command: string, args: Record<string, unknown>) {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('请在桌面端连接守护进程。');
+  let raw: string;
+  try {
+    raw = await invoke<string>(command, args);
+  } catch (err) {
+    throw new Error(`请检查守护进程连接后重试。 ${String(err)}`);
+  }
+  const reply = JSON.parse(raw);
+  if (reply?.ok !== true) throw new Error(reply?.error?.message || '守护进程未确认写入。');
+  return reply.result;
+}
+
+function savedTodo(item: WorkspaceTodoItem | null, expectedId?: string): WorkspaceTodoItem {
+  if (!item || typeof item.id !== 'string' || !item.id || (expectedId && item.id !== expectedId)) {
+    throw new Error('未收到有效的待办记录。');
+  }
+  return item;
+}
+
 export async function createWorkspaceTodo(
   projectRoot: string,
   payload: {
@@ -693,21 +715,16 @@ export async function createWorkspaceTodo(
     attachments?: TodoAttachmentUpload[];
     priority?: 'high' | 'normal';
   },
-): Promise<WorkspaceTodoItem | null> {
-  if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const raw = await invoke<string>('create_todo', {
-      projectRoot,
-      title: payload.title,
-      note: payload.note ?? null,
-      contentHtml: payload.contentHtml ?? null,
-      attachmentsJson: payload.attachments?.length ? JSON.stringify(payload.attachments) : null,
-      priority: payload.priority ?? 'normal',
-    });
-    const parsed = JSON.parse(raw);
-    return parsed?.result ?? null;
-  }
-  return null;
+): Promise<WorkspaceTodoItem> {
+  const item = await writeTodo('create_todo', {
+    projectRoot,
+    title: payload.title,
+    note: payload.note ?? null,
+    contentHtml: payload.contentHtml ?? null,
+    attachmentsJson: payload.attachments?.length ? JSON.stringify(payload.attachments) : null,
+    priority: payload.priority ?? 'normal',
+  });
+  return savedTodo(item);
 }
 
 export async function editWorkspaceTodoItem(
@@ -719,34 +736,32 @@ export async function editWorkspaceTodoItem(
     contentHtml?: string;
     attachments?: TodoAttachmentUpload[];
     keepAttachmentIds?: string[];
+    expectedRevision: number | undefined;
     priority?: 'high' | 'normal';
     status?: 'pending' | 'in-progress' | 'done';
   },
-): Promise<WorkspaceTodoItem | null> {
-  if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const raw = await invoke<string>('edit_todo', {
-      projectRoot,
-      id: payload.id,
-      title: payload.title ?? null,
-      note: payload.note ?? null,
-      contentHtml: payload.contentHtml ?? null,
-      attachmentsJson: payload.attachments?.length ? JSON.stringify(payload.attachments) : null,
-      keepAttachmentIdsJson: payload.keepAttachmentIds ? JSON.stringify(payload.keepAttachmentIds) : null,
-      priority: payload.priority ?? null,
-      status: payload.status ?? null,
-    });
-    const parsed = JSON.parse(raw);
-    return parsed?.result ?? null;
+): Promise<WorkspaceTodoItem> {
+  if (payload.expectedRevision === undefined) {
+    throw new Error('请重启当前项目的守护进程，刷新待办并重新打开最新记录。');
   }
-  return null;
+  const item = await writeTodo('edit_todo', {
+    projectRoot,
+    id: payload.id,
+    expectedRevision: payload.expectedRevision,
+    title: payload.title ?? null,
+    note: payload.note ?? null,
+    contentHtml: payload.contentHtml ?? null,
+    attachmentsJson: payload.attachments?.length ? JSON.stringify(payload.attachments) : null,
+    keepAttachmentIdsJson: payload.keepAttachmentIds ? JSON.stringify(payload.keepAttachmentIds) : null,
+    priority: payload.priority ?? null,
+    status: payload.status ?? null,
+  });
+  return savedTodo(item, payload.id);
 }
 
 export async function removeWorkspaceTodoItem(projectRoot: string, id: string): Promise<void> {
-  if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<string>('remove_todo', { projectRoot, id });
-  }
+  const result = await writeTodo('remove_todo', { projectRoot, id });
+  if (!Array.isArray(result)) throw new Error('未收到删除确认。');
 }
 
 

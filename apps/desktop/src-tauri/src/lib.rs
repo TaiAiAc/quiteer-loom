@@ -465,11 +465,15 @@ fn edit_todo(
     content_html: Option<String>,
     attachments_json: Option<String>,
     keep_attachment_ids_json: Option<String>,
+    expected_revision: Option<u64>,
     priority: Option<String>,
     status: Option<String>,
 ) -> Result<String, String> {
     let ep = resolve_workspace_endpoint(&project_root, None);
     let mut extra = String::new();
+    if let Some(revision) = expected_revision {
+        extra.push_str(&format!(r#","expectedRevision":{}"#, revision));
+    }
     if let Some(t) = title { extra.push_str(&format!(r#","title":{}"#, escape_json_string(&t))); }
     if let Some(n) = note { extra.push_str(&format!(r#","note":{}"#, escape_json_string(&n))); }
     if let Some(h) = content_html { extra.push_str(&format!(r#","contentHtml":{}"#, escape_json_string(&h))); }
