@@ -188,8 +188,15 @@ pub fn ensure_daemon_started(
     project_root: &str,
 ) -> Result<String, String> {
     let trimmed = project_root.trim();
-    if trimmed.is_empty() || !Path::new(trimmed).exists() {
+    if trimmed.is_empty() {
         return Err("请先选择一个真实存在的本地项目目录".to_string());
+    }
+    let root_path = Path::new(trimmed);
+    if !root_path.exists() {
+        return Err(format!("项目目录不存在，请检查路径或重新选择目录：{}", trimmed));
+    }
+    if !root_path.is_dir() {
+        return Err(format!("输入路径不是有效目录，请检查路径或重新选择目录：{}", trimmed));
     }
 
     let ep = resolve_workspace_endpoint(trimmed, None);
@@ -306,6 +313,32 @@ mod tests {
             .join("../Resources")
             .join(BUNDLED_DAEMON_CLI)
             .is_file());
+
+        fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn rejects_missing_or_non_directory_project_root() {
+        let state = ManagedDaemons::default();
+        let tmp = env::temp_dir().join(format!(
+            "ql-daemon-invalid-root-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let missing = tmp.join("does-not-exist");
+        let missing_err = ensure_daemon_started(&state, missing.to_string_lossy().as_ref())
+            .expect_err("missing directory must fail");
+        assert!(missing_err.contains("项目目录不存在"), "got: {missing_err}");
+
+        fs::create_dir_all(&tmp).unwrap();
+        let file_path = tmp.join("not-a-dir.txt");
+        fs::write(&file_path, b"hello").unwrap();
+        let file_err = ensure_daemon_started(&state, file_path.to_string_lossy().as_ref())
+            .expect_err("file path must fail");
+        assert!(file_err.contains("不是有效目录"), "got: {file_err}");
 
         fs::remove_dir_all(&tmp).ok();
     }
