@@ -88,6 +88,7 @@ if (rawSavedProject === '/path/to/your-vue-desktop-app') {
   localStorage.removeItem('quiteer_last_project');
 }
 const projectRoot = ref(urlParams.get('project') || sanitizedSavedProject);
+const verifiedProjectRoot = ref('');
 const notificationsEnabled = ref(localStorage.getItem('quiteer_notify') !== '0');
 
 const health = ref<DaemonHealthResult | null>(null);
@@ -422,6 +423,10 @@ const diagnosticNotice = computed(() => {
   if (!result.engineStatus.typecheck.hasVerifiedResult) return '尚无已确认的类型检查结果';
   return '';
 });
+const isProjectVerified = computed(() => {
+  const trimmed = projectRoot.value.trim();
+  return Boolean(trimmed) && !errorMsg.value && (Boolean(health.value) || trimmed === verifiedProjectRoot.value);
+});
 const diagnosticSummary = computed(() => diagnosticNotice.value ||
   `${diagResult.value!.summary.errorCount} 错误 · ${diagResult.value!.summary.warningCount} 警告`);
 const acceptanceReady = computed(() => !diagnosticNotice.value &&
@@ -481,7 +486,6 @@ async function connectAndStart(): Promise<void> {
     return;
   }
   const version = ++connectionVersion;
-  localStorage.setItem('quiteer_last_project', project);
   clearLiveState();
   loading.value = true;
   scanning.value = false;
@@ -494,13 +498,18 @@ async function connectAndStart(): Promise<void> {
     if (version !== connectionVersion) return;
     preflight.value = pf;
     if (health.value) {
+      verifiedProjectRoot.value = project;
+      localStorage.setItem('quiteer_last_project', project);
       await selectRegisteredWorkspace(project);
       if (version !== connectionVersion) return;
       void refreshTodos();
       showToast(diagnosticNotice.value || '已连接守护进程并同步诊断');
+    } else {
+      observingDaemon = false;
     }
   } catch (err) {
     if (version !== connectionVersion) return;
+    observingDaemon = false;
     errorMsg.value = String(err);
     await updateTrayStatus('未连接守护进程');
   } finally {
@@ -869,7 +878,6 @@ watch(selectedWorkspacePath, () => { sourceFormOpen.value = false; }, { flush: '
 
 function activateWorkspace(ws: RegisteredWorkspace): void {
   projectRoot.value = ws.path;
-  localStorage.setItem('quiteer_last_project', ws.path);
   selectedWorkspacePath.value = ws.path;
   showToast(`已切换当前激活工作区：${ws.name}`);
   void connectAndStart();
@@ -888,6 +896,9 @@ async function handleDeleteWorkspace(target: RegisteredWorkspace): Promise<void>
       workspaces.value = remaining;
       if (selectedWorkspacePath.value === target.path) {
         selectedWorkspacePath.value = workspaces.value[0]?.path ?? '';
+      }
+      if (verifiedProjectRoot.value === target.path) {
+        verifiedProjectRoot.value = '';
       }
       if (projectRoot.value === target.path) {
         projectRoot.value = workspaces.value[0]?.path ?? '';
@@ -1335,14 +1346,19 @@ onUnmounted(() => {
         </div>
         <div class="project-brief">
           <div>
-            <h2>{{ projectRoot.trim() ? '当前项目' : '连接你的本地项目' }}</h2>
+            <h2>{{ !projectRoot.trim() ? '连接你的本地项目' : isProjectVerified ? '当前项目' : '当前输入路径' }}</h2>
             <p v-if="projectRoot.trim()" class="project-location">{{ projectRoot }}</p>
             <p v-else>在顶部选择项目目录，即可查看待办、运行诊断和启动开发服务。</p>
           </div>
           <button class="btn btn-soft" type="button" @click="switchTab('setup')">一键接入 AI 工具</button>
         </div>
 
-        <div v-if="projectRoot.trim()" class="stats-grid">
+        <div v-if="errorMsg" class="tip-banner tip-alert" role="alert">
+          <div class="tip-title">项目连接失败</div>
+          <div class="tip-body">{{ errorMsg }}</div>
+        </div>
+
+        <div v-if="isProjectVerified" class="stats-grid">
           <div v-if="telemetry" class="stat-card">
             <div class="stat-label">累计 Agent 调用</div>
             <div class="stat-value">{{ telemetry.totalCalls }} 次</div>
