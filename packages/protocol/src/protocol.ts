@@ -33,6 +33,7 @@ export type IpcMethod =
   | 'report_back_source'
   | 'list_todos'
   | 'add_todo'
+  | 'add_todo_once'
   | 'update_todo'
   | 'update_todo_status'
   | 'delete_todo'

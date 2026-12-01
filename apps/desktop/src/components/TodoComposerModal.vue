@@ -11,6 +11,7 @@ import { onBeforeUnmount, ref, watch } from 'vue';
 import type { TodoAttachmentUpload, WorkspaceTodoItem } from '../composables/useShadowBridge';
 
 export interface TodoDraftPayload {
+  creationKey?: string;
   title: string;
   contentHtml: string;
   note: string;
@@ -32,6 +33,7 @@ const emit = defineEmits<{
   close: [];
   submit: [
     payload: {
+      creationKey: string;
       title: string;
       note?: string;
       contentHtml?: string;
@@ -54,6 +56,11 @@ const pendingImages = ref(0);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 
 let editorSession = 0;
+let creationKey = '';
+
+function newCreationKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}
 
 function addImageFiles(files: FileList | File[]): void {
   const session = editorSession;
@@ -198,6 +205,7 @@ function persistDraft(): boolean {
       emit('draftChange', false);
     } else {
       const payload: TodoDraftPayload = {
+        creationKey,
         title: title.value, contentHtml: html, note: plain, priority: priority.value, status: status.value,
         attachments: attachments.value.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 })),
         savedAt: new Date().toLocaleTimeString(),
@@ -216,6 +224,7 @@ function persistDraft(): boolean {
 }
 
 function clearDraft(): void {
+  creationKey = newCreationKey();
   draftError.value = '';
   title.value = '';
   priority.value = 'normal';
@@ -249,6 +258,7 @@ function hydrateModal(): void {
     const raw = localStorage.getItem(props.draftKey);
     if (raw) {
       const saved = JSON.parse(raw) as TodoDraftPayload;
+      creationKey = saved.creationKey ?? newCreationKey();
       title.value = saved.title || '';
       priority.value = saved.priority || 'normal';
       status.value = saved.status || 'pending';
@@ -289,6 +299,7 @@ function handleSubmit(): void {
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
   emit('submit', {
+    creationKey,
     title: title.value.trim(),
     note: plain,
     contentHtml: editor.value?.isEmpty && !html.includes('<img ') ? '' : html,

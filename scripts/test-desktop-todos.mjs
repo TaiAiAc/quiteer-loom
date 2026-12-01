@@ -74,6 +74,7 @@ test('desktop todo form and project isolation', async t => {
   // Substitute only the native invoke boundary. Todo reads/writes go to actual daemon sockets.
   let afterList;
   let beforeWrite;
+  let afterWrite;
   async function invokeTodo(command, args) {
     const { projectRoot, attachmentsJson, ...params } = args;
     if (attachmentsJson) params.attachments = JSON.parse(attachmentsJson);
@@ -82,11 +83,13 @@ test('desktop todo form and project isolation', async t => {
       await afterList?.(projectRoot);
       return JSON.stringify({ ok: true, result });
     }
-    const method = { create_todo: 'add_todo', edit_todo: 'update_todo', remove_todo: 'delete_todo' }[command];
+    const method = { create_todo: 'add_todo_once', edit_todo: 'update_todo', remove_todo: 'delete_todo' }[command];
     assert.ok(method, command);
     const forcedReply = await beforeWrite?.();
     if (forcedReply) return forcedReply;
-    return nativeReply(daemons.get(projectRoot).workspace.paths.socketPath, method, params);
+    const reply = await nativeReply(daemons.get(projectRoot).workspace.paths.socketPath, method, params);
+    await afterWrite?.(JSON.parse(reply));
+    return reply;
   }
   async function openTodos() {
     const page = await browser.newPage();
@@ -97,10 +100,12 @@ test('desktop todo form and project isolation', async t => {
     await page.exposeFunction('invokeTodo', invokeTodo);
     await page.evaluate(() => {
       window.todoListsReturned = [];
+      window.todoCreatesReturned = [];
       window.__TAURI_INTERNALS__ = {
         async invoke(command, args) {
           const reply = await window.invokeTodo(command, args);
           if (command === 'query_todos') window.todoListsReturned.push(args.projectRoot);
+          if (command === 'create_todo') window.todoCreatesReturned.push(args.title);
           return reply;
         },
       };
@@ -387,6 +392,76 @@ test('desktop todo form and project isolation', async t => {
     assert.equal(await modal.locator('.att-thumb img').count(), 2);
     await button('清空草稿').click();
     await button('ESC 关闭').click();
+  });
+
+  await t.test('lost create confirmation can be retried from the restored draft after daemon restart', async () => {
+    await projectInput.fill(a);
+    await button('+ 新增待办').click();
+    await title.fill('lost acknowledgement');
+    afterWrite = reply => {
+      assert.equal(reply.ok, true);
+      throw new Error('IPC read failed: timed out');
+    };
+    try {
+      await save();
+      await modal.getByText(/未收到创建确认/).waitFor();
+      assert.equal(await title.inputValue(), 'lost acknowledgement');
+    } finally {
+      afterWrite = undefined;
+    }
+    const file = path.join(daemons.get(a).workspace.paths.rootDir, 'todos.json');
+    const committed = await readFile(file);
+    assert.equal(JSON.parse(committed).items.filter(t => t.title === 'lost acknowledgement').length, 1);
+    await button('存为草稿').click();
+    await daemons.get(a).stop();
+    await start(a);
+    await button('继续草稿').click();
+    await save();
+    await modal.waitFor({ state: 'hidden' });
+    assert.deepEqual(await readFile(file), committed);
+    await button('+ 新增待办').click();
+    await title.fill('lost acknowledgement');
+    await save();
+    await modal.waitFor({ state: 'hidden' });
+    assert.equal((await items(a)).filter(t => t.title === 'lost acknowledgement').length, 2);
+  });
+
+  await t.test('a delivered create reply from A leaves the active B draft and storage untouched', async () => {
+    const committed = gate();
+    const deliver = gate();
+    const bBefore = await items(b);
+    await button('+ 新增待办').click();
+    await title.fill('late creation in A');
+    afterWrite = reply => {
+      assert.equal(reply.ok, true);
+      committed.release();
+      return deliver.wait();
+    };
+    try {
+      await save();
+      await committed.wait();
+      await projectInput.evaluate((input, project) => {
+        input.value = project;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, b);
+      await modal.waitFor({ state: 'hidden' });
+      await button('+ 新增待办').click();
+      await title.fill('keep this B draft');
+      deliver.release();
+      await page.waitForFunction(() => window.todoCreatesReturned.includes('late creation in A'));
+      assert.equal(await title.inputValue(), 'keep this B draft');
+      assert.deepEqual(await items(b), bBefore);
+      assert.equal((await items(a)).filter(t => t.title === 'late creation in A').length, 1);
+      await button('存为草稿').click();
+      await button('继续草稿').click();
+      assert.equal(await title.inputValue(), 'keep this B draft');
+      await button('清空草稿').click();
+      await button('ESC 关闭').click();
+    } finally {
+      deliver.release();
+      afterWrite = undefined;
+      await projectInput.fill(a);
+    }
   });
 
   await t.test('corruption appears as a read error in the list and preserves the editor on save', async () => {

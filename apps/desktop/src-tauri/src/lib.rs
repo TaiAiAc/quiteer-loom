@@ -444,6 +444,7 @@ fn query_todos(project_root: String) -> Result<String, String> {
 #[tauri::command]
 fn create_todo(
     project_root: String,
+    creation_key: String,
     title: String,
     note: Option<String>,
     content_html: Option<String>,
@@ -459,8 +460,9 @@ fn create_todo(
         .unwrap_or_default();
     let prio_part = priority.map(|p| format!(r#","priority":{}"#, escape_json_string(&p))).unwrap_or_default();
     let req = format!(
-        r#"{{"id":{},"method":"add_todo","params":{{"title":{}{}{}{}{}}}}}"#,
+        r#"{{"id":{},"method":"add_todo_once","params":{{"creationKey":{},"title":{}{}{}{}{}}}}}"#,
         escape_json_string(&next_id("todo-add")),
+        escape_json_string(&creation_key),
         escape_json_string(&title),
         note_part,
         html_part,
