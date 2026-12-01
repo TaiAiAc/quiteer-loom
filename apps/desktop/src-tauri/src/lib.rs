@@ -1,3 +1,4 @@
+mod attachment_preview;
 mod daemon_manager;
 mod modules_ops;
 mod setup_tools;
@@ -432,13 +433,18 @@ fn remove_workspace_source(project_root: String, alias: String) -> Result<String
 }
 
 #[tauri::command]
-fn query_todos(project_root: String) -> Result<String, String> {
+fn query_todos(app: AppHandle, project_root: String) -> Result<String, String> {
     let ep = resolve_workspace_endpoint(&project_root, None);
     let req = format!(
         r#"{{"id":{},"method":"list_todos","params":{{"status":"all","caller":"desktop"}}}}"#,
         escape_json_string(&next_id("todos"))
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    let reply = send_ndjson_request(&ep.socket_path, &req)?;
+    let base = shadow_core::workspace::resolve_cache_base_dir(None);
+    let scope = app.asset_protocol_scope();
+    attachment_preview::with_preview_paths(&reply, &base, &ep.project_hash, |file| {
+        scope.allow_file(file).is_ok()
+    })
 }
 
 #[tauri::command]

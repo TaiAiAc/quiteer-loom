@@ -8,7 +8,7 @@ import StarterKit from '@tiptap/starter-kit';
 import type { Editor } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/vue-3';
 import { onBeforeUnmount, ref, watch } from 'vue';
-import type { TodoAttachmentUpload, WorkspaceTodoItem } from '../composables/useShadowBridge';
+import type { TodoAttachmentItem, TodoAttachmentUpload, WorkspaceTodoItem } from '../composables/useShadowBridge';
 
 export interface TodoDraftPayload {
   creationKey?: string;
@@ -34,6 +34,7 @@ const emit = defineEmits<{
   submit: [
     payload: {
       creationKey: string;
+      keepAttachmentIds?: string[];
       title: string;
       note?: string;
       contentHtml?: string;
@@ -50,6 +51,7 @@ const title = ref('');
 const priority = ref<'high' | 'normal'>('normal');
 const status = ref<'pending' | 'in-progress' | 'done'>('pending');
 const attachments = ref<Array<TodoAttachmentUpload & { previewUrl: string }>>([]);
+const savedAttachments = ref<TodoAttachmentItem[]>([]);
 const draftSavedText = ref('');
 const draftError = ref('');
 const pendingImages = ref(0);
@@ -237,19 +239,14 @@ function clearDraft(): void {
 }
 
 function hydrateModal(): void {
+  savedAttachments.value = [];
   draftError.value = '';
   if (props.editingTodo) {
     title.value = props.editingTodo.title;
     priority.value = props.editingTodo.priority;
     status.value = props.editingTodo.status;
-    attachments.value = (props.editingTodo.attachments ?? [])
-      .filter((a) => Boolean(a.previewUrl))
-      .map((a) => ({
-        name: a.name,
-        mimeType: a.mimeType,
-        dataBase64: a.previewUrl ?? '',
-        previewUrl: a.previewUrl ?? '',
-      }));
+    savedAttachments.value = [...(props.editingTodo.attachments ?? [])];
+    attachments.value = [];
     editor.value?.commands.setContent(props.editingTodo.contentHtml || props.editingTodo.note || '');
     draftSavedText.value = '';
     return;
@@ -300,6 +297,7 @@ function handleSubmit(): void {
   const plain = editor.value?.getText().trim() ?? '';
   emit('submit', {
     creationKey,
+    keepAttachmentIds: props.editingTodo ? savedAttachments.value.map(a => a.id) : undefined,
     title: title.value.trim(),
     note: plain,
     contentHtml: editor.value?.isEmpty && !html.includes('<img ') ? '' : html,
@@ -455,7 +453,14 @@ onBeforeUnmount(() => {
           <EditorContent :editor="editor" />
         </div>
 
-        <div v-if="attachments.length > 0" class="att-strip modal-att-strip">
+        <div v-if="savedAttachments.length || attachments.length" class="att-strip modal-att-strip">
+          <div v-for="(att, idx) in savedAttachments" :key="'saved-' + idx" class="att-thumb">
+            <button v-if="att.previewUrl" class="preview-thumb" type="button" :aria-label="'预览 ' + att.name" @click="emit('previewImage', att.previewUrl)">
+              <img :src="att.previewUrl" :alt="att.name" width="72" height="54" />
+            </button>
+            <span v-else class="att-path-chip" :title="att.path">{{ att.name }} · 预览不可用</span>
+            <button class="att-rm" type="button" :aria-label="'移除附件 ' + att.name" @click="savedAttachments.splice(idx, 1)">×</button>
+          </div>
           <div v-for="(att, idx) in attachments" :key="idx" class="att-thumb">
             <button class="preview-thumb" type="button" :aria-label="'预览 ' + att.name" @click="emit('previewImage', att.previewUrl)">
               <img :src="att.previewUrl" :alt="att.name" width="72" height="54" />
