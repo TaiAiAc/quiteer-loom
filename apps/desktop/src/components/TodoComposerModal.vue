@@ -267,7 +267,12 @@ onBeforeUnmount(() => {
             <span class="pill pill-green">{{ editingTodo ? `编辑 ${editingTodo.id}` : '新建工作区待办' }}</span>
             <span v-if="draftSavedText" class="draft-status">{{ draftSavedText }}</span>
           </div>
-          <button class="btn btn-sm" type="button" @click="handleSaveDraftAndClose">ESC 关闭</button>
+          <button class="modal-close-btn" type="button" title="关闭 (ESC)" aria-label="关闭" @click="handleSaveDraftAndClose">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
         </div>
 
         <input
@@ -417,10 +422,11 @@ onBeforeUnmount(() => {
             <button
               class="btn btn-primary"
               type="button"
+              title="Ctrl+Enter / Cmd+Enter 快速提交"
               :disabled="!title.trim()"
               @click="handleSubmit"
             >
-              {{ editingTodo ? '保存修改' : '创建待办 (⌘↵)' }}
+              {{ editingTodo ? '保存修改' : '创建待办' }}
             </button>
           </div>
         </div>

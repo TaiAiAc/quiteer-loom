@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 export type TodoPriority = 'high' | 'normal';
 export type TodoStatus = 'pending' | 'in-progress' | 'done';
@@ -44,12 +45,45 @@ interface TodoStoreFile {
   items: WorkspaceTodo[];
 }
 
+function normalizeFsPath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * 若当前目录属于某个多文件夹工作区（~/.config/quiteer-loom/workspaces.json），
+ * 则统一映射到该工作区的主目录（path）存储待办，实现同一项目多子仓共享待办队列。
+ */
+function resolveTodoWorkspace(workspace: ShadowWorkspace): ShadowWorkspace {
+  try {
+    const regPath = path.join(os.homedir(), '.config', 'quiteer-loom', 'workspaces.json');
+    if (!fs.existsSync(regPath)) return workspace;
+    const raw = JSON.parse(fs.readFileSync(regPath, 'utf8')) as Array<{
+      path?: string;
+      folders?: string[];
+    }>;
+    if (!Array.isArray(raw)) return workspace;
+    const target = normalizeFsPath(workspace.paths.projectRoot);
+    for (const ws of raw) {
+      if (!ws?.path) continue;
+      const allFolders = Array.isArray(ws.folders) && ws.folders.length > 0 ? ws.folders : [ws.path];
+      if (allFolders.some((f) => typeof f === 'string' && normalizeFsPath(f) === target)) {
+        if (normalizeFsPath(ws.path) === target) return workspace;
+        return new ShadowWorkspace(ws.path, path.dirname(workspace.paths.rootDir));
+      }
+    }
+  } catch {
+    // ignore registry parse errors and fall back to current workspace
+  }
+  return workspace;
+}
+
 function todosFilePath(workspace: ShadowWorkspace): string {
-  return path.join(workspace.paths.rootDir, 'todos.json');
+  return path.join(resolveTodoWorkspace(workspace).paths.rootDir, 'todos.json');
 }
 
 function assetsPoolDir(workspace: ShadowWorkspace): string {
-  return path.join(workspace.paths.rootDir, 'assets-pool');
+  return path.join(resolveTodoWorkspace(workspace).paths.rootDir, 'assets-pool');
 }
 
 function extFromMime(mimeType: string): string {

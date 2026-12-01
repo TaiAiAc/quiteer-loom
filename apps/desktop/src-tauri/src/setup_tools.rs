@@ -199,16 +199,30 @@ pub fn run_project_preflight(project_root: &str) -> String {
 
 /// 探测本机外部生态运行前提（npx / uvx）与内置 sidecar 状态
 pub fn detect_runtime_prereqs() -> String {
-    let has_node = resolve_executable("node").is_some();
+    let node_path = resolve_executable("node");
+    let has_node = node_path.is_some();
     let has_npx = resolve_executable("npx").is_some();
     let has_uvx = resolve_executable("uvx").is_some();
     let has_bundled_sidecar = env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("shadow-check").exists() || d.join("shadow-check.exe").exists()))
         .unwrap_or(false);
+    let mcp_server_path = crate::daemon_manager::find_daemon_cli_script().and_then(|cli_path| {
+        let candidate = cli_path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|dist| dist.join("mcp").join("server.js"));
+        candidate.filter(|p| p.is_file()).map(|p| p.to_string_lossy().to_string())
+    });
+    let mcp_cmd_json = node_path
+        .map(|p| escape_json_string(&p.to_string_lossy()))
+        .unwrap_or_else(|| "null".to_string());
+    let mcp_srv_json = mcp_server_path
+        .map(|p| escape_json_string(&p))
+        .unwrap_or_else(|| "null".to_string());
     format!(
-        r#"{{"node":{},"npx":{},"uvx":{},"bundledSidecar":{}}}"#,
-        has_node, has_npx, has_uvx, has_bundled_sidecar
+        r#"{{"node":{},"npx":{},"uvx":{},"bundledSidecar":{},"mcpCommand":{},"mcpServerPath":{}}}"#,
+        has_node, has_npx, has_uvx, has_bundled_sidecar, mcp_cmd_json, mcp_srv_json
     )
 }
 

@@ -55,7 +55,7 @@ fn show_and_focus_main(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn open_module_popout(
+async fn open_module_popout(
     app: AppHandle,
     module_id: String,
     title: String,
@@ -73,6 +73,8 @@ fn open_module_popout(
         .replace('%', "%25")
         .replace('&', "%26")
         .replace('=', "%3D")
+        .replace('#', "%23")
+        .replace('+', "%2B")
         .replace(' ', "%20");
     let url = format!("index.html?popout={}&project={}", module_id, encoded_root);
     let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
@@ -96,7 +98,7 @@ fn open_module_popout(
 }
 
 #[tauri::command]
-fn dock_back_to_main(app: AppHandle, module_id: String) -> Result<(), String> {
+async fn dock_back_to_main(app: AppHandle, module_id: String) -> Result<(), String> {
     let label = format!("popout-{}", module_id);
     show_and_focus_main(&app);
     let _ = app.emit("window://dock-back", module_id);
@@ -244,13 +246,17 @@ fn write_workspaces_registry(json_str: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn run_startup_self_check() -> String {
-    setup_tools::run_startup_self_check()
+async fn run_startup_self_check() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_tools::run_startup_self_check)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
 }
 
 #[tauri::command]
-fn detect_runtime_prereqs() -> String {
-    setup_tools::detect_runtime_prereqs()
+async fn detect_runtime_prereqs() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_tools::detect_runtime_prereqs)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
 }
 
 #[tauri::command]
@@ -268,18 +274,24 @@ fn write_agent_config(
 }
 
 #[tauri::command]
-fn run_project_preflight(project_root: String) -> String {
-    setup_tools::run_project_preflight(&project_root)
+async fn run_project_preflight(project_root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::run_project_preflight(&project_root))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
 }
 
 #[tauri::command]
-fn scan_listening_ports() -> Result<String, String> {
-    modules_ops::scan_listening_ports()
+async fn scan_listening_ports() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(modules_ops::scan_listening_ports)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn kill_process(pid: u32) -> Result<String, String> {
-    modules_ops::kill_process_by_pid(pid)
+async fn kill_process(pid: u32) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules_ops::kill_process_by_pid(pid))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
@@ -297,28 +309,47 @@ fn sync_project_rules(
 }
 
 #[tauri::command]
-fn list_git_worktrees(project_root: String) -> Result<String, String> {
-    modules_ops::list_git_worktrees(&project_root)
+async fn list_git_worktrees(project_root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules_ops::list_git_worktrees(&project_root))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn create_safety_snapshot(project_root: String, label: String) -> Result<String, String> {
-    modules_ops::create_safety_snapshot(&project_root, &label)
+async fn create_safety_snapshot(project_root: String, label: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules_ops::create_safety_snapshot(&project_root, &label))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn install_curated_skill(
+async fn install_curated_skill(
     project_root: String,
     source: String,
     skill_flag: Option<String>,
     global_scope: bool,
 ) -> Result<String, String> {
-    modules_ops::install_curated_skill(&project_root, &source, skill_flag, global_scope)
+    tauri::async_runtime::spawn_blocking(move || {
+        modules_ops::install_curated_skill(&project_root, &source, skill_flag, global_scope)
+    })
+    .await
+    .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn discover_external_plugins() -> String {
-    modules_ops::discover_external_plugins()
+async fn uninstall_skill(project_root: String, skill_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules_ops::uninstall_installed_skill(&project_root, &skill_name)
+    })
+    .await
+    .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn discover_external_plugins() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(modules_ops::discover_external_plugins)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
 }
 
 #[tauri::command]
@@ -601,6 +632,7 @@ pub fn run() {
             }
 
             let _tray = tray_builder.build(app)?;
+            show_and_focus_main(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -652,6 +684,7 @@ pub fn run() {
             create_safety_snapshot,
             list_safety_snapshots,
             install_curated_skill,
+            uninstall_skill,
             list_installed_skills,
             discover_external_plugins,
             query_tasks,

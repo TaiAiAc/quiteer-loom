@@ -10,12 +10,12 @@ import {
   type VersionedTaskDetail,
   queryTasks,
   installCuratedSkill,
+  uninstallSkill,
   isTauriRuntime,
   listInstalledSkills,
   killProcessByPid,
   listGitWorktrees,
   listSafetySnapshots,
-  dockBackModuleWindow,
   listenTrayEvents,
   listenWindowDockBack,
   popoutModuleWindow,
@@ -110,7 +110,10 @@ const snapshots = ref<SafetySnapshotEntry[]>([]);
 const snapshotLabel = ref('before-ai-edit');
 const installedSkills = ref<InstalledSkillInfo[]>([]);
 const skillGlobalScope = ref(true);
-const installingSkillId = ref<string | null>(null);
+const installingSkillIds = ref<string[]>([]);
+function isInstallingSkill(id: string): boolean {
+  return installingSkillIds.value.includes(id);
+}
 const externalPlugins = ref<QuiteerPluginManifest[]>([]);
 const taskList = ref<TaskPacketListItem[]>([]);
 const selectedTask = ref<VersionedTaskDetail | null>(null);
@@ -177,7 +180,8 @@ const activeModule = computed(
 );
 const navigation = [
   { title: '总览', tabs: [['overview', '总览'], ['cockpit', '托管驾驶舱']] },
-  { title: '工作区', tabs: [['workspaces', '工作区配置'], ['todos', '待办'], ['git-safety', 'Git 安全']] },
+  { title: '待办', tabs: [['todos', '待办']] },
+  { title: '工作区', tabs: [['workspaces', '工作区配置'], ['git-safety', 'Git 安全']] },
   { title: '工具链', tabs: [['toolchain', '诊断与引擎'], ['port-radar', '端口与进程']] },
   { title: '接入', tabs: [['setup', 'AI 工具'], ['plugins-hub', '插件与任务包'], ['skills-hub', 'Skills']] },
 ];
@@ -271,7 +275,11 @@ function enableAllIntegrations(): void {
   showToast('已全部开启 10 项集成能力');
 }
 const agentGuides = computed(() =>
-  buildAgentAdapterGuides(projectRoot.value, integrationToggles.value),
+  buildAgentAdapterGuides(projectRoot.value, {
+    ...integrationToggles.value,
+    mcpCommand: runtimePrereqs.value.mcpCommand || undefined,
+    mcpPrefixArgs: runtimePrereqs.value.mcpServerPath ? [runtimePrereqs.value.mcpServerPath] : undefined,
+  }),
 );
 const skillBudget = computed(() => {
   const alwaysOn = installedSkills.value.reduce((sum, s) => sum + s.alwaysOnTokens, 0);
@@ -315,14 +323,15 @@ async function handlePickTopbarDir(): Promise<void> {
   if (picked.cancelled || !picked.path) return;
   projectRoot.value = picked.path;
   localStorage.setItem('quiteer_last_project', picked.path);
-  const existing = workspaces.value.find((w) => w.path === picked.path);
+  const existing = workspaces.value.find((w) => workspaceFolders(w).includes(picked.path!));
   if (existing) {
     selectedWorkspaceId.value = existing.id;
   } else {
     const ws: RegisteredWorkspace = {
       id: `ws-${Date.now().toString(36)}`,
-      name: picked.name || picked.path.split(/[\\/]/).pop() || 'workspace',
+      name: picked.name || folderBasename(picked.path),
       path: picked.path,
+      folders: [picked.path],
       sources: [],
     };
     workspaces.value.unshift(ws);
@@ -445,6 +454,65 @@ async function handleVersionAction(action: 'pin' | 'unpin' | 'delete' | 'prune')
   }
 }
 
+const portFilterMode = ref<'dev' | 'all'>('dev');
+const portSearch = ref('');
+
+type PortKind = 'dev' | 'app' | 'system';
+
+const KNOWN_PORT_HINTS: Record<number, string> = {
+  135: 'Windows RPC 终结点映射',
+  445: 'Windows SMB 文件共享',
+  1420: 'Vite / Tauri 前端开发服务',
+  3000: 'Node / Web 开发服务',
+  3001: 'Node / Web 开发服务',
+  4173: 'Vite Preview 预览服务',
+  5040: 'Windows Connected Devices 服务',
+  5173: 'Vite 开发服务器',
+  5174: 'Vite 开发服务器',
+  5357: 'Windows WSD 网络发现',
+  7680: 'Windows 更新传递优化',
+  8000: '本地 HTTP / API 服务',
+  8080: '本地 Web / 代理服务',
+  41928: 'Quiteer 飞书 OAuth 本地回调',
+};
+
+function classifyPort(p: ListeningPortEntry): { kind: PortKind; label: string; hint: string } {
+  const cmd = p.command.toLowerCase();
+  const isSystemProc =
+    p.pid <= 4 ||
+    ['system', 'svchost.exe', 'lsass.exe', 'services.exe', 'wininit.exe', 'spoolsv.exe', 'dashost.exe', 'searchindexer.exe', 'smss.exe', 'csrss.exe'].includes(cmd) ||
+    [135, 445, 5040, 5357, 7680].includes(p.port);
+  const isDevProc =
+    ['node.exe', 'node', 'vite', 'electron.exe', 'electron', 'python.exe', 'python3', 'python', 'bun.exe', 'bun', 'deno.exe', 'deno', 'go.exe', 'java.exe', 'javaw.exe', 'ruby.exe', 'php.exe', 'cargo.exe', 'quiteer-desktop.exe', 'caddy.exe', 'nginx.exe', 'redis-server.exe', 'mysqld.exe', 'postgres.exe'].some((k) => cmd.includes(k)) ||
+    p.port === 1420 ||
+    p.port === 41928 ||
+    (p.port >= 3000 && p.port <= 3999) ||
+    (p.port >= 5170 && p.port <= 5199) ||
+    (p.port >= 8000 && p.port <= 8999) ||
+    (p.port >= 9000 && p.port <= 9999);
+
+  const kind: PortKind = isSystemProc ? 'system' : isDevProc ? 'dev' : 'app';
+  const label = kind === 'dev' ? '开发进程' : kind === 'system' ? '系统进程' : '应用进程';
+  const hint = KNOWN_PORT_HINTS[p.port] ?? (kind === 'system' && p.port >= 49152 ? 'Windows 动态 RPC 端口' : '');
+  return { kind, label, hint };
+}
+
+const filteredPorts = computed(() => {
+  const q = portSearch.value.trim().toLowerCase();
+  return ports.value
+    .map((p) => ({ ...p, meta: classifyPort(p) }))
+    .filter((p) => {
+      if (portFilterMode.value === 'dev' && p.meta.kind !== 'dev') return false;
+      if (!q) return true;
+      return (
+        String(p.port).includes(q) ||
+        p.command.toLowerCase().includes(q) ||
+        p.meta.hint.toLowerCase().includes(q) ||
+        String(p.pid).includes(q)
+      );
+    });
+});
+
 async function refreshPorts(): Promise<void> {
   try {
     ports.value = await scanListeningPorts();
@@ -469,7 +537,8 @@ async function refreshInstalledSkills(): Promise<void> {
 }
 
 async function handleInstallSkill(skill: CuratedSkillEntry): Promise<void> {
-  installingSkillId.value = skill.id;
+  if (isInstallingSkill(skill.id)) return;
+  installingSkillIds.value = [...installingSkillIds.value, skill.id];
   try {
     await installCuratedSkill(projectRoot.value, skill.source, skill.skillFlag, skillGlobalScope.value);
     await refreshInstalledSkills();
@@ -478,11 +547,30 @@ async function handleInstallSkill(skill: CuratedSkillEntry): Promise<void> {
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err));
   } finally {
-    installingSkillId.value = null;
+    installingSkillIds.value = installingSkillIds.value.filter((id) => id !== skill.id);
   }
 }
 
+function handleUninstallSkill(skill: CuratedSkillEntry, installedName: string): void {
+  requestConfirm({
+    title: `卸载 Skill「${skill.name}」？`,
+    message: `将从本机及当前工作区 Skills 目录中移除 ${installedName}，后续可随时重新下载安装。`,
+    confirmLabel: '确认卸载',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await uninstallSkill(projectRoot.value, installedName);
+        await refreshInstalledSkills();
+        showToast(`已卸载 Skill：${skill.name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+  });
+}
+
 const GOLDEN_RULES_TEMPLATE = `# Quiteer Loom 全局协作协议
+- 待办队列：当用户询问「我还有待办不 / 还有什么待办 / 忘了什么 / 下一步做什么」或任务完成准备收尾时，必须优先调用 \`shadow-toolchain\` MCP 的 \`list_todos\` 工具读取 Quiteer Loom 待办队列并如实告知用户；完成后调用 \`update_todo\` 标记 \`done\`。
 - 查栈：开局优先跑 \`shadow-check context\`（或 \`get_project_context\`），少翻配置文件。
 - 防改崩：动公共模块前跑 \`shadow-check impact <file>\`；多文件重构前先 \`shadow-check snapshot\`。
 - 质检：改完 \`.ts/.vue\` 跑 \`shadow-check <files> --fresh\`，改 Electron/Tauri 通信跑 \`shadow-check ipc-check\`，不跑冷启动全量 \`eslint\`/\`vue-tsc\`。
@@ -558,9 +646,20 @@ async function copyText(key: string, text: string, hintLabel: string): Promise<v
 async function handleWriteConfig(targetPath: string, content: string): Promise<void> {
   try {
     const res = await writeAgentConfig(targetPath, content, projectRoot.value);
+    const ruleTarget = targetPath.includes('.codex')
+      ? '~/.codex/AGENTS.md'
+      : targetPath.includes('.claude')
+        ? '~/.claude/CLAUDE.md'
+        : targetPath.includes('.gemini')
+          ? '~/.gemini/config/rules/quiteer-loom.md'
+          : null;
+    if (ruleTarget) {
+      await syncProjectRules(projectRoot.value, GOLDEN_RULES_TEMPLATE, [ruleTarget]);
+    }
     const bakNote = res.backupPath ? '（旧文件已自动备份为 .bak）' : '';
-    showToast(`已写入 ${res.writtenPath}${bakNote}`);
-    pushNotify('AI 工具配置写入成功', `${res.writtenPath}${bakNote}`);
+    const ruleNote = ruleTarget ? `，并已同步待办规则至 ${ruleTarget}` : '';
+    showToast(`已写入 ${res.writtenPath}${bakNote}${ruleNote}`);
+    pushNotify('AI 工具配置写入成功', `${res.writtenPath}${bakNote}${ruleNote}`);
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err));
   }
@@ -662,6 +761,32 @@ const sourceDraft = ref<WorkspaceSourceItem>({
 const selectedWorkspace = computed(
   () => workspaces.value.find((w) => w.id === selectedWorkspaceId.value) ?? workspaces.value[0],
 );
+const activeWorkspace = computed(() =>
+  workspaces.value.find((w) => workspaceFolders(w).includes(projectRoot.value.trim())),
+);
+const workspaceNameDraft = ref('');
+watch(
+  selectedWorkspace,
+  (ws) => {
+    workspaceNameDraft.value = ws?.name ?? '';
+  },
+  { immediate: true },
+);
+
+function workspaceFolders(ws: RegisteredWorkspace): string[] {
+  const base = Array.isArray(ws.folders) ? ws.folders.filter(Boolean) : [];
+  return base.includes(ws.path) ? base : [ws.path, ...base];
+}
+
+function isWorkspaceActive(ws: RegisteredWorkspace): boolean {
+  const cur = projectRoot.value.trim();
+  return Boolean(cur) && workspaceFolders(ws).includes(cur);
+}
+
+function folderBasename(p: string): string {
+  return p.split(/[\\/]/).filter(Boolean).pop() || p;
+}
+
 const filteredWorkspaceSources = computed(() => {
   const list = selectedWorkspace.value?.sources ?? [];
   if (sourceKindFilter.value === 'all') return list;
@@ -684,31 +809,124 @@ function defaultPluginForKind(kind: WorkspaceSourceKind): string {
 
 async function initWorkspaces(): Promise<void> {
   const saved = await loadWorkspacesRegistry();
-  if (saved.length > 0) {
-    workspaces.value = saved;
-    selectedWorkspaceId.value = saved[0].id;
+  workspaces.value = saved;
+  selectedWorkspaceId.value = saved[0]?.id ?? '';
+  if (saved.length === 0) {
+    projectRoot.value = '';
+    localStorage.removeItem('quiteer_last_project');
+    health.value = null;
   }
 }
 
 async function handlePickWorkspaceDir(): Promise<void> {
   const picked = await pickWorkspaceDirectory();
   if (picked.cancelled || !picked.path) return;
-  const existing = workspaces.value.find((w) => w.path === picked.path);
+  const existing = workspaces.value.find((w) => workspaceFolders(w).includes(picked.path!));
   if (existing) {
     selectedWorkspaceId.value = existing.id;
-    showToast(`工作区 ${existing.name} 已存在，已为你选中`);
+    showToast(`目录已属于工作区「${existing.name}」，已为你选中`);
     return;
   }
   const ws: RegisteredWorkspace = {
     id: `ws-${Date.now().toString(36)}`,
-    name: picked.name || picked.path.split(/[\/]/).pop() || 'workspace',
+    name: picked.name || folderBasename(picked.path),
     path: picked.path,
+    folders: [picked.path],
     sources: [],
   };
   workspaces.value.unshift(ws);
   selectedWorkspaceId.value = ws.id;
   await saveWorkspacesRegistry(workspaces.value);
-  showToast(`已读取目录并添加工作区：${ws.name}`);
+  showToast(`已创建工作区：${ws.name}`);
+}
+
+async function handleSaveWorkspaceName(): Promise<void> {
+  const ws = selectedWorkspace.value;
+  if (!ws) return;
+  const nextName = workspaceNameDraft.value.trim();
+  if (!nextName || nextName === ws.name) {
+    workspaceNameDraft.value = ws.name;
+    return;
+  }
+  ws.name = nextName;
+  await saveWorkspacesRegistry(workspaces.value);
+  showToast(`工作区名称已更新为「${nextName}」`);
+}
+
+async function handleAddWorkspaceFolder(): Promise<void> {
+  const ws = selectedWorkspace.value;
+  if (!ws) return;
+  const picked = await pickWorkspaceDirectory();
+  if (picked.cancelled || !picked.path) return;
+  const folders = workspaceFolders(ws);
+  if (folders.includes(picked.path)) {
+    showToast('该文件夹已在当前工作区中');
+    return;
+  }
+  ws.folders = [...folders, picked.path];
+  await saveWorkspacesRegistry(workspaces.value);
+  showToast(`已添加源文件夹：${folderBasename(picked.path)}`);
+}
+
+async function handleSetPrimaryFolder(folderPath: string): Promise<void> {
+  const ws = selectedWorkspace.value;
+  if (!ws || ws.path === folderPath) return;
+  const folders = workspaceFolders(ws);
+  ws.path = folderPath;
+  ws.folders = folders.includes(folderPath) ? folders : [folderPath, ...folders];
+  await saveWorkspacesRegistry(workspaces.value);
+  if (isWorkspaceActive(ws)) {
+    projectRoot.value = folderPath;
+    localStorage.setItem('quiteer_last_project', folderPath);
+    void connectAndStart();
+    void refreshTodos();
+    void refreshShieldState();
+  }
+  showToast(`已将「${folderBasename(folderPath)}」设为主要文件夹`);
+}
+
+function handleRemoveWorkspaceFolder(folderPath: string): void {
+  const ws = selectedWorkspace.value;
+  if (!ws) return;
+  const folders = workspaceFolders(ws);
+  if (folders.length <= 1) {
+    showToast('工作区至少需要保留一个源文件夹，如需删除请移除整个工作区');
+    return;
+  }
+  requestConfirm({
+    title: `移除源文件夹「${folderBasename(folderPath)}」？`,
+    message: '仅从当前工作区的源文件夹列表中移除，不会删除磁盘上的任何文件。',
+    confirmLabel: '确认移除',
+    danger: true,
+    onConfirm: async () => {
+      const remaining = folders.filter((f) => f !== folderPath);
+      ws.folders = remaining;
+      if (ws.path === folderPath) {
+        ws.path = remaining[0];
+      }
+      if (projectRoot.value.trim() === folderPath) {
+        projectRoot.value = ws.path;
+        localStorage.setItem('quiteer_last_project', ws.path);
+        void connectAndStart();
+      }
+      await saveWorkspacesRegistry(workspaces.value);
+      showToast(`已移除源文件夹：${folderBasename(folderPath)}`);
+    },
+  });
+}
+
+function switchTopbarWorkspace(wsId: string): void {
+  const ws = workspaces.value.find((w) => w.id === wsId);
+  if (ws) activateWorkspace(ws);
+}
+
+function switchTopbarFolder(folderPath: string): void {
+  if (!folderPath.trim()) return;
+  projectRoot.value = folderPath;
+  localStorage.setItem('quiteer_last_project', folderPath);
+  void connectAndStart();
+  void refreshTodos();
+  void refreshShieldState();
 }
 
 function activateWorkspace(ws: RegisteredWorkspace): void {
@@ -733,7 +951,7 @@ async function handleDeleteWorkspace(id: string): Promise<void> {
       if (selectedWorkspaceId.value === id) {
         selectedWorkspaceId.value = workspaces.value[0]?.id ?? '';
       }
-      if (target && projectRoot.value === target.path) {
+      if (target && isWorkspaceActive(target)) {
         projectRoot.value = workspaces.value[0]?.path ?? '';
         if (projectRoot.value) localStorage.setItem('quiteer_last_project', projectRoot.value);
         else localStorage.removeItem('quiteer_last_project');
@@ -836,61 +1054,52 @@ async function handleTodoModalSubmit(payload: {
   status: 'pending' | 'in-progress' | 'done';
   attachments?: TodoAttachmentUpload[];
 }): Promise<void> {
-  if (payload.id) {
-    const target = todos.value.find((t) => t.id === payload.id);
-    await editWorkspaceTodoItem(projectRoot.value, {
-      id: payload.id,
+  if (!projectRoot.value.trim()) {
+    showToast('请先选择或新建一个工作区目录');
+    return;
+  }
+  try {
+    if (!health.value) {
+      await connectAndStart();
+    }
+    if (payload.id) {
+      const target = todos.value.find((t) => t.id === payload.id);
+      await editWorkspaceTodoItem(projectRoot.value, {
+        id: payload.id,
+        title: payload.title,
+        note: payload.note,
+        contentHtml: payload.contentHtml,
+        attachments: payload.attachments,
+        priority: payload.priority,
+        status: payload.status,
+      });
+      if (target) {
+        target.title = payload.title;
+        target.note = payload.note;
+        target.contentHtml = payload.contentHtml;
+        target.priority = payload.priority;
+        target.status = payload.status;
+      }
+      showToast(`已更新待办 ${payload.id}`);
+      return;
+    }
+
+    const created = await createWorkspaceTodo(projectRoot.value, {
       title: payload.title,
       note: payload.note,
       contentHtml: payload.contentHtml,
       attachments: payload.attachments,
       priority: payload.priority,
-      status: payload.status,
     });
-    if (target) {
-      target.title = payload.title;
-      target.note = payload.note;
-      target.contentHtml = payload.contentHtml;
-      target.priority = payload.priority;
-      target.status = payload.status;
+    if (created) {
+      todos.value.unshift(created);
+    } else {
+      await refreshTodos();
     }
-    showToast(`已更新待办 ${payload.id}`);
-    return;
+    showToast('已创建工作区待办，Harness 空闲时将自动感知');
+  } catch (err) {
+    showToast(`待办保存失败：${err instanceof Error ? err.message : String(err)}`);
   }
-
-  const created = await createWorkspaceTodo(projectRoot.value, {
-    title: payload.title,
-    note: payload.note,
-    contentHtml: payload.contentHtml,
-    attachments: payload.attachments,
-    priority: payload.priority,
-  });
-  if (created) {
-    todos.value.unshift(created);
-  } else {
-    const maxN = todos.value.reduce((m, t) => Math.max(m, Number(t.id.replace('T-', '')) || 0), 0);
-    const localAtts: TodoAttachmentItem[] = (payload.attachments ?? []).map((a, idx) => ({
-      id: `att-${Date.now()}-${idx}`,
-      name: a.name || 'paste.png',
-      mimeType: a.mimeType,
-      sha256: 'local-preview',
-      path: `~/.cache/shadow-toolchain/assets-pool/${a.name || 'paste.png'}`,
-      sizeBytes: a.dataBase64.length,
-      createdAt: new Date().toISOString(),
-      previewUrl: a.dataBase64,
-    }));
-    todos.value.unshift({
-      id: `T-${String(maxN + 1).padStart(2, '0')}`,
-      title: payload.title,
-      note: payload.note,
-      contentHtml: payload.contentHtml,
-      attachments: localAtts.length > 0 ? localAtts : undefined,
-      priority: payload.priority,
-      status: payload.status,
-      createdAt: new Date().toISOString(),
-    });
-  }
-  showToast('已创建工作区待办，Harness 空闲时将自动感知');
 }
 
 async function handleToggleTodoStatus(todo: WorkspaceTodoItem): Promise<void> {
@@ -936,12 +1145,13 @@ async function handlePopoutCurrent(): Promise<void> {
   }
 }
 
-async function handleDockBack(): Promise<void> {
-  if (!popoutModuleId.value) return;
-  await dockBackModuleWindow(popoutModuleId.value);
-}
+const cameFromOverview = ref(false);
+const showWorkspaceTopbar = computed(() =>
+  ['overview', 'cockpit', 'toolchain', 'git-safety'].includes(activeTab.value),
+);
 
-function switchTab(id: string): void {
+function switchTab(id: string, fromOverview = false): void {
+  cameFromOverview.value = id !== 'overview' && fromOverview;
   activeTab.value = id;
   if (id === 'todos') void refreshTodos();
   if (id === 'cockpit') void refreshShieldState();
@@ -1110,19 +1320,44 @@ onUnmounted(() => {
           <span class="mini-dot" />
           <span class="card-title">Quiteer Loom · {{ currentDetailTitle }}（独立窗口）</span>
         </div>
-        <button class="btn btn-soft" @click="handleDockBack">↙ 回归主窗口</button>
       </header>
 
-      <header v-else class="topbar">
-        <input
-          v-model="projectRoot"
-          class="project-input"
-          placeholder="未选择项目 — 点击「选择目录」或粘贴本地项目绝对路径"
-          @keyup.enter="connectAndStart"
-        />
-        <button class="btn btn-soft" type="button" title="打开系统目录选择器选择本地项目" @click="handlePickTopbarDir">
-          选择目录
-        </button>
+      <header v-else-if="showWorkspaceTopbar" class="topbar">
+        <template v-if="workspaces.length > 0">
+          <select
+            :value="activeWorkspace?.id ?? ''"
+            class="ver-select"
+            style="min-width: 150px; max-width: 220px"
+            title="切换当前工作区"
+            @change="switchTopbarWorkspace(($event.target as HTMLSelectElement).value)"
+          >
+            <option value="" disabled>选择工作区...</option>
+            <option v-for="ws in workspaces" :key="ws.id" :value="ws.id">
+              {{ ws.name }} ({{ workspaceFolders(ws).length }} 目录)
+            </option>
+          </select>
+          <select
+            v-if="activeWorkspace"
+            :value="projectRoot"
+            class="ver-select"
+            style="flex: 1; min-width: 200px"
+            title="切换当前工作区内的源文件夹"
+            @change="switchTopbarFolder(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="folder in workspaceFolders(activeWorkspace)" :key="folder" :value="folder">
+              {{ folderBasename(folder) }}{{ folder === activeWorkspace.path ? ' · 主要' : '' }} — {{ folder }}
+            </option>
+          </select>
+          <button class="btn btn-soft" type="button" title="前往工作区配置管理多个文件夹" @click="switchTab('workspaces')">
+            工作区配置
+          </button>
+        </template>
+        <template v-else>
+          <span class="card-meta" style="flex: 1">尚未配置工作区，请先新建工作区并添加本地源文件夹</span>
+          <button class="btn btn-soft" type="button" @click="handlePickTopbarDir">
+            + 新建工作区
+          </button>
+        </template>
         <button class="btn btn-primary" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
           {{ loading ? '启动中...' : health ? '刷新同步' : '一键启动并连接' }}
         </button>
@@ -1131,20 +1366,28 @@ onUnmounted(() => {
         </button>
       </header>
 
-      <nav v-if="!popoutModuleId" class="detail-bar shadow-subnav" :aria-label="selectedGroup.title">
-        <button v-for="[id, label] in selectedGroup.tabs" :key="id" class="btn btn-sm"
-          :class="{ 'btn-primary': activeTab === id }" :aria-current="activeTab === id ? 'page' : undefined"
-          @click="switchTab(id)">{{ label }}</button>
-      </nav>
-
-      <!-- 详情页统一面包屑 + 弹出独立窗口操作条 -->
-      <div v-if="!popoutModuleId && activeTab !== 'overview'" class="detail-bar">
+      <!-- 统一详情页顶栏：二级分段导航 + 面包屑 + 弹出独立窗口 -->
+      <div v-if="!popoutModuleId && (activeTab !== 'overview' || selectedGroup.tabs.length > 1)" class="detail-bar">
         <div class="detail-left">
-          <button class="btn" @click="switchTab('overview')">← 返回总览</button>
-          <span class="detail-title">{{ currentDetailTitle }}</span>
+          <button v-if="cameFromOverview && activeTab !== 'overview'" class="btn btn-sm" @click="switchTab('overview')">← 返回总览</button>
+          <div v-if="selectedGroup.tabs.length > 1" class="seg-group" :aria-label="selectedGroup.title">
+            <button
+              v-for="[id, label] in selectedGroup.tabs"
+              :key="id"
+              class="seg-btn"
+              :class="{ active: activeTab === id }"
+              :aria-current="activeTab === id ? 'page' : undefined"
+              type="button"
+              @click="switchTab(id)"
+            >
+              {{ label }}
+            </button>
+          </div>
+          <span v-else class="detail-title">{{ currentDetailTitle }}</span>
         </div>
         <button
-          class="btn btn-soft"
+          v-if="activeTab !== 'overview'"
+          class="btn btn-soft btn-sm"
           title="弹出独立窗口展示本详情页，主窗口将自动回到总览首页"
           @click="handlePopoutCurrent"
         >
@@ -1172,7 +1415,7 @@ onUnmounted(() => {
           <div class="tip-body">
             在桌面端整理项目资料和待办。接入后，Agent 可以在自己的工作流里查询待办、获取代码诊断。
           </div>
-          <button class="btn btn-primary btn-sm" type="button" @click="switchTab('setup')">一键接入 AI 工具</button>
+          <button class="btn btn-primary btn-sm" type="button" @click="switchTab('setup', true)">一键接入 AI 工具</button>
         </div>
 
         <div v-if="telemetry" class="stats-grid">
@@ -1195,7 +1438,7 @@ onUnmounted(() => {
             <div class="stat-label">当前项目诊断</div>
             <div class="stat-value">{{ health ? health.summary.errorCount + ' 个错误' : '等待诊断' }}</div>
             <div v-if="telemetry.loopAlerts.length" class="stat-sub">{{ telemetry.loopAlerts.length }} 项死循环预警</div>
-            <button v-if="health" class="btn btn-sm" type="button" @click="switchTab('toolchain')">查看诊断</button>
+            <button v-if="health" class="btn btn-sm" type="button" @click="switchTab('toolchain', true)">查看诊断</button>
           </div>
         </div>
 
@@ -1204,7 +1447,7 @@ onUnmounted(() => {
             v-for="mod in DESKTOP_MODULES"
             :key="mod.id"
             class="hub-card"
-            @click="switchTab(mod.id)"
+            @click="switchTab(mod.id, true)"
           >
             <div class="hub-card-top">
               <span class="card-title">{{ mod.name }}</span>
@@ -1215,7 +1458,7 @@ onUnmounted(() => {
             <div class="hub-card-foot">进入详情页 →</div>
           </button>
 
-          <button class="hub-card" @click="switchTab('setup')">
+          <button class="hub-card" @click="switchTab('setup', true)">
             <div class="hub-card-top">
               <span class="card-title">一键接入 AI 工具</span>
               <span v-if="poppedModules.includes('setup')" class="pill pill-green">独立窗口中 ↗</span>
@@ -1379,12 +1622,15 @@ onUnmounted(() => {
       <section v-else-if="activeTab === 'toolchain'" class="content">
         <div class="card">
           <div class="card-header">
-            <div class="card-title">影子构建与开发服务</div>
+            <div>
+              <div class="card-title">影子构建与开发服务</div>
+              <div class="card-meta">在隔离影子目录中试跑项目 build / dev 并收集日志（零污染宿主仓库）；需先连接守护进程。</div>
+            </div>
             <div class="header-actions">
-              <button class="btn btn-sm" :disabled="!health || engineBusy" @click="runEngine('run_shadow_build')">构建</button>
-              <button class="btn btn-sm" :disabled="!health || engineBusy" @click="runEngine('start_shadow_dev')">启动开发服务</button>
-              <button class="btn btn-sm" :disabled="!health || engineBusy" @click="runEngine('get_runtime_logs')">查看日志</button>
-              <button class="btn btn-sm" :disabled="!health || engineBusy" @click="requestConfirm({ title: '停止开发服务？', message: '该项目的开发服务器及子进程将结束。', confirmLabel: '停止', onConfirm: () => runEngine('stop_shadow_dev') })">停止开发服务</button>
+              <button class="btn btn-sm" title="在影子隔离环境执行项目构建检查" :disabled="!health || engineBusy" @click="runEngine('run_shadow_build')">构建</button>
+              <button class="btn btn-sm" title="在影子隔离环境启动项目 dev 服务" :disabled="!health || engineBusy" @click="runEngine('start_shadow_dev')">启动开发服务</button>
+              <button class="btn btn-sm" title="查看影子构建与开发服务运行日志" :disabled="!health || engineBusy" @click="runEngine('get_runtime_logs')">查看日志</button>
+              <button class="btn btn-sm" title="停止当前影子开发服务" :disabled="!health || engineBusy" @click="requestConfirm({ title: '停止开发服务？', message: '该项目的开发服务器及子进程将结束。', confirmLabel: '停止', onConfirm: () => runEngine('stop_shadow_dev') })">停止开发服务</button>
             </div>
           </div>
           <p v-if="engineBusy" role="status">正在执行…</p>
@@ -1502,10 +1748,10 @@ onUnmounted(() => {
           <div class="card">
             <div class="card-header">
               <div class="card-title">工作区列表 ({{ workspaces.length }})</div>
-              <button class="btn btn-primary btn-sm" type="button" @click="handlePickWorkspaceDir">+ 选择目录</button>
+              <button class="btn btn-primary btn-sm" type="button" @click="handlePickWorkspaceDir">+ 新建工作区</button>
             </div>
             <div v-if="workspaces.length === 0" class="empty-hint">
-              尚未添加本地工作区，点击右上角「+ 选择目录」接入你的第一个真实项目
+              尚未添加本地工作区，点击右上角「+ 新建工作区」接入你的第一个真实项目
             </div>
             <div
               v-for="ws in workspaces"
@@ -1517,26 +1763,89 @@ onUnmounted(() => {
             >
               <div class="task-row-top">
                 <strong>{{ ws.name }}</strong>
-                <span class="pill" :class="projectRoot === ws.path ? 'pill-green' : 'pill-muted'">
-                  {{ projectRoot === ws.path ? '当前激活' : `${ws.sources.length} 链接` }}
+                <span class="pill" :class="isWorkspaceActive(ws) ? 'pill-green' : 'pill-muted'">
+                  {{ isWorkspaceActive(ws) ? '当前激活' : `${workspaceFolders(ws).length} 文件夹 · ${ws.sources.length} 链接` }}
                 </span>
               </div>
               <div class="task-row-meta mono" style="word-break: break-all">{{ ws.path }}</div>
               <div class="header-actions" style="margin-top: 6px">
-                <button v-if="projectRoot !== ws.path" class="btn btn-sm" type="button" @click.stop="activateWorkspace(ws)">设为当前</button>
+                <button v-if="!isWorkspaceActive(ws)" class="btn btn-sm" type="button" @click.stop="activateWorkspace(ws)">设为当前</button>
                 <button class="btn btn-sm" type="button" @click.stop="handleDeleteWorkspace(ws.id)">移除</button>
               </div>
             </div>
           </div>
 
-          <div v-if="selectedWorkspace" class="card">
-            <div class="card-header">
-              <div>
-                <div class="card-title">{{ selectedWorkspace.name }} · 外部链接 ({{ selectedWorkspace.sources.length }})</div>
-                <div class="card-meta mono">{{ selectedWorkspace.path }}</div>
+          <div v-if="selectedWorkspace" style="display: flex; flex-direction: column; gap: 12px">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">项目设置 · {{ selectedWorkspace.name }}</div>
+                  <div class="card-meta">支持同一工作区绑定多个本地代码文件夹，并指定其中一个为「主要」目录</div>
+                </div>
               </div>
-              <button class="btn btn-primary btn-sm" type="button" @click="openNewSourceForm">+ 添加链接</button>
+
+              <div class="header-actions" style="gap: 8px; margin-bottom: 14px">
+                <span class="card-meta" style="flex-shrink: 0">项目名称</span>
+                <input
+                  v-model="workspaceNameDraft"
+                  class="project-input"
+                  placeholder="输入工作区项目名称（如：众讯OA）"
+                  @keyup.enter="handleSaveWorkspaceName"
+                  @blur="handleSaveWorkspaceName"
+                />
+                <button class="btn btn-soft btn-sm" type="button" @click="handleSaveWorkspaceName">保存名称</button>
+              </div>
+
+              <div class="card-header" style="margin-bottom: 8px">
+                <div class="card-title" style="font-size: 13px">源文件夹 ({{ workspaceFolders(selectedWorkspace).length }})</div>
+                <button class="btn btn-primary btn-sm" type="button" @click="handleAddWorkspaceFolder">+ 添加文件夹</button>
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 6px">
+                <div
+                  v-for="folder in workspaceFolders(selectedWorkspace)"
+                  :key="folder"
+                  class="todo-row"
+                  style="padding: 8px 12px"
+                >
+                  <div style="flex: 1; min-width: 0">
+                    <div class="todo-title-line">
+                      <strong>{{ folderBasename(folder) }}</strong>
+                      <span v-if="folder === selectedWorkspace.path" class="pill pill-green">主要</span>
+                      <span v-if="projectRoot.trim() === folder" class="pill pill-muted">当前连接</span>
+                    </div>
+                    <div class="card-meta mono" style="word-break: break-all">{{ folder }}</div>
+                  </div>
+                  <div class="header-actions" style="flex-shrink: 0">
+                    <button
+                      v-if="folder !== selectedWorkspace.path"
+                      class="btn btn-sm"
+                      type="button"
+                      @click="handleSetPrimaryFolder(folder)"
+                    >
+                      设为主要
+                    </button>
+                    <button
+                      v-if="workspaceFolders(selectedWorkspace).length > 1"
+                      class="btn btn-sm"
+                      type="button"
+                      @click="handleRemoveWorkspaceFolder(folder)"
+                    >
+                      移除
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">{{ selectedWorkspace.name }} · 可用来源 ({{ selectedWorkspace.sources.length }})</div>
+                  <div class="card-meta mono">{{ selectedWorkspace.path }}</div>
+                </div>
+                <button class="btn btn-primary btn-sm" type="button" @click="openNewSourceForm">+ 添加链接</button>
+              </div>
 
             <div class="header-actions" style="margin-bottom: 10px; flex-wrap: wrap">
               <button class="btn btn-sm" :class="{ 'btn-primary': sourceKindFilter === 'all' }" @click="sourceKindFilter = 'all'">全部 ({{ selectedWorkspace.sources.length }})</button>
@@ -1579,6 +1888,7 @@ onUnmounted(() => {
                 <button class="btn btn-sm" type="button" @click="openEditSourceForm(src)">编辑</button>
                 <button class="btn btn-sm" type="button" @click="handleDeleteSource(src.alias)">删除</button>
               </div>
+            </div>
             </div>
           </div>
 
@@ -1753,33 +2063,60 @@ onUnmounted(() => {
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">端口与进程雷达 ({{ ports.length }})</div>
-              <div class="card-meta">实时扫描本机开发监听端口，一键清理卡死的 Vite / Electron / Node 僵尸进程。</div>
+              <div class="card-title">端口与进程雷达 ({{ filteredPorts.length }} / {{ ports.length }})</div>
+              <div class="card-meta">自动识别进程名与用途，默认隐藏 Windows 系统端口，避免误杀关键系统服务。</div>
             </div>
             <button class="btn btn-primary btn-sm" type="button" @click="refreshPorts">重新扫描端口</button>
           </div>
-          <div v-if="ports.length === 0" class="empty-hint">暂无检测到开发监听端口，点击右上角「重新扫描端口」刷新</div>
+          <div class="header-actions" style="justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px">
+            <div class="seg-group">
+              <button class="seg-btn" :class="{ active: portFilterMode === 'dev' }" type="button" @click="portFilterMode = 'dev'">
+                仅开发进程
+              </button>
+              <button class="seg-btn" :class="{ active: portFilterMode === 'all' }" type="button" @click="portFilterMode = 'all'">
+                全部 ({{ ports.length }})
+              </button>
+            </div>
+            <input
+              v-model="portSearch"
+              class="project-input"
+              style="max-width: 240px"
+              placeholder="筛选端口号 / 进程名 / 用途..."
+            />
+          </div>
+          <div v-if="filteredPorts.length === 0" class="empty-hint">
+            {{ ports.length === 0 ? '暂无检测到监听端口，点击右上角「重新扫描端口」刷新' : '当前筛选下无匹配端口，可切换上方筛选条件或「全部」查看' }}
+          </div>
           <table v-else class="clean-table">
             <thead>
               <tr>
                 <th>端口</th>
                 <th>进程名</th>
+                <th>分类 / 说明</th>
                 <th>PID</th>
                 <th>监听地址</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="p in ports" :key="`${p.pid}-${p.port}`">
+              <tr v-for="p in filteredPorts" :key="`${p.pid}-${p.port}`">
                 <td class="mono"><strong>:{{ p.port }}</strong></td>
-                <td>{{ p.command }}</td>
+                <td class="mono">{{ p.command }}</td>
+                <td>
+                  <div class="header-actions" style="gap: 6px; flex-wrap: wrap">
+                    <span class="pill" :class="p.meta.kind === 'dev' ? 'pill-green' : 'pill-muted'">{{ p.meta.label }}</span>
+                    <span v-if="p.meta.hint" class="card-meta">{{ p.meta.hint }}</span>
+                  </div>
+                </td>
                 <td class="mono muted-cell">{{ p.pid }}</td>
                 <td class="mono muted-cell">{{ p.address }}</td>
                 <td>
+                  <span v-if="p.meta.kind === 'system'" class="pill pill-muted" title="系统核心进程受保护，不建议终止">系统保护</span>
                   <button
+                    v-else
                     class="btn btn-sm"
                     type="button"
-                    @click="requestConfirm({ title: `终止进程 ${p.command} (PID ${p.pid})？`, message: `将释放端口 :${p.port} 并结束对应本地开发进程。`, confirmLabel: '确认终止', danger: true, onConfirm: () => handleKillPid(p.pid) })"
+                    @click="requestConfirm({ title: `终止进程 ${p.command} (PID ${p.pid})？`, message: `将释放端口 :${p.port} 并结束对应进程。`, confirmLabel: '确认终止', danger: true, onConfirm: () => handleKillPid(p.pid) })"
                   >
                     释放端口
                   </button>
@@ -1809,28 +2146,53 @@ onUnmounted(() => {
 
         <div class="hub-grid">
           <div v-for="skill in CURATED_SKILLS" :key="skill.id" class="card" style="margin-bottom: 0">
-            <div class="card-header">
-              <div>
+            <div class="card-header" style="flex-wrap: nowrap; align-items: flex-start; gap: 8px">
+              <div style="min-width: 0; flex: 1">
                 <div class="card-title">{{ skill.name }}</div>
-                <div class="card-meta mono">{{ skill.source }}</div>
+                <div class="card-meta mono" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis" :title="skill.source">{{ skill.source }}</div>
               </div>
-              <span class="pill" :class="findInstalledSkill(skill.id, skill.skillFlag) ? 'pill-green' : 'pill-muted'">
-                {{ findInstalledSkill(skill.id, skill.skillFlag) ? '已安装' : skill.trustBadge }}
-              </span>
+              <div class="header-actions" style="flex-shrink: 0; gap: 6px">
+                <span class="pill" :class="findInstalledSkill(skill.id, skill.skillFlag) ? 'pill-green' : 'pill-muted'">
+                  {{ findInstalledSkill(skill.id, skill.skillFlag) ? '已安装' : skill.trustBadge }}
+                </span>
+                <button
+                  v-if="findInstalledSkill(skill.id, skill.skillFlag)"
+                  class="btn btn-sm"
+                  style="padding: 4px 6px; display: inline-flex; align-items: center; justify-content: center"
+                  type="button"
+                  title="卸载此 Skill"
+                  aria-label="卸载此 Skill"
+                  @click="handleUninstallSkill(skill, findInstalledSkill(skill.id, skill.skillFlag)!.name)"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="3 6 5 6 21 6" />
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                    <path d="M10 11v6" />
+                    <path d="M14 11v6" />
+                    <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                  </svg>
+                </button>
+                <button
+                  v-else
+                  class="btn btn-sm"
+                  style="padding: 4px 6px; display: inline-flex; align-items: center; justify-content: center"
+                  type="button"
+                  :disabled="isInstallingSkill(skill.id)"
+                  :title="isInstallingSkill(skill.id) ? '安装中...' : '安装此 Skill'"
+                  aria-label="安装此 Skill"
+                  @click="handleInstallSkill(skill)"
+                >
+                  <svg v-if="!isInstallingSkill(skill.id)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span v-else style="font-size: 11px; line-height: 1">...</span>
+                </button>
+              </div>
             </div>
-            <p class="desc" style="margin: 6px 0 12px">{{ skill.description }}</p>
-            <div class="header-actions" style="justify-content: space-between">
-              <span class="card-meta">{{ skill.author }} · 占用 {{ skill.tokenFootprint }}</span>
-              <button
-                class="btn btn-sm"
-                :class="findInstalledSkill(skill.id, skill.skillFlag) ? '' : 'btn-primary'"
-                type="button"
-                :disabled="installingSkillId === skill.id"
-                @click="handleInstallSkill(skill)"
-              >
-                {{ installingSkillId === skill.id ? '安装中...' : findInstalledSkill(skill.id, skill.skillFlag) ? '重新安装' : '一键安装' }}
-              </button>
-            </div>
+            <p class="desc" style="margin: 6px 0 10px">{{ skill.description }}</p>
+            <div class="card-meta">{{ skill.author }} · 占用 {{ skill.tokenFootprint }}</div>
           </div>
         </div>
 

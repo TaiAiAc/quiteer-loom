@@ -6,7 +6,7 @@ description = "Quiteer Loom — Modular AI Shadow Toolchain Desktop Workbench (T
 
 [lib]
 name = "quiteer_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

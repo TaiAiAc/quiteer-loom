@@ -671,11 +671,13 @@ pub fn run_workspaces(args: &[String]) -> Result<(), String> {
             .or_else(|| abs.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
             .unwrap_or_else(|| "workspace".to_string());
         let id = format!("ws-{}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+        let abs_str = abs.to_string_lossy();
         let entry = format!(
-            r#"{{"id":{},"name":{},"path":{},"sources":[]}}"#,
+            r#"{{"id":{},"name":{},"path":{},"folders":[{}],"sources":[]}}"#,
             escape_json_string(&id),
             escape_json_string(&name),
-            escape_json_string(&abs.to_string_lossy())
+            escape_json_string(&abs_str),
+            escape_json_string(&abs_str)
         );
         let trimmed = raw.trim();
         let updated = if trimmed == "[]" || trimmed.is_empty() {

@@ -73,7 +73,10 @@ export interface AgentAdapterGuide {
 function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): Record<string, unknown> {
   const disabled = computeDisabledCapabilities(options);
   const mcpCmd = options.mcpCommand?.trim() || 'shadow-mcp';
-  const shadowArgs = [...(options.mcpPrefixArgs ?? []), '--project', safePath];
+  const shadowArgs = [...(options.mcpPrefixArgs ?? [])];
+  if (safePath) {
+    shadowArgs.push('--project', safePath);
+  }
   if (disabled.length > 0) {
     shadowArgs.push(`--disable=${disabled.join(',')}`);
   }
@@ -119,13 +122,17 @@ export function buildAgentAdapterGuides(
   projectRoot: string,
   options: AgentBundleOptions = DEFAULT_AGENT_BUNDLE_OPTIONS,
 ): AgentAdapterGuide[] {
-  const safePath = projectRoot.trim() || '/path/to/your-vue-desktop-app';
+  const safePath = projectRoot.trim();
   const disabled = computeDisabledCapabilities(options);
   const jsonServers = buildJsonMcpServers(safePath, options);
   const mwgBlocks = options.includeModernWebGuidance ? [buildModernWebGuidanceBlock()] : [];
 
   const mcpCmd = options.mcpCommand?.trim() || 'shadow-mcp';
-  const codexArgs = [...(options.mcpPrefixArgs ?? []), '--project', safePath, '--agent', 'codex'];
+  const codexArgs = [...(options.mcpPrefixArgs ?? [])];
+  if (safePath) {
+    codexArgs.push('--project', safePath);
+  }
+  codexArgs.push('--agent', 'codex');
   if (disabled.length > 0) {
     codexArgs.push(`--disable=${disabled.join(',')}`);
   }

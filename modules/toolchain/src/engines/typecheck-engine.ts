@@ -411,6 +411,8 @@ export class TypecheckEngine {
     const proc = spawn(bin, args, {
       cwd: this.workspace.paths.projectRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
+      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin),
+      windowsHide: true,
       env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' },
     });
     this.child = proc;

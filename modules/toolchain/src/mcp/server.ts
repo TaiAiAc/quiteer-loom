@@ -7,6 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { AgentCaller, ProjectContextSummary } from '@shadow/protocol';
 import { z } from 'zod';
 import { IpcClient } from '../ipc/client.js';
+import { addWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos } from '../tools/todos.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 function parseArgValue(argv: string[], flag: string): string | undefined {
@@ -281,8 +282,13 @@ export function createShadowMcpServer(
     'List deferred human tasks queued for this workspace (distinct from AI memory). Call this when the user asks what is left to do, or when you see a [Workspace Todos: N pending] nudge.',
     { status: z.enum(['all', 'pending', 'in-progress', 'done']).optional() },
     async ({ status }) => {
-      const res = await client.call<{ compactText: string }>('list_todos', { status: status ?? 'all', caller });
-      return { content: [{ type: 'text', text: res.compactText }] };
+      try {
+        const res = await client.call<{ compactText: string }>('list_todos', { status: status ?? 'all', caller });
+        return { content: [{ type: 'text', text: res.compactText }] };
+      } catch {
+        const items = listWorkspaceTodos(workspace, status ?? 'all');
+        return { content: [{ type: 'text', text: formatTodosCompact(items) }] };
+      }
     },
   );
 
@@ -295,8 +301,13 @@ export function createShadowMcpServer(
       priority: z.enum(['high', 'normal']).optional(),
     },
     async ({ title, note, priority }) => {
-      const res = await client.call<{ id: string; title: string }>('add_todo', { title, note, priority, caller });
-      return { content: [{ type: 'text', text: `OK: added ${res.id} ${res.title}` }] };
+      try {
+        const res = await client.call<{ id: string; title: string }>('add_todo', { title, note, priority, caller });
+        return { content: [{ type: 'text', text: `OK: added ${res.id} ${res.title}` }] };
+      } catch {
+        const created = addWorkspaceTodo(workspace, { title, note, priority });
+        return { content: [{ type: 'text', text: `OK: added ${created.id} ${created.title}` }] };
+      }
     },
   );
 
@@ -311,8 +322,13 @@ export function createShadowMcpServer(
       status: z.enum(['pending', 'in-progress', 'done']).optional(),
     },
     async ({ id, title, note, priority, status }) => {
-      const res = await client.call<{ id: string; status: string }>('update_todo', { id, title, note, priority, status, caller });
-      return { content: [{ type: 'text', text: `OK: updated ${res.id} (${res.status})` }] };
+      try {
+        const res = await client.call<{ id: string; status: string }>('update_todo', { id, title, note, priority, status, caller });
+        return { content: [{ type: 'text', text: `OK: updated ${res.id} (${res.status})` }] };
+      } catch {
+        const updated = editWorkspaceTodo(workspace, { id, title, note, priority, status });
+        return { content: [{ type: 'text', text: `OK: updated ${updated.id} (${updated.status})` }] };
+      }
     },
   );
 

@@ -396,6 +396,15 @@ export async function installCuratedSkill(
   });
 }
 
+export async function uninstallSkill(projectRoot: string, skillName: string): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke<string>('uninstall_skill', {
+    projectRoot,
+    skillName,
+  });
+}
+
 export interface InstalledSkillInfo {
   name: string;
   alwaysOnTokens: number;
@@ -705,6 +714,9 @@ export async function createWorkspaceTodo(
       priority: payload.priority ?? 'normal',
     });
     const parsed = JSON.parse(raw);
+    if (parsed?.error) {
+      throw new Error(parsed.error.message || JSON.stringify(parsed.error));
+    }
     return parsed?.result ?? null;
   }
   return null;
@@ -737,6 +749,9 @@ export async function editWorkspaceTodoItem(
       status: payload.status ?? null,
     });
     const parsed = JSON.parse(raw);
+    if (parsed?.error) {
+      throw new Error(parsed.error.message || JSON.stringify(parsed.error));
+    }
     return parsed?.result ?? null;
   }
   return null;
@@ -755,6 +770,8 @@ export interface RuntimePrereqs {
   npx: boolean;
   uvx: boolean;
   bundledSidecar: boolean;
+  mcpCommand?: string | null;
+  mcpServerPath?: string | null;
 }
 
 export async function detectRuntimePrereqs(): Promise<RuntimePrereqs> {
@@ -863,7 +880,23 @@ export interface RegisteredWorkspace {
   id: string;
   name: string;
   path: string;
+  folders?: string[];
   sources: WorkspaceSourceItem[];
+}
+
+function normalizeWorkspaces(rawList: unknown): RegisteredWorkspace[] {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter((w): w is RegisteredWorkspace => Boolean(w && typeof w === 'object' && typeof (w as RegisteredWorkspace).path === 'string'))
+    .map((w) => {
+      const baseFolders = Array.isArray(w.folders) ? w.folders.filter((f) => typeof f === 'string' && f.trim()) : [];
+      const folders = baseFolders.includes(w.path) ? baseFolders : [w.path, ...baseFolders];
+      return {
+        ...w,
+        folders,
+        sources: Array.isArray(w.sources) ? w.sources : [],
+      };
+    });
 }
 
 export async function pickWorkspaceDirectory(): Promise<{ cancelled: boolean; path?: string; name?: string }> {
@@ -883,8 +916,7 @@ export async function loadWorkspacesRegistry(): Promise<RegisteredWorkspace[]> {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const raw = await invoke<string>('read_workspaces_registry');
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      return normalizeWorkspaces(JSON.parse(raw));
     } catch {
       return [];
     }
@@ -892,8 +924,7 @@ export async function loadWorkspacesRegistry(): Promise<RegisteredWorkspace[]> {
   try {
     const raw = localStorage.getItem('quiteer-loom:workspaces');
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      return normalizeWorkspaces(JSON.parse(raw));
     }
   } catch {
     // ignore
