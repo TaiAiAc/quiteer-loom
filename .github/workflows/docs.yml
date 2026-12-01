@@ -5,6 +5,7 @@ on:
     branches: [main, master]
     paths:
       - 'apps/docs/**'
+      - 'apps/shared/loom-theme.css'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
