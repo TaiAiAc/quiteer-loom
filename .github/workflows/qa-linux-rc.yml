@@ -1,0 +1,96 @@
+name: QA Linux installer d3c5ce0
+on:
+  push:
+    branches: ['qa/linux-rc2-d3c5ce0']
+permissions:
+  contents: read
+env:
+  CANDIDATE: d3c5ce098cbe50ccc48eb5455c83199979018937
+  DEB_NAME: quiteer-loom-qa-d3c5ce0-linux-amd64.deb
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d3c5ce098cbe50ccc48eb5455c83199979018937
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb xdotool bubblewrap
+      - name: Build pinned candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          npm install
+          npm run build:ts
+          cargo build --release -p shadow-check
+          node scripts/prepare-sidecars.mjs --strict
+          npm --workspace @shadow/desktop run tauri:build -- --bundles deb --config '{"version":"0.2.0+rc2.d3c5ce0"}'
+      - name: Install and verify the actual package
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/qa-dist"
+          output="$RUNNER_TEMP/qa-dist/$DEB_NAME"
+          cp target/release/bundle/deb/*.deb "$output"
+          test "$(dpkg-deb -f "$output" Architecture)" = amd64
+          package=$(dpkg-deb -f "$output" Package)
+          version=$(dpkg-deb -f "$output" Version)
+          dpkg --compare-versions "$version" gt 0.2.0+qa.978fae6
+          dpkg --compare-versions "$version" lt 0.2.1
+          sudo apt-get install -y "$output"
+          test "$(dpkg-query -W -f='${Version}' "$package")" = "$version"
+          test -x /usr/bin/shadow-check
+          test -f '/usr/lib/Quiteer Loom/resources/toolchain/dist/mcp/server.js'
+          host=$(mktemp -d)
+          cd "$host"
+          /usr/bin/shadow-check bootstrap --project "$host"
+          trap '/usr/bin/shadow-check daemon stop --project "$host" || true' EXIT
+          /usr/bin/shadow-check daemon status --project "$host"
+          /usr/bin/shadow-check daemon stop --project "$host"
+          trap - EXIT
+          test -z "$(ls -A "$host")"
+          timeout 90s xvfb-run -a dbus-run-session -- bash -eu -o pipefail -c '
+            /usr/bin/quiteer-desktop > "$RUNNER_TEMP/qa-desktop.log" 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true" EXIT
+            for i in $(seq 1 120); do
+              if win=$(xdotool search --onlyvisible --pid "$app" --name "Quiteer Loom" 2>/dev/null | head -n1) && test -n "$win"; then
+                xdotool getwindowname "$win"
+                exit 0
+              fi
+              kill -0 "$app" || break
+              sleep 0.5
+            done
+            cat "$RUNNER_TEMP/qa-desktop.log"
+            exit 1'
+          cd "$RUNNER_TEMP/qa-dist"
+          sha256sum "$DEB_NAME" > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiteer-loom-qa-d3c5ce0
+          path: ${{ runner.temp }}/qa-dist/
+          if-no-files-found: error
+  distribute:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: quiteer-loom-qa-d3c5ce0
+          path: dist
+      - name: Publish tested installer as prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          gh release create qa-0.2.1-rc.2 "$DEB_NAME" SHA256SUMS --repo TaiAiAc/quiteer-loom --target "$CANDIDATE" --prerelease --latest=false --title 'Quiteer Loom v0.2.1 测试候选 2 · Linux x86_64' --notes '供 Loom 与小小敏复测。源提交 d3c5ce098cbe50ccc48eb5455c83199979018937，包含 PR #20、#42、#45 和 #48，重点复验本地附件预览与超时重试。用 Ubuntu 24.04 x86_64 构建并验证安装和启动。请在独立测试用户或虚拟机安装 .deb，使用临时项目；测试报告请注明此标签和提交。运行 sha256sum -c SHA256SUMS 可核验下载。'
