@@ -29,6 +29,7 @@ export interface TodoAttachmentInput {
  */
 export interface WorkspaceTodo {
   id: string;
+  revision?: number; // Existing v0.2.0 records start at revision zero.
   title: string;
   note?: string;
   contentHtml?: string;
@@ -90,25 +91,29 @@ function maxTodoSeq(items: WorkspaceTodo[]): number {
  */
 function readTodoStore(workspace: ShadowWorkspace): TodoStoreFile {
   const file = todosFilePath(workspace);
-  if (!fs.existsSync(file)) {
-    return { nextSeq: 1, items: [] };
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { nextSeq: 1, items: [] };
+    throw error;
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-    if (Array.isArray(parsed)) {
-      const items = parsed as WorkspaceTodo[];
-      return { nextSeq: maxTodoSeq(items) + 1, items };
+    const parsed = JSON.parse(raw);
+    const legacy = Array.isArray(parsed);
+    const items = legacy ? parsed : parsed?.items;
+    if (!Array.isArray(items) || items.some(item => !item || typeof item.id !== 'string' ||
+        !/^T-\d+$/.test(item.id) || typeof item.title !== 'string')) {
+      throw new Error('待办记录格式无效');
     }
-    if (parsed && typeof parsed === 'object') {
-      const obj = parsed as { nextSeq?: unknown; items?: unknown };
-      const items = Array.isArray(obj.items) ? (obj.items as WorkspaceTodo[]) : [];
-      const persistedNext = Number.isInteger(obj.nextSeq) ? Number(obj.nextSeq) : 1;
-      return { nextSeq: Math.max(1, persistedNext, maxTodoSeq(items) + 1), items };
-    }
-  } catch {
-    // fallback below
+    const next = legacy ? 1 : parsed.nextSeq;
+    if (!Number.isSafeInteger(next) || next < 1) throw new Error('待办编号无效');
+    const nextSeq = Math.max(next, maxTodoSeq(items) + 1);
+    if (!Number.isSafeInteger(nextSeq + 1)) throw new Error('待办编号超出范围');
+    return { nextSeq, items };
+  } catch (error) {
+    throw new Error(`无法读取待办存储 ${file}，请恢复文件后重试。原文件已保留。(${String(error)})`);
   }
-  return { nextSeq: 1, items: [] };
 }
 
 function saveTodoStore(workspace: ShadowWorkspace, store: TodoStoreFile): void {
@@ -117,7 +122,21 @@ function saveTodoStore(workspace: ShadowWorkspace, store: TodoStoreFile): void {
     nextSeq: Math.max(1, store.nextSeq, maxTodoSeq(store.items) + 1),
     items: store.items,
   };
-  fs.writeFileSync(todosFilePath(workspace), JSON.stringify(normalized, null, 2) + '\n', 'utf8');
+  const file = todosFilePath(workspace);
+  let mode = 0o600;
+  try {
+    fs.accessSync(file, fs.constants.W_OK);
+    mode = fs.statSync(file).mode & 0o777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(normalized, null, 2) + '\n', { flag: 'wx', mode });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 function materializeTodoAttachments(
@@ -166,10 +185,8 @@ export function listWorkspaceTodos(
   statusFilter?: TodoStatus | 'all',
 ): WorkspaceTodo[] {
   const { items } = readTodoStore(workspace);
-  if (!statusFilter || statusFilter === 'all') {
-    return items;
-  }
-  return items.filter((t) => t.status === statusFilter);
+  const matches = !statusFilter || statusFilter === 'all' ? items : items.filter(t => t.status === statusFilter);
+  return matches.map(item => ({ ...item, revision: item.revision ?? 0 }));
 }
 
 export function addWorkspaceTodo(
@@ -191,6 +208,7 @@ export function addWorkspaceTodo(
 
   const todo: WorkspaceTodo = {
     id: `T-${String(assignedSeq).padStart(2, '0')}`,
+    revision: 0,
     title: input.title.trim(),
     note: plainNote,
     contentHtml: input.contentHtml?.trim() || undefined,
@@ -210,15 +228,7 @@ export function updateWorkspaceTodoStatus(
   id: string,
   status: TodoStatus,
 ): WorkspaceTodo {
-  const store = readTodoStore(workspace);
-  const target = store.items.find((t) => t.id.toLowerCase() === id.trim().toLowerCase());
-  if (!target) {
-    throw new Error(`Todo not found or already deleted: ${id}`);
-  }
-  target.status = status;
-  target.completedAt = status === 'done' ? new Date().toISOString() : undefined;
-  saveTodoStore(workspace, store);
-  return target;
+  return editWorkspaceTodo(workspace, { id, status });
 }
 
 export function editWorkspaceTodo(
@@ -230,6 +240,7 @@ export function editWorkspaceTodo(
     contentHtml?: string;
     attachments?: TodoAttachmentInput[];
     keepAttachmentIds?: string[];
+    expectedRevision?: number;
     priority?: TodoPriority;
     status?: TodoStatus;
   },
@@ -237,6 +248,10 @@ export function editWorkspaceTodo(
   const store = readTodoStore(workspace);
   const target = store.items.find((t) => t.id.toLowerCase() === input.id.trim().toLowerCase());
   if (!target) throw new Error(`Todo not found or already deleted: ${input.id}`);
+  const revision = target.revision ?? 0;
+  if (input.expectedRevision !== undefined && input.expectedRevision !== revision) {
+    throw new Error(`待办 ${target.id} 已被其他操作更新，请复制当前修改，重新打开最新记录后再保存。`);
+  }
   if (typeof input.title === 'string' && input.title.trim()) target.title = input.title.trim();
   if (typeof input.contentHtml === 'string') {
     target.contentHtml = input.contentHtml.trim() || undefined;
@@ -259,6 +274,7 @@ export function editWorkspaceTodo(
     target.status = input.status;
     target.completedAt = input.status === 'done' ? new Date().toISOString() : undefined;
   }
+  target.revision = revision + 1;
   saveTodoStore(workspace, store);
   return target;
 }

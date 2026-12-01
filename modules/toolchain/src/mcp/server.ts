@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { AgentCaller, ProjectContextSummary } from '@shadow/protocol';
 import { z } from 'zod';
+import type { WorkspaceTodo } from '../tools/todos.js';
 import { IpcClient } from '../ipc/client.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
@@ -279,9 +280,16 @@ export function createShadowMcpServer(
   server.tool(
     'list_todos',
     'List deferred human tasks queued for this workspace (distinct from AI memory). Call this when the user asks what is left to do, or when you see a [Workspace Todos: N pending] nudge.',
-    { status: z.enum(['all', 'pending', 'in-progress', 'done']).optional() },
-    async ({ status }) => {
-      const res = await client.call<{ compactText: string }>('list_todos', { status: status ?? 'all', caller });
+    {
+      status: z.enum(['all', 'pending', 'in-progress', 'done']).optional(),
+      includeDetails: z.boolean().optional().describe('Return full records with original multiline notes, rich text and attachment metadata.'),
+    },
+    async ({ status, includeDetails }) => {
+      const res = await client.call<{ compactText: string; todos: WorkspaceTodo[] }>('list_todos', { status: status ?? 'all', caller });
+      if (includeDetails) {
+        const records = { todos: res.todos };
+        return { structuredContent: records, content: [{ type: 'text', text: JSON.stringify(records) }] };
+      }
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );

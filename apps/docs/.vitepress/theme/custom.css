@@ -25,10 +25,40 @@
   --vp-button-alt-border: #d9e0dc;
 }
 
+.dark {
+  color-scheme: dark;
+  --vp-c-bg: #191c1a;
+  --vp-c-bg-alt: #141715;
+  --vp-c-bg-elv: #232825;
+  --vp-c-bg-soft: #242925;
+  --vp-c-bg-mute: #303730;
+  --vp-c-border: #465148;
+  --vp-c-divider: #363e38;
+  --vp-c-text-1: #eef2ee;
+  --vp-c-text-2: #c0cac2;
+  --vp-c-text-3: #a0afa4;
+  --vp-c-brand-1: #91d7ad;
+  --vp-c-brand-2: #76c998;
+  --vp-c-brand-3: #3e835c;
+  --vp-c-brand-soft: rgba(118, 201, 152, 0.14);
+  --vp-home-hero-name-color: var(--vp-c-text-1);
+  --vp-button-brand-bg: #a1dfb9;
+  --vp-button-brand-border: var(--vp-button-brand-bg);
+  --vp-button-brand-text: #132319;
+  --vp-button-brand-hover-bg: #b7eacb;
+  --vp-button-brand-hover-border: var(--vp-button-brand-hover-bg);
+  --vp-button-brand-hover-text: var(--vp-button-brand-text);
+  --vp-button-brand-active-text: var(--vp-button-brand-text);
+  --vp-button-alt-bg: var(--vp-c-bg-soft);
+  --vp-button-alt-hover-bg: var(--vp-c-bg-mute);
+  --vp-button-alt-text: var(--vp-c-text-1);
+  --vp-button-alt-border: var(--vp-c-border);
+}
+
 .VPHomeHero {
   background-image:
     radial-gradient(ellipse 60% 45% at 50% 0%, rgba(47, 133, 90, 0.08), transparent 72%),
-    radial-gradient(#dce2de 1px, transparent 1px);
+    radial-gradient(var(--vp-c-divider) 1px, transparent 1px);
   background-size: 100% 100%, 24px 24px;
   border-bottom: 1px solid var(--vp-c-border);
   padding-bottom: 56px !important;
@@ -41,19 +71,19 @@
 
 .VPHomeHero .text {
   letter-spacing: -0.025em;
-  color: #1f2937;
+  color: var(--vp-c-text-1);
 }
 
 .VPFeature {
   border-radius: 16px !important;
-  border: 1px solid #e5e8e6 !important;
-  background: #ffffff !important;
+  border: 1px solid var(--vp-c-border) !important;
+  background: var(--vp-c-bg) !important;
   transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
 }
 
 .VPFeature:hover {
   transform: translateY(-2px);
-  border-color: #b7e1c8 !important;
+  border-color: var(--vp-c-brand-1) !important;
   box-shadow: 0 12px 32px rgba(20, 23, 21, 0.06);
 }
 
@@ -70,8 +100,8 @@
 }
 
 .ql-card {
-  background: #ffffff;
-  border: 1px solid #e5e8e6;
+  background: var(--vp-c-bg);
+  border: 1px solid var(--vp-c-border);
   border-radius: 16px;
   padding: 22px 24px;
 }

@@ -18,13 +18,13 @@ use tauri_plugin_notification::NotificationExt;
 const TRAY_ID: &str = "quiteer-main-tray";
 
 struct TrayNotifyState {
-    close_hint_sent: AtomicBool,
+    close_hint_acknowledged: AtomicBool,
 }
 
 impl Default for TrayNotifyState {
     fn default() -> Self {
         Self {
-            close_hint_sent: AtomicBool::new(false),
+            close_hint_acknowledged: AtomicBool::new(false),
         }
     }
 }
@@ -112,6 +112,14 @@ fn send_desktop_notification(app: AppHandle, title: String, body: String) {
 }
 
 #[tauri::command]
+fn hide_main_to_tray(window: tauri::WebviewWindow, state: State<'_, TrayNotifyState>) -> Result<(), String> {
+    if window.label() != "main" { return Err("仅主窗口可收进托盘".into()); }
+    window.hide().map_err(|e| e.to_string())?;
+    state.close_hint_acknowledged.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
 fn update_tray_status(app: AppHandle, status_text: String) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(&format!("Quiteer Loom — {}", status_text)));
@@ -129,7 +137,7 @@ fn start_daemon(
         push_os_notification(
             &app,
             "Quiteer Loom 守护进程已启动",
-            "后台影子工具链已就绪，宿主仓库保持严格只读。",
+            "守护进程已启动，检查进度请查看诊断页。",
         );
     }
     Ok(res)
@@ -229,8 +237,14 @@ fn logout_feishu_session() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn pick_workspace_directory() -> Result<String, String> {
-    setup_tools::pick_workspace_directory()
+async fn pick_workspace_directory(initial_dir: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::pick_workspace_directory(initial_dir.as_deref()))
+        .await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn validate_workspace_directory(path: String) -> Result<String, String> {
+    setup_tools::validate_workspace_directory(&path)
 }
 
 #[tauri::command]
@@ -465,11 +479,15 @@ fn edit_todo(
     content_html: Option<String>,
     attachments_json: Option<String>,
     keep_attachment_ids_json: Option<String>,
+    expected_revision: Option<u64>,
     priority: Option<String>,
     status: Option<String>,
 ) -> Result<String, String> {
     let ep = resolve_workspace_endpoint(&project_root, None);
     let mut extra = String::new();
+    if let Some(revision) = expected_revision {
+        extra.push_str(&format!(r#","expectedRevision":{}"#, revision));
+    }
     if let Some(t) = title { extra.push_str(&format!(r#","title":{}"#, escape_json_string(&t))); }
     if let Some(n) = note { extra.push_str(&format!(r#","note":{}"#, escape_json_string(&n))); }
     if let Some(h) = content_html { extra.push_str(&format!(r#","contentHtml":{}"#, escape_json_string(&h))); }
@@ -606,19 +624,14 @@ pub fn run() {
         .on_window_event(|window, event| {
             // 仅主窗口关闭时缩进托盘；独立弹出子窗口正常关闭并触发回归主窗详情页
             if window.label() == "main" {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
-
-                let notify_state = window.state::<TrayNotifyState>();
-                if !notify_state.close_hint_sent.swap(true, Ordering::SeqCst) {
-                    push_os_notification(
-                        window.app_handle(),
-                        "Quiteer Loom 已驻留系统托盘",
-                        "后台影子工具链仍在运行，左键点击托盘图标可随时唤出窗口。",
-                    );
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if window.state::<TrayNotifyState>().close_hint_acknowledged.load(Ordering::SeqCst) {
+                        let _ = window.hide();
+                    } else {
+                        let _ = window.emit_to("main", "tray://confirm-hide", ());
+                    }
                 }
-            }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -626,6 +639,7 @@ pub fn run() {
             dock_back_to_main,
             send_desktop_notification,
             update_tray_status,
+            hide_main_to_tray,
             start_daemon,
             stop_daemon,
             run_shadow_engine,
@@ -640,6 +654,7 @@ pub fn run() {
             start_feishu_qr_login,
             logout_feishu_session,
             pick_workspace_directory,
+            validate_workspace_directory,
             read_workspaces_registry,
             write_workspaces_registry,
             write_agent_config,

@@ -3,7 +3,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn home_dir() -> PathBuf {
     env::var("HOME")
@@ -116,16 +115,9 @@ pub fn write_agent_config_with_backup(
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
     }
 
-    let mut backup_path: Option<String> = None;
-    if full_path.exists() {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let bak = PathBuf::from(format!("{}.bak.{}", full_path.to_string_lossy(), ts));
-        fs::copy(&full_path, &bak).map_err(|e| format!("创建备份失败: {}", e))?;
-        backup_path = Some(bak.to_string_lossy().to_string());
-    }
+    let backup_path = shadow_core::backup::backup_existing(&full_path)
+        .map_err(|e| format!("创建备份失败: {e}"))?
+        .map(|bak| bak.to_string_lossy().into_owned());
 
     fs::write(&full_path, content).map_err(|e| format!("写入配置文件失败: {}", e))?;
 
@@ -172,9 +164,11 @@ pub fn run_project_preflight(project_root: &str) -> String {
         || bin_dir.join("tsgo.cmd").exists()
         || pkg_raw.contains("@vue/content-mapper");
     let has_vue_tsc = bin_dir.join("vue-tsc").exists() || bin_dir.join("vue-tsc.cmd").exists();
-    let has_tsconfig = root.join("tsconfig.json").exists() || root.join("tsconfig.app.json").exists();
+    let has_tsconfig = ["tsconfig.json", "tsconfig.app.json", "tsconfig.web.json"].iter().any(|name| root.join(name).is_file());
 
-    let recommended_typecheck = if has_ts7 {
+    let recommended_typecheck = if !has_tsconfig {
+        "未配置（未检测到 tsconfig）"
+    } else if has_ts7 {
         "ts7 + @vue/content-mapper"
     } else if has_vue_tsc {
         "vue-tsc --watch (自动降级)"
@@ -255,7 +249,8 @@ fn workspaces_registry_path() -> PathBuf {
 }
 
 /// 调起系统原生文件夹选择器，读取用户选中的工作区目录（不侵入宿主仓库）
-pub fn pick_workspace_directory() -> Result<String, String> {
+pub fn pick_workspace_directory(initial_dir: Option<&str>) -> Result<String, String> {
+    let _ = initial_dir;
     #[cfg(target_os = "macos")]
     let output = Command::new("osascript")
         .args([
@@ -278,19 +273,35 @@ pub fn pick_workspace_directory() -> Result<String, String> {
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let output = Command::new("zenity")
         .args(["--file-selection", "--directory", "--title=选择工作区目录"])
+        .arg(format!("--filename={}/", initial_dir.map(PathBuf::from)
+            .filter(|p| p.is_dir()).unwrap_or_else(home_dir).display()))
         .output()
         .map_err(|e| format!("无法打开目录选择器: {}", e))?;
 
-    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let cleaned = raw.trim_end_matches('/').trim_end_matches('\\').to_string();
-    if cleaned.is_empty() {
+    let raw = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() == Some(1) && (detail.trim().is_empty() || detail.contains("(-128)")) {
+            return Ok(r#"{"cancelled":true}"#.to_string());
+        }
+        return Err(format!("目录选择器失败（{}）：{}", output.status, detail.trim()));
+    }
+    let chosen = raw.trim_end_matches(['\r', '\n']);
+    if chosen.is_empty() {
         return Ok(r#"{"cancelled":true}"#.to_string());
     }
-    let name = Path::new(&cleaned)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("workspace")
-        .to_string();
+    validate_workspace_directory(chosen)
+}
+
+pub fn validate_workspace_directory(raw: &str) -> Result<String, String> {
+    let dir = Path::new(raw);
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err(format!("请选择存在的目录或输入完整绝对路径：{}", raw));
+    }
+    // Components remove trailing separators while preserving Unix, drive and UNC roots.
+    let path: PathBuf = dir.components().collect();
+    let cleaned = path.to_string_lossy();
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or(&cleaned);
     Ok(format!(
         r#"{{"cancelled":false,"path":{},"name":{}}}"#,
         escape_json_string(&cleaned),
@@ -390,4 +401,29 @@ pub fn logout_feishu_session() -> Result<String, String> {
         fs::remove_file(&p).map_err(|e| format!("删除飞书会话文件失败: {}", e))?;
     }
     Ok(r#"{"loggedIn":false}"#.to_string())
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn plain_js_preflight_and_full_directory_path() {
+        let root = env::temp_dir().join(format!("loom-目录 {}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("package.json"), "{}").unwrap();
+        fs::write(root.join("index.js"), "export default 1").unwrap();
+        let report = run_project_preflight(root.to_str().unwrap());
+        assert!(report.contains("\"hasTsconfig\":false"));
+        assert!(!report.contains("tsc --watch"));
+        let expected = escape_json_string(root.to_str().unwrap());
+        assert!(validate_workspace_directory(&format!("{}/", root.display())).unwrap().contains(&expected));
+        assert!(validate_workspace_directory(root.join("index.js").to_str().unwrap()).is_err());
+        assert!(validate_workspace_directory(".").is_err());
+        #[cfg(unix)]
+        assert!(validate_workspace_directory("/").unwrap().contains("\"path\":\"/\""));
+        fs::write(root.join("tsconfig.app.json"), "{}").unwrap();
+        assert!(run_project_preflight(root.to_str().unwrap()).contains("tsc --watch"));
+        fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import ModalLayer from './ModalLayer.vue';
 import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
 import StarterKit from '@tiptap/starter-kit';
+import type { Editor } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/vue-3';
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 import type { TodoAttachmentUpload, WorkspaceTodoItem } from '../composables/useShadowBridge';
 
 export interface TodoDraftPayload {
@@ -14,12 +16,14 @@ export interface TodoDraftPayload {
   note: string;
   priority: 'high' | 'normal';
   status: 'pending' | 'in-progress' | 'done';
-  attachments: Array<TodoAttachmentUpload & { previewUrl: string }>;
+  attachments: TodoAttachmentUpload[];
   savedAt?: string;
 }
 
 const props = defineProps<{
   open: boolean;
+  saving: boolean;
+  saveError?: string;
   editingTodo?: WorkspaceTodoItem | null;
   draftKey: string;
 }>();
@@ -28,7 +32,6 @@ const emit = defineEmits<{
   close: [];
   submit: [
     payload: {
-      id?: string;
       title: string;
       note?: string;
       contentHtml?: string;
@@ -46,25 +49,85 @@ const priority = ref<'high' | 'normal'>('normal');
 const status = ref<'pending' | 'in-progress' | 'done'>('pending');
 const attachments = ref<Array<TodoAttachmentUpload & { previewUrl: string }>>([]);
 const draftSavedText = ref('');
+const draftError = ref('');
+const pendingImages = ref(0);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 
+let editorSession = 0;
+
 function addImageFiles(files: FileList | File[]): void {
+  const session = editorSession;
   Array.from(files).forEach((file) => {
     if (!file.type.startsWith('image/')) return;
     const reader = new FileReader();
+    ++pendingImages.value;
+    reader.onloadend = () => {
+      if (session !== editorSession) return;
+      --pendingImages.value;
+      persistDraft();
+    };
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
-      if (!dataUrl) return;
+      if (!dataUrl || session !== editorSession || !props.open) return;
       attachments.value.push({
         name: file.name || `screenshot-${Date.now()}.png`,
         mimeType: file.type || 'image/png',
         dataBase64: dataUrl,
         previewUrl: dataUrl,
       });
-      persistDraft();
     };
     reader.readAsDataURL(file);
   });
+}
+
+// WebKit may insert a document-scoped blob URL directly into contenteditable.
+const inlineReads = new Set<string>();
+const failedInlineReads = new Set<string>();
+const inlineImageError = ref('');
+function captureInlineImages(instance: Editor): void {
+  const sources = new Set<string>();
+  instance.state.doc.descendants(node => {
+    if (node.type.name === 'image' && String(node.attrs.src).startsWith('blob:')) sources.add(node.attrs.src);
+  });
+  for (const src of failedInlineReads) if (!sources.has(src)) failedInlineReads.delete(src);
+  inlineImageError.value = failedInlineReads.size ? '正文图片无法保存，请移除后重新粘贴或上传。' : '';
+  const session = editorSession;
+  for (const src of sources) {
+    if (inlineReads.has(src) || failedInlineReads.has(src)) continue;
+    inlineReads.add(src);
+    ++pendingImages.value;
+    void (async () => {
+      try {
+        const response = await fetch(src);
+        if (!response.ok) throw new Error('无法读取剪贴板图片');
+        const blob = await response.blob();
+        if (!blob.type.startsWith('image/')) throw new Error('剪贴板数据不是图片');
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+        if (session !== editorSession) return;
+        const tr = instance.state.tr;
+        instance.state.doc.descendants((node, pos) => {
+          if (node.type.name === 'image' && node.attrs.src === src) {
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, src: data });
+          }
+        });
+        if (tr.docChanged) instance.view.dispatch(tr.setMeta('addToHistory', false));
+      } catch {
+        if (session === editorSession) failedInlineReads.add(src);
+      } finally {
+        if (session === editorSession) {
+          inlineReads.delete(src);
+          --pendingImages.value;
+          captureInlineImages(instance);
+          persistDraft();
+        }
+      }
+    })();
+  }
 }
 
 const editor = useEditor({
@@ -113,41 +176,44 @@ const editor = useEditor({
       return false;
     },
   },
-  onUpdate() {
+  onUpdate({ editor }) {
+    captureInlineImages(editor);
     persistDraft();
   },
 });
 
-function persistDraft(): void {
-  if (props.editingTodo) return;
+function persistDraft(): boolean {
+  if (!props.open || props.editingTodo) return true;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
-  const empty = !title.value.trim() && !plain && attachments.value.length === 0;
-  if (empty) {
-    localStorage.removeItem(props.draftKey);
-    draftSavedText.value = '';
-    emit('draftChange', false);
-    return;
-  }
-  const payload: TodoDraftPayload = {
-    title: title.value,
-    contentHtml: html,
-    note: plain,
-    priority: priority.value,
-    status: status.value,
-    attachments: attachments.value,
-    savedAt: new Date().toLocaleTimeString(),
-  };
+  if (pendingImages.value || inlineImageError.value) return false;
+  const empty = !title.value.trim() && !plain && attachments.value.length === 0 && !html.includes('<img ');
   try {
-    localStorage.setItem(props.draftKey, JSON.stringify(payload));
-    draftSavedText.value = `草稿已自动保存 ${payload.savedAt}`;
-    emit('draftChange', true);
+    if (empty) {
+      localStorage.removeItem(props.draftKey);
+      draftSavedText.value = '';
+      emit('draftChange', false);
+    } else {
+      const payload: TodoDraftPayload = {
+        title: title.value, contentHtml: html, note: plain, priority: priority.value, status: status.value,
+        attachments: attachments.value.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 })),
+        savedAt: new Date().toLocaleTimeString(),
+      };
+      localStorage.setItem(props.draftKey, JSON.stringify(payload));
+      draftSavedText.value = `草稿已自动保存 ${payload.savedAt}`;
+      emit('draftChange', true);
+    }
+    draftError.value = '';
+    return true;
   } catch {
-    // ignore storage quota errors
+    draftSavedText.value = '';
+    draftError.value = '本次草稿未保存，已有草稿会保留。请移除部分图片后重试，或复制当前文字。';
+    return false;
   }
 }
 
 function clearDraft(): void {
+  draftError.value = '';
   title.value = '';
   priority.value = 'normal';
   status.value = 'pending';
@@ -159,6 +225,7 @@ function clearDraft(): void {
 }
 
 function hydrateModal(): void {
+  draftError.value = '';
   if (props.editingTodo) {
     title.value = props.editingTodo.title;
     priority.value = props.editingTodo.priority;
@@ -182,7 +249,8 @@ function hydrateModal(): void {
       title.value = saved.title || '';
       priority.value = saved.priority || 'normal';
       status.value = saved.status || 'pending';
-      attachments.value = Array.isArray(saved.attachments) ? saved.attachments : [];
+      attachments.value = Array.isArray(saved.attachments)
+        ? saved.attachments.map(a => ({ ...a, previewUrl: a.dataBase64 })) : [];
       editor.value?.commands.setContent(saved.contentHtml || saved.note || '');
       draftSavedText.value = saved.savedAt ? `已恢复草稿 (${saved.savedAt})` : '已恢复草稿';
       return;
@@ -196,7 +264,15 @@ function hydrateModal(): void {
 watch(
   () => [props.open, props.editingTodo?.id],
   ([isOpen]) => {
-    if (isOpen) hydrateModal();
+    ++editorSession;
+    pendingImages.value = 0;
+    inlineReads.clear();
+    failedInlineReads.clear();
+    inlineImageError.value = '';
+    if (isOpen) {
+      hydrateModal();
+      if (editor.value) captureInlineImages(editor.value);
+    }
   },
   { immediate: true },
 );
@@ -206,14 +282,13 @@ watch([title, priority, status], () => {
 });
 
 function handleSubmit(): void {
-  if (!title.value.trim()) return;
+  if (props.saving || pendingImages.value || inlineImageError.value || !title.value.trim()) return;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
   emit('submit', {
-    id: props.editingTodo?.id,
     title: title.value.trim(),
-    note: plain || undefined,
-    contentHtml: plain ? html : undefined,
+    note: plain,
+    contentHtml: editor.value?.isEmpty && !html.includes('<img ') ? '' : html,
     priority: priority.value,
     status: status.value,
     attachments: attachments.value.map((a) => ({
@@ -222,14 +297,10 @@ function handleSubmit(): void {
       dataBase64: a.dataBase64,
     })),
   });
-  if (!props.editingTodo) {
-    clearDraft();
-  }
-  emit('close');
 }
 
 function handleSaveDraftAndClose(): void {
-  persistDraft();
+  if (props.saving || pendingImages.value || !persistDraft()) return;
   emit('close');
 }
 
@@ -243,25 +314,22 @@ function handleFilePick(ev: Event): void {
 
 function onKeydown(ev: KeyboardEvent): void {
   if (!props.open) return;
-  if (ev.key === 'Escape') {
-    handleSaveDraftAndClose();
-  } else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
     ev.preventDefault();
     handleSubmit();
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown));
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown);
+  ++editorSession;
   editor.value?.destroy();
 });
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="todo-modal-mask" @click.self="handleSaveDraftAndClose">
-      <div class="todo-modal-dialog" role="dialog" aria-modal="true">
+    <ModalLayer v-if="open" class="todo-modal-mask" :aria-label="editingTodo ? '编辑待办' : '新建待办'" @dismiss="handleSaveDraftAndClose" @keydown="onKeydown">
+      <div class="todo-modal-dialog" :inert="saving" :aria-busy="saving">
         <div class="todo-modal-head">
           <div class="todo-modal-title-tag">
             <span class="pill pill-green">{{ editingTodo ? `编辑 ${editingTodo.id}` : '新建工作区待办' }}</span>
@@ -380,6 +448,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <p v-if="inlineImageError" role="alert">{{ inlineImageError }}</p>
+        <p v-if="draftError" role="alert">{{ draftError }}</p>
+        <p v-if="saveError" role="alert">{{ saveError }}</p>
         <div class="todo-modal-foot">
           <div class="modal-meta-controls">
             <div class="seg-group" aria-label="优先级">
@@ -411,13 +482,13 @@ onBeforeUnmount(() => {
             <button v-if="!editingTodo && draftSavedText" class="btn btn-sm" type="button" @click="clearDraft">
               清空草稿
             </button>
-            <button v-if="!editingTodo" class="btn btn-sm" type="button" @click="handleSaveDraftAndClose">
+            <button v-if="!editingTodo" class="btn btn-sm" type="button" :disabled="!!pendingImages" @click="handleSaveDraftAndClose">
               存为草稿
             </button>
             <button
               class="btn btn-primary"
               type="button"
-              :disabled="!title.trim()"
+              :disabled="saving || !!pendingImages || !!inlineImageError || !title.trim()"
               @click="handleSubmit"
             >
               {{ editingTodo ? '保存修改' : '创建待办 (⌘↵)' }}
@@ -425,6 +496,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-    </div>
+    </ModalLayer>
   </Teleport>
 </template>

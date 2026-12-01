@@ -44,12 +44,12 @@ $ shadow-check skim src/views/SettingsModal.vue
 [Skim: src/views/SettingsModal.vue (216 -> 18 lines, ~91% smaller)]</code></pre>
     </div>
     <div class="ql-card ql-span-5">
-      <div style="font-size:12px;color:#2f855a;font-weight:700;letter-spacing:.05em;margin-bottom:8px">OUT-OF-THE-BOX INSTALLER</div>
+      <div style="font-size:12px;color:var(--vp-c-brand-1);font-weight:700;letter-spacing:.05em;margin-bottom:8px">OUT-OF-THE-BOX INSTALLER</div>
       <div style="font-size:18px;font-weight:700;margin-bottom:10px">能内置的全随包内置</div>
-      <p style="font-size:13.5px;color:#4b5563;line-height:1.65;margin:0 0 12px">
+      <p style="font-size:13.5px;color:var(--vp-c-text-2);line-height:1.65;margin:0 0 12px">
         通过 GitHub Releases 分发 macOS（ARM64/Intel）、Windows 与 Linux 桌面安装包，随包内置 <code>shadow-check</code>、守护进程、<code>oxlint</code> 与飞书扫码模块，每次启动自动运行 4 项轻量自检。
       </p>
-      <pre style="margin:0;background:#f4f6f5;padding:12px;border-radius:10px;font-size:12px;overflow-x:auto;color:#141715"><code># macOS / Linux 一键安装 CLI
+      <pre style="margin:0;background:var(--vp-c-bg-soft);padding:12px;border-radius:10px;font-size:12px;overflow-x:auto;color:var(--vp-c-text-1)"><code># macOS / Linux 一键安装 CLI
 curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh | bash</code></pre>
     </div>
   </div>

@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { IpcClient } from '../src/ipc/client.js';
 
@@ -80,4 +83,36 @@ test('failed lint refresh reports incomplete over IPC and skips cached lint erro
   } finally {
     await daemon.stop();
   }
+});
+
+test('MCP stdio returns complete multiline todo records on request', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-mcp-todo-'));
+  const host = path.join(root, 'host');
+  fs.mkdirSync(host);
+  const cache = path.join(root, 'cache');
+  const daemon = new ShadowToolchainDaemon({ projectRoot: host, cacheBaseDir: cache,
+    enableWatcher: false, enableLint: false, enableTypecheck: false });
+  await daemon.start();
+  const client = new Client({ name: 'qa', version: '1' });
+  t.after(async () => {
+    try { await client.close(); } finally {
+      await daemon.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: ['--import', 'tsx', fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url)), '--project', host],
+    env: { SHADOW_TOOLCHAIN_CACHE_DIR: cache },
+  }));
+  const note = '中文 😀 "A" \\first\n\n' + 'second '.repeat(30).trim();
+  const html = '<p>one</p><p>two</p>';
+  const ipc = new IpcClient(daemon.workspace.paths.socketPath);
+  await ipc.call('add_todo', { title: 'multiline', note, contentHtml: html });
+  const result = await client.callTool({ name: 'list_todos', arguments: { includeDetails: true } });
+  assert.equal(result.isError, undefined);
+  const records = result.structuredContent as { todos: Array<{note: string; contentHtml: string}> };
+  assert.equal(records.todos[0].note, note);
+  assert.equal(records.todos[0].contentHtml, html);
+  assert.deepEqual(JSON.parse((result.content as Array<{text: string}>)[0].text), records);
 });

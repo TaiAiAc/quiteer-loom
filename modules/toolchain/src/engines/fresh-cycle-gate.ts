@@ -151,12 +151,20 @@ function safeMtimeMs(filePath: string): number {
  * Cutoff for binding a fresh read: the latest mtime of the just-saved files,
  * or of typecheck-relevant sources and tsconfig files when no file list is given.
  */
-export function collectTypecheckFreshCutoffMs(projectRoot: string, files?: string[]): number {
+export function collectTypecheckFreshCutoffMs(
+  projectRoot: string, files?: string[], programFiles?: ReadonlySet<string>,
+): number {
   let maxMtime = 0;
   const visit = (target: string): void => {
     maxMtime = Math.max(maxMtime, safeMtimeMs(target));
   };
 
+  // A change to an imported source can change diagnostics in an untouched consumer.
+  // --listFiles includes imports outside the project as well as declaration files.
+  for (const input of programFiles ?? []) {
+    // A deleted input from the previous program needs a new batch too.
+    maxMtime = Math.max(maxMtime, safeMtimeMs(input) || Date.now());
+  }
   const root = path.resolve(projectRoot);
 
   if (files && files.length > 0) {

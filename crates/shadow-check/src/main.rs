@@ -486,7 +486,6 @@ fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, stric
     };
     if json_output {
         println!("{}", raw);
-        return ExitCode::SUCCESS;
     }
     if let Ok(v) = parse_json(&raw) {
         if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
@@ -494,10 +493,16 @@ fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, stric
             eprintln!("[shadow-check] {}", msg);
             return ExitCode::from(1);
         }
+        if json_output {
+            return ExitCode::SUCCESS;
+        }
         if let Some(text) = v.get("result").and_then(|r| r.get("compactText")).and_then(|t| t.as_str()) {
             println!("{}", text);
             return ExitCode::SUCCESS;
         }
+    } else {
+        eprintln!("[shadow-check] Invalid daemon response");
+        return ExitCode::from(1);
     }
     println!("{}", raw);
     ExitCode::SUCCESS
@@ -677,7 +682,10 @@ fn main() -> ExitCode {
 
     if opts.subcommand == Subcommand::Bootstrap {
         // SessionStart 自动保活：若守护进程尚未启动，后台静默拉起一次，避免后续 Hook 离线漏检
-        let _ = admin_ops::ensure_daemon_background(&opts.project_root);
+        if !admin_ops::ensure_daemon_with_cache(&opts.project_root, opts.cache_dir.as_deref()) {
+            eprintln!("[shadow-check bootstrap] Daemon offline for {}. Session not bound; check `shadow-check daemon start`.", opts.project_root);
+            return if opts.strict { ExitCode::from(1) } else { ExitCode::SUCCESS };
+        }
         let ep = resolve_workspace_endpoint(&opts.project_root, opts.cache_dir.as_deref());
         let src_req = format!(
             r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
