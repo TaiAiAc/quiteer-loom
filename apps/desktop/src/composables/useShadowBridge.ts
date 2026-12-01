@@ -951,8 +951,11 @@ export async function getFeishuSessionStatus(): Promise<FeishuSessionState> {
   if (isTauriRuntime()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const parsed = JSON.parse(await invoke<string>('get_feishu_session_status'));
-      return { loggedIn: Boolean(parsed.loggedIn), userName: parsed.raw?.userName || 'Quiteer' };
+      const parsed = JSON.parse(await invoke<string>('get_feishu_session_status')) as {
+        loggedIn?: boolean;
+        userName?: string;
+      };
+      return { loggedIn: Boolean(parsed.loggedIn), userName: parsed.userName || '飞书用户' };
     } catch {
       // ignore
     }
@@ -961,12 +964,15 @@ export async function getFeishuSessionStatus(): Promise<FeishuSessionState> {
   return saved ? { loggedIn: true, userName: saved } : { loggedIn: false };
 }
 
-export async function startRealFeishuQrLogin(): Promise<FeishuSessionState> {
+export async function startRealFeishuQrLogin(appId?: string, appSecret?: string): Promise<FeishuSessionState> {
   if (!isTauriRuntime()) {
     throw new Error('真实飞书扫码登录需在桌面端运行时触发本地 127.0.0.1:41928 OAuth 回调');
   }
   const { invoke } = await import('@tauri-apps/api/core');
-  const raw = await invoke<string>('start_feishu_qr_login');
+  const raw = await invoke<string>('start_feishu_qr_login', {
+    appId: appId?.trim() || null,
+    appSecret: appSecret?.trim() || null,
+  });
   const parsed = JSON.parse(raw) as { loggedIn?: boolean; userName?: string };
   if (!parsed.loggedIn) {
     throw new Error('飞书扫码授权未完成');

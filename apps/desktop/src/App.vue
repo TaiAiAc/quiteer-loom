@@ -789,14 +789,25 @@ function handleForceUnlock(file?: string, all = false): void {
   });
 }
 const feishuLoggingIn = ref(false);
+const feishuLoginError = ref('');
+const feishuAppId = ref('');
+const feishuAppSecret = ref('');
+function openFeishuQrModal(): void {
+  feishuLoginError.value = '';
+  feishuQrModalOpen.value = true;
+}
 async function handleStartFeishuQr(): Promise<void> {
   feishuLoggingIn.value = true;
+  feishuLoginError.value = '';
   try {
-    feishuSession.value = await startRealFeishuQrLogin();
+    feishuSession.value = await startRealFeishuQrLogin(feishuAppId.value, feishuAppSecret.value);
     feishuQrModalOpen.value = false;
+    feishuAppSecret.value = '';
     showToast(`飞书扫码登录成功：${feishuSession.value.userName ?? '已授权'}（登录态已保存并自动续期）`);
   } catch (err) {
-    showToast(err instanceof Error ? err.message : String(err));
+    const msg = err instanceof Error ? err.message : String(err);
+    feishuLoginError.value = msg;
+    showToast(msg);
   } finally {
     feishuLoggingIn.value = false;
   }
@@ -1657,27 +1668,36 @@ onUnmounted(() => {
               <span class="card-meta">飞书表格能力已内置，扫码一次即可持久化登录态，供所有工作区共用。</span>
             </div>
             <div class="header-actions">
-              <button v-if="!feishuSession.loggedIn" class="btn btn-primary btn-sm" type="button" @click="feishuQrModalOpen = true">飞书扫码登录</button>
+              <button v-if="!feishuSession.loggedIn" class="btn btn-primary btn-sm" type="button" @click="openFeishuQrModal">飞书扫码登录</button>
               <button v-else class="btn btn-sm" type="button" @click="handleLogoutFeishu">退出飞书登录</button>
             </div>
           </div>
         </div>
 
-        <Teleport to="body">
-          <div v-if="feishuQrModalOpen" class="todo-modal-mask" style="z-index: 960" @click.self="feishuQrModalOpen = false">
-            <div class="confirm-dialog" style="text-align: center" role="dialog" aria-modal="true">
-              <div class="confirm-title">使用飞书 App 扫码登录</div>
-              <div class="confirm-body">扫码授权后自动通过本地回调保存登录态至 <code>~/.config/quiteer-loom/secrets/</code> 并自动续期，全程无需手填 App Secret。</div>
-              <div style="width: 168px; height: 168px; margin: 0 auto 14px; border: 1px solid #e5e8e6; border-radius: 12px; display: grid; place-items: center; background: var(--bg-code); font-size: 12px; color: var(--sage-text)">
-                飞书 OAuth 扫码区<br/>127.0.0.1:41928
+        <ModalLayer v-if="feishuQrModalOpen" class="todo-modal-mask" style="z-index: 960" role="dialog" aria-labelledby="feishu-qr-title" @dismiss="feishuQrModalOpen = false">
+          <div class="confirm-dialog" style="max-width: 460px; width: 92vw">
+            <div id="feishu-qr-title" class="confirm-title">使用飞书 App 扫码登录</div>
+            <div class="confirm-body">
+              点击「打开飞书扫码页」后，将在本地启动 <code>http://127.0.0.1:41928/feishu/callback</code> 回调监听并自动打开系统浏览器前往飞书官方授权页。授权完成后凭据将安全保存至 <code>~/.config/quiteer-loom/secrets/</code> 并自动续期。
+            </div>
+            <div v-if="feishuLoginError" class="tip-banner tip-alert" role="alert" style="margin-bottom: 12px">
+              <div class="tip-title">飞书登录未完成</div>
+              <div class="tip-body">{{ feishuLoginError }}</div>
+            </div>
+            <details style="margin-bottom: 14px; text-align: left">
+              <summary class="card-meta" style="cursor: pointer; user-select: none">自定义飞书应用凭证（如未内置默认 OAuth 应用时填写）</summary>
+              <div class="field-stack" style="margin-top: 8px; display: grid; gap: 8px">
+                <input v-model="feishuAppId" class="input" type="text" placeholder="App ID（例如 cli_xxxxxxxx）" />
+                <input v-model="feishuAppSecret" class="input" type="password" placeholder="App Secret" />
+                <span class="card-meta">需在飞书开放平台应用安全设置中添加重定向 URL：<code>http://127.0.0.1:41928/feishu/callback</code></span>
               </div>
-              <div class="confirm-actions" style="justify-content: center">
-                <button class="btn btn-sm" type="button" @click="feishuQrModalOpen = false">取消</button>
-                <button class="btn btn-primary btn-sm" type="button" :disabled="feishuLoggingIn" @click="handleStartFeishuQr">{{ feishuLoggingIn ? "等待浏览器扫码中..." : "打开飞书扫码页" }}</button>
-              </div>
+            </details>
+            <div class="confirm-actions">
+              <button class="btn btn-sm" type="button" @click="feishuQrModalOpen = false">取消</button>
+              <button class="btn btn-primary btn-sm" type="button" :disabled="feishuLoggingIn" @click="handleStartFeishuQr">{{ feishuLoggingIn ? '等待浏览器授权回调中…' : '打开飞书扫码页' }}</button>
             </div>
           </div>
-        </Teleport>
+        </ModalLayer>
 
         <div class="split-workbench">
           <div class="card">

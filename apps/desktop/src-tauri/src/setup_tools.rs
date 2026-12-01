@@ -354,32 +354,85 @@ pub fn get_feishu_session_status() -> String {
     )
 }
 
-/// 启动内置飞书 OAuth 扫码登录脚本（本地 127.0.0.1:41928 回调并自动续期）
-pub fn start_feishu_qr_login() -> Result<String, String> {
-    let mut script_candidates: Vec<PathBuf> = Vec::new();
+const FEISHU_CLI_REL: &str = "plugins/feishu-tables/src/cli.mjs";
+
+fn find_feishu_cli_in_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = vec![
+        exe_dir.join("resources").join(FEISHU_CLI_REL),
+        exe_dir.join("../Resources/resources").join(FEISHU_CLI_REL),
+        exe_dir.join("../Resources").join(FEISHU_CLI_REL),
+    ];
+    if let Some(install_prefix) = exe_dir.parent() {
+        let lib_dir = install_prefix.join("lib");
+        candidates.push(lib_dir.join("resources").join(FEISHU_CLI_REL));
+        if let Ok(entries) = fs::read_dir(&lib_dir) {
+            for entry in entries.flatten() {
+                let base = entry.path();
+                candidates.push(base.join("resources").join(FEISHU_CLI_REL));
+                candidates.push(base.join(FEISHU_CLI_REL));
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_feishu_cli_script() -> Option<PathBuf> {
     if let Ok(exe) = env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            script_candidates.push(exe_dir.join("resources/plugins/feishu-tables/src/oauth-login.mjs"));
-            script_candidates.push(exe_dir.join("../Resources/resources/plugins/feishu-tables/src/oauth-login.mjs"));
-            script_candidates.push(exe_dir.join("../Resources/plugins/feishu-tables/src/oauth-login.mjs"));
+            if let Some(found) = find_feishu_cli_in_exe_dir(exe_dir) {
+                return Some(found);
+            }
+        }
+    }
+    if let Ok(appdir) = env::var("APPDIR") {
+        let usr_bin = PathBuf::from(appdir).join("usr").join("bin");
+        if let Some(found) = find_feishu_cli_in_exe_dir(&usr_bin) {
+            return Some(found);
         }
     }
     if let Ok(mut dir) = env::current_dir() {
         for _ in 0..5 {
-            script_candidates.push(dir.join("modules/plugins/feishu-tables/src/oauth-login.mjs"));
+            let dev_candidate = dir.join("modules").join(FEISHU_CLI_REL);
+            if dev_candidate.is_file() {
+                return Some(dev_candidate);
+            }
             if !dir.pop() {
                 break;
             }
         }
     }
-    let script = script_candidates
-        .into_iter()
-        .find(|p| p.exists())
-        .ok_or_else(|| "未找到内置飞书扫码登录模块（feishu-tables/src/oauth-login.mjs）".to_string())?;
+    None
+}
+
+/// 启动内置飞书 OAuth 扫码登录脚本（本地 127.0.0.1:41928 回调并自动续期）
+pub fn start_feishu_qr_login(
+    app_id: Option<String>,
+    app_secret: Option<String>,
+) -> Result<String, String> {
+    let script = find_feishu_cli_script()
+        .ok_or_else(|| "未找到内置飞书扫码登录模块（feishu-tables/src/cli.mjs）".to_string())?;
 
     let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
-    let output = Command::new(node_bin)
-        .arg(&script)
+    let mut cmd = Command::new(node_bin);
+    cmd.arg(&script).arg("qr-login");
+    if let Some(id) = app_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        cmd.arg("--app-id").arg(id);
+    }
+    if let Some(secret) = app_secret.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        cmd.arg("--app-secret").arg(secret);
+    }
+    if env::var("QUITEER_FEISHU_APP_ID").map(|v| v.is_empty()).unwrap_or(true) {
+        if let Some(bundled_id) = option_env!("QUITEER_FEISHU_APP_ID").filter(|v| !v.is_empty()) {
+            cmd.env("QUITEER_FEISHU_APP_ID", bundled_id);
+        }
+    }
+    if env::var("QUITEER_FEISHU_APP_SECRET").map(|v| v.is_empty()).unwrap_or(true) {
+        if let Some(bundled_secret) = option_env!("QUITEER_FEISHU_APP_SECRET").filter(|v| !v.is_empty()) {
+            cmd.env("QUITEER_FEISHU_APP_SECRET", bundled_secret);
+        }
+    }
+
+    let output = cmd
         .output()
         .map_err(|e| format!("启动飞书扫码登录失败: {}", e))?;
 
@@ -425,5 +478,24 @@ mod workspace_tests {
         fs::write(root.join("tsconfig.app.json"), "{}").unwrap();
         assert!(run_project_preflight(root.to_str().unwrap()).contains("tsc --watch"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn finds_bundled_feishu_cli_across_platform_layouts() {
+        let tmp = env::temp_dir().join(format!("loom-feishu-locate-{}", std::process::id()));
+        let win_exe_dir = tmp.join("win");
+        let win_cli = win_exe_dir.join("resources").join(FEISHU_CLI_REL);
+        fs::create_dir_all(win_cli.parent().unwrap()).unwrap();
+        fs::write(&win_cli, b"// win cli").unwrap();
+        assert_eq!(find_feishu_cli_in_exe_dir(&win_exe_dir), Some(win_cli));
+
+        let linux_exe_dir = tmp.join("linux/usr/bin");
+        let linux_cli = tmp.join("linux/usr/lib/Quiteer Loom/resources").join(FEISHU_CLI_REL);
+        fs::create_dir_all(&linux_exe_dir).unwrap();
+        fs::create_dir_all(linux_cli.parent().unwrap()).unwrap();
+        fs::write(&linux_cli, b"// linux cli").unwrap();
+        assert_eq!(find_feishu_cli_in_exe_dir(&linux_exe_dir), Some(linux_cli));
+
+        fs::remove_dir_all(&tmp).ok();
     }
 }

@@ -228,8 +228,15 @@ fn get_feishu_session_status() -> String {
 }
 
 #[tauri::command]
-fn start_feishu_qr_login() -> Result<String, String> {
-    setup_tools::start_feishu_qr_login()
+async fn start_feishu_qr_login(
+    app_id: Option<String>,
+    app_secret: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_tools::start_feishu_qr_login(app_id, app_secret)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
