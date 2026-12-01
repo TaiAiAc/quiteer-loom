@@ -2,7 +2,7 @@
 // Run with node --test scripts/test-desktop-todos.mjs and a Playwright Chromium install.
 // PLAYWRIGHT_MODULE and CHROMIUM_PATH can select an existing QA installation.
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -72,14 +72,23 @@ test('desktop todo form and project isolation', async t => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   t.after(() => browser.close());
   // Substitute only the native invoke boundary. Todo reads/writes go to actual daemon sockets.
+  const previewFiles = new Set();
   let afterList;
   let beforeWrite;
   let afterWrite;
   async function invokeTodo(command, args) {
-    const { projectRoot, attachmentsJson, ...params } = args;
+    const { projectRoot, attachmentsJson, keepAttachmentIdsJson, ...params } = args;
+    if (keepAttachmentIdsJson) params.keepAttachmentIds = JSON.parse(keepAttachmentIdsJson);
     if (attachmentsJson) params.attachments = JSON.parse(attachmentsJson);
     if (command === 'query_todos') {
       const result = await ipc(projectRoot, 'list_todos', { status: 'all' });
+      for (const todo of result.todos) {
+        for (const att of todo.attachments ?? []) {
+          assert.equal(path.dirname(att.path), path.join(daemons.get(projectRoot).workspace.paths.rootDir, 'assets-pool'));
+          previewFiles.add(att.path);
+          att.previewPath = att.path;
+        }
+      }
       await afterList?.(projectRoot);
       return JSON.stringify({ ok: true, result });
     }
@@ -98,10 +107,16 @@ test('desktop todo form and project isolation', async t => {
     await page.getByRole('button', { name: '工作区', exact: true }).click();
     await page.getByRole('button', { name: '待办', exact: true }).click();
     await page.exposeFunction('invokeTodo', invokeTodo);
+    await page.route('**/__qa_asset__?*', async route => {
+      const file = new URL(route.request().url()).searchParams.get('file');
+      if (!previewFiles.has(file)) return route.abort();
+      return route.fulfill({ path: file });
+    });
     await page.evaluate(() => {
       window.todoListsReturned = [];
       window.todoCreatesReturned = [];
       window.__TAURI_INTERNALS__ = {
+        convertFileSrc: path => '/__qa_asset__?file=' + encodeURIComponent(path),
         async invoke(command, args) {
           const reply = await window.invokeTodo(command, args);
           if (command === 'query_todos') window.todoListsReturned.push(args.projectRoot);
@@ -312,6 +327,47 @@ test('desktop todo form and project isolation', async t => {
     await row('clear body').getByRole('button', { name: '编辑' }).click();
     assert.equal((await modal.locator('[contenteditable=true]').innerText()).trim(), '');
     await button('ESC 关闭').click();
+  });
+
+  await t.test('uploaded image reopens from cache in the list and editor after source rename and title edit', async () => {
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6sZsAAAAASUVORK5CYII=', 'base64');
+    const source = path.join(root, '本地图.png');
+    await writeFile(source, image);
+    await button('+ 新增待办').click();
+    await title.fill('saved file image');
+    await modal.locator('input[type=file]').setInputFiles(source);
+    await modal.getByRole('button', { name: '预览 本地图.png' }).waitFor();
+    await button('存为草稿').click();
+    await rename(source, source + '.moved');
+    await button('继续草稿').click();
+    await save();
+    await modal.waitFor({ state: 'hidden' });
+    const stored = (await items(a)).find(t => t.title === 'saved file image');
+    assert.equal(stored.attachments.length, 1);
+
+    const other = await openTodos();
+    try {
+      await other.locator('.topbar input').fill(a);
+      const saved = other.locator('.todo-row').filter({ hasText: 'saved file image' });
+      const preview = async container => {
+        await container.getByRole('button', { name: '预览 本地图.png' }).click();
+        const lightbox = other.getByRole('dialog', { name: '预览截图' });
+        assert.equal(await lightbox.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 1);
+        await lightbox.getByRole('button', { name: '关闭预览' }).click();
+      };
+      await preview(saved);
+      await saved.getByRole('button', { name: '编辑' }).click();
+      const editor = other.getByRole('dialog', { name: '编辑待办' });
+      await preview(editor);
+      await other.locator('.todo-modal-title-input').fill('renamed file image');
+      await editor.getByRole('button', { name: '保存修改', exact: true }).click();
+      await editor.waitFor({ state: 'hidden' });
+      const renamed = (await items(a)).find(t => t.id === stored.id);
+      assert.equal(renamed.title, 'renamed file image');
+      assert.deepEqual(renamed.attachments, stored.attachments);
+      assert.deepEqual(await readFile(renamed.attachments[0].path), image);
+      await preview(other.locator('.todo-row').filter({ hasText: renamed.title }));
+    } finally { await other.close(); }
   });
 
   await t.test('document-scoped clipboard images survive closing the page, with and without text', async () => {

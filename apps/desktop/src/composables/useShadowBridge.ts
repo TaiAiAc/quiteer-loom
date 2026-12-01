@@ -662,6 +662,7 @@ export interface TodoAttachmentItem {
   path: string;
   sizeBytes: number;
   createdAt: string;
+  previewPath?: string;
   previewUrl?: string;
 }
 
@@ -691,7 +692,13 @@ export async function queryWorkspaceTodos(projectRoot: string): Promise<Workspac
   if (!reply.ok || !Array.isArray(reply.result?.todos)) {
     throw new Error(reply.error?.message || '无法读取待办列表');
   }
-  return reply.result.todos;
+  const { convertFileSrc } = await import('@tauri-apps/api/core');
+  return reply.result.todos.map((todo: WorkspaceTodoItem) => ({
+    ...todo,
+    attachments: todo.attachments?.map(att => ({
+      ...att, previewUrl: att.previewPath ? convertFileSrc(att.previewPath) : undefined,
+    })),
+  }));
 }
 
 async function writeTodo(command: string, args: Record<string, unknown>) {
