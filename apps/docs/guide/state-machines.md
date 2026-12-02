@@ -1,45 +1,24 @@
-# 核心状态流转全解
+# 读懂诊断状态
 
-本文档严格对照源码状态枚举与转换逻辑，梳理 Quiteer Loom 内 5 组核心状态机。
+工作台连接成功后，仍需确认这次保存已被类型检查覆盖。
 
-## 1. 守护进程与双通道引擎状态机
+## 一次保存怎样产生可信的诊断
 
-| 状态 | 触发条件 | 行为与降级策略 |
-| :--- | :--- | :--- |
-| `stopped` | 初始状态或手动停止 | `shadow-check` 默认非严格模式下静默放行（退出码 `0`）；`map`/`skim` 仍可纯本地运行 |
-| `starting` | 桌面端点击「一键启动并连接」或 CLI 拉起 | 初始化 `ShadowWorkspace`，迁移 `.oxlintrc.json` 与派生 `tsconfig.json` |
-| `ready (ts7)` | 宿主具备 TS 7.1 + `@vue/content-mapper` | `oxlint` 快通道 + TS 7.1 `--watch --runExternalCode` 热通道并行运行 |
-| `ready (vue-tsc fallback)` | 缺少 TS 7.1/`@vue/content-mapper` 或出现 `TS18068`/`TS18075` | 自动降级到 `vue-tsc --watch`，对外诊断格式完全一致 |
-| `hot-reloading` | 宿主 `eslint`/`tsconfig`/`package.json` 发生修改 | 防抖后重新生成影子配置并重启对应引擎，无需人工重启 |
+在已有依赖和 tsconfig 的项目中替换下面的相对路径。加上 `--strict` 能让自动化区分「无错误」和「本轮没查完」。
 
-## 2. 工作区待办生命周期
-
-```text
-[未录入] ──(打开 Tiptap 弹窗并输入/ESC/存草稿)──▶ draft (localStorage 草稿箱)
-                                                     │ (点击「继续草稿」并提交)
-                                                     ▼
-  ┌──────────────────────────────────────────▶ pending (待处理 · 触发 0 错误被动提醒)
-  │                                                  │ (Agent 认领或人工编辑)
-  │ (重开)                                            ▼
-  └────────────── done (已完成) ◀──────────── in-progress (进行中)
-                       │
-                       ▼ (人工或 Harness 调 delete_todo / shadow-check todo rm)
-                   [deleted]
+```sh
+shadow-check src/app.ts --fresh --strict --project . --json
 ```
 
-## 3. 任务包多版本与保留策略状态机
+![新鲜诊断分流至 Lint 与类型检查；覆盖保存后返回本轮结果，未覆盖或引擎失败时返回不完整。](../media/fresh-cycle.svg)
 
-- **拉取入库 (`r1 -> r2 -> r3`)**：同一 `taskId` 多次拉取递增 `pullRev`，保留业务 `releaseVersion` 字段；图片写入全局去重池 `assets-pool/<sha256>.<ext>`。
-- **版本锁定 (`pinned`)**：在桌面端或通过 `manage_task_version` 将某批次标为 `Pin`，自动清理时永久跳过。
-- **保留清理 (`prune`)**：默认单任务保留最新 `5` 个未锁定批次，超出自动回收旧目录，避免缓存无限增长。
+Lint 可以针对传入文件重新运行，类型检查来自持续运行的 watch 周期。Loom 会等一个开始时间覆盖保存时点、且已经结束的周期。若只改动被导入的依赖，旧周期可能还保留修改前的类型结论，此时提前读取会产生误判。
 
-## 4. 死循环预警与 Git 安全快照流转
+| 结果 | 在输出中看什么 | 在严格模式中如何处理 |
+| --- | --- | --- |
+| 查完且无错误 | `typecheckFreshness.status` 为 `complete`；相应文件无需 TS 检查时可为 `not_applicable` | 默认退出 0。仍可单独阅读警告 |
+| 查完且有错误 | 错误计数、文件及位置，常见类型错误如 `TS2322` | 默认退出 2。修复后重复同一条命令 |
+| 当前轮没有覆盖或引擎不可用 | `not_covered`、`timeout`、`checker_exited`、`checker_unavailable`、`unverified`，或 `lintFailure` | 退出 1。先处理范围、依赖或引擎错误 |
+| daemon 离线 | stderr 的连接提示 | 退出 1。先重新连接项目 |
 
-- `normal` → 连续 3 次以上出现同一文件/同规则错误 → `loop_alert`（驾驶舱红标提示）。
-- 任意高风险重构前，Agent 调 `create_snapshot`（或 `shadow-check snapshot`）写入 `refs/quiteer-snapshots/<timestamp>-<label>`，不污染宿主分支与工作区 `git status`。
-
-## 5. 主窗口与系统托盘
-
-关闭主窗口会隐藏到托盘。再次启动应用或点击「打开主工作台」会显示并聚焦原窗口。托盘里的「端口与进程」和「接入 AI 工具」会在主窗口切换页面。
-
-使用 `shadow-check ui --module plugins-hub` 可以直接进入「插件与任务包」。从托盘选择「退出 Quiteer Loom」会结束桌面进程。
+普通 Hook 可以在工具不可用时放行，一次成功退出不能独立证明文件已检查。需要据此决定合并或交付时，使用严格模式并保存标准错误。[诊断返回协议](https://github.com/TaiAiAc/quiteer-loom/blob/main/packages/protocol/src/protocol.ts) · [覆盖周期的判断](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/src/engines/fresh-cycle-gate.ts)

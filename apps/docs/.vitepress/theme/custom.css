@@ -17,46 +17,15 @@
   --vp-c-brand-3: var(--loom-action);
   --vp-c-brand-soft: var(--loom-wash);
 }
-.loom-home { max-width: 1216px; margin: 0 auto; padding: clamp(36px, 6vw, 86px) clamp(20px, 4vw, 52px) 36px; }
-.home-intro { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(300px, .88fr); align-items: center; gap: clamp(34px, 6vw, 90px); }
-.home-copy h1 { margin: 0; color: var(--loom-ink); font-size: clamp(34px, 4.1vw, 58px); line-height: 1.18; letter-spacing: -.05em; text-wrap: balance; font-weight: 680; }
-.home-copy h1 span { display: inline-block; font-size: 1.26em; letter-spacing: -.045em; margin-bottom: .18em; }
-.home-copy p { max-width: 32em; margin: 24px 0; font-size: 17px; line-height: 1.8; color: var(--loom-detail); text-wrap: pretty; }
-.home-actions, .home-more { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
-.home-actions a { display: inline-flex; align-items: center; gap: 14px; padding: 10px 16px; border: 1px solid var(--loom-edge); border-radius: 7px; font-weight: 600; }
-.home-actions a:hover { background: var(--loom-inset); border-color: var(--loom-edge); }
-.home-actions .home-install { background: var(--loom-action); color: var(--loom-on-action); border-color: var(--loom-action); }
-.home-actions .home-install:hover { background: var(--loom-action-hover); }
-.directory-figure { margin: 0; padding: 22px; background: #262626; color: #f3f3f3; border-radius: 15px; box-shadow: 8px 8px 0 var(--loom-inset); }
-.directory-figure figcaption { padding-bottom: 14px; font-size: 13px; color: #c7c7c7; border-bottom: 1px solid #505050; }
-.directory-block { position: relative; padding: 15px 0 0 22px; }
-.directory-block::before { content: ''; position: absolute; left: 0; top: 22px; width: 11px; height: 9px; border: 1.5px solid currentColor; border-radius: 2px; }
-.directory-block h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
-.directory-block code { font: 13px/1.7 var(--loom-mono); overflow-wrap: anywhere; }
-.directory-block ul { margin: 7px 0 0 2px; border-left: 1px solid #747474; padding: 0; list-style: none; }
-.directory-block li { display: flex; align-items: baseline; gap: 8px; }
-.directory-block li::before { content: ''; width: 12px; border-top: 1px solid #747474; }
-.directory-block li span { color: #c7c7c7; font-size: 12px; }
-.shadow-directory { margin-top: 10px; }
-.shadow-directory h2, .shadow-directory::before { color: #bed2c3; }
-.home-guides { margin-top: clamp(40px, 6vw, 80px); }
-.home-guides > h2 { font-size: 23px; margin: 0 0 18px; font-weight: 650; }
-.guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.guide-grid a { display: block; background: var(--loom-paper); border: 1px solid var(--loom-line); border-radius: 10px; padding: 20px; }
-.guide-grid a:hover { border-color: var(--loom-edge); background: var(--loom-inset); }
-.guide-grid h3 { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: 17px; font-weight: 650; }
-.guide-grid h3 span { color: var(--loom-leaf); }
-.guide-grid p { margin: 0; color: var(--loom-detail); font-size: 14px; line-height: 1.65; }
-.home-more { margin-top: 24px; color: var(--loom-detail); font-size: 14px; }
-.home-more a:hover { text-decoration: underline; }
-.vp-doc :is(h1,h2,h3) { text-wrap: balance; }
-.vp-doc :is(th,td) { line-height: 1.65; }
-.loom-home a:focus-visible { outline-offset: 4px; }
-@media (max-width: 760px) {
-  .home-intro, .guide-grid { grid-template-columns: 1fr; }
-  .home-copy p { margin: 16px 0; }
-  .directory-figure { max-width: 520px; }
+.vp-doc :is(h1, h2, h3) { text-wrap: balance; }
+.vp-doc :is(th, td) { line-height: 1.65; }
+.vp-doc img[src*=".svg"], .vp-doc img[src^="data:image/svg"] {
+  max-width: 100%;
+  height: auto;
+  margin: 1.5rem auto;
+  border-radius: 8px;
 }
+.dark .vp-doc img[alt] { color-scheme: dark; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .Layout *, .Layout *::after, .Layout *::before { transition-duration: .01ms !important; animation-duration: .01ms !important; }
