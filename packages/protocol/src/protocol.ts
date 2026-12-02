@@ -34,6 +34,7 @@ export type IpcMethod =
   | 'report_back_source'
   | 'list_todos'
   | 'add_todo'
+  | 'add_todo_once'
   | 'update_todo'
   | 'update_todo_status'
   | 'delete_todo'
@@ -122,6 +123,8 @@ export interface TriggerLintResult {
 }
 
 export interface EngineState {
+  /** Typecheck has a completed, parsed watch result for a nonempty program. */
+  hasVerifiedResult?: boolean;
   name: string;
   active: boolean;
   status: 'idle' | 'running' | 'ready' | 'fallback' | 'error' | 'disabled';

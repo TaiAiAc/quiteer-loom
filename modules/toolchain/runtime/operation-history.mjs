@@ -36,6 +36,7 @@ export function atomicJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = path.join(path.dirname(file), '.' + randomUUID() + '.tmp');
   try {
+    if (fs.existsSync(file)) fs.accessSync(file, fs.constants.W_OK);
     const fd = fs.openSync(temp, 'wx', 0o600);
     try { fs.writeFileSync(fd, JSON.stringify(data) + '\n'); fs.fsyncSync(fd); }
     finally { fs.closeSync(fd); }
@@ -106,7 +107,7 @@ function merge(kind, current, changes, check = true, sequence = 1) {
   }
   if (kind === 'preferences') return Object.fromEntries(next.map(row => [row.id, row.value]));
   if (kind === 'todos') return { nextSeq: Math.max(sequence, current.nextSeq || 1,
-    ...[...items, ...next].map(row => Number(/^T-(\d+)$/.exec(row.id)?.[1] || 0) + 1)), items: next };
+    ...[...items, ...next].map(row => Number(/^T-(\d+)$/.exec(row.id)?.[1] || 0) + 1)), items: next, ...(current.creates && { creates: current.creates }) };
   return next;
 }
 function locked(ctx, key, run) {
@@ -132,6 +133,14 @@ export function saveDocument(ctx, kind, before, after, action, target = '') {
     let next;
     try { next = merge(kind, current, changes, true, after.nextSeq); }
     catch (err) { finish(ctx, start(ctx, action, target), 'failed'); throw err; }
+    if (kind === 'todos' && after.creates) {
+      const receipts = new Map((current.creates ?? []).map(r => [r.key, r]));
+      for (const receipt of after.creates) {
+        if (receipts.has(receipt.key) && !isDeepStrictEqual(receipts.get(receipt.key), receipt)) throw new Error('待办提交标识冲突。');
+        receipts.set(receipt.key, receipt);
+      }
+      next.creates = [...receipts.values()];
+    }
     return commit(ctx, kind, action, target, changes, next);
   });
 }
@@ -168,6 +177,12 @@ function restoration(ctx, entry) {
   const current = readDocument(scope, entry.kind);
   const existing = keyed(entry.kind, rows(entry.kind, current));
   const changes = entry.changes.map(c => ({ id: c.id, before: existing.get(c.id) ?? null, after: c.before }));
+  if (entry.kind === 'todos') {
+    for (const change of changes) {
+      if (change.after) change.after = { ...change.after, item: { ...change.after.item,
+        revision: Math.max(change.before?.item.revision ?? 0, change.after.item.revision ?? 0) + 1 } };
+    }
+  }
   const token = hash(JSON.stringify(changes.map(c => [c.id, c.before])));
   const conflicts = entry.changes.filter(c => !isDeepStrictEqual(existing.get(c.id)?.item, c.after?.item)).length;
   return { scope, current, changes, token, conflicts };

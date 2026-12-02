@@ -6,22 +6,26 @@ import TaskList from '@tiptap/extension-task-list';
 import StarterKit from '@tiptap/starter-kit';
 import { EditorContent, useEditor } from '@tiptap/vue-3';
 import { SButton, SCard, SDialog, SInput, SLabel, SSegment, STag, SToolbar, SToolbarButton } from '@vean/ui';
-import { computed, ref, watch } from 'vue';
+import type { Editor } from '@tiptap/core';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { ConfirmationRequest } from './ConfirmActionDialog.vue';
 import { todoAttachmentPreview, type TodoAttachmentItem, type TodoAttachmentUpload, type WorkspaceTodoItem } from '../composables/useShadowBridge';
 import TodoImagePreview from './TodoImagePreview.vue';
 
 export interface TodoDraftPayload {
+  creationKey?: string;
   title: string;
   contentHtml: string;
   note: string;
   priority: 'high' | 'normal';
   status: 'pending' | 'in-progress' | 'done';
-  attachments: Array<TodoAttachmentUpload & { previewUrl: string }>;
+  attachments: TodoAttachmentUpload[];
   savedAt?: string;
 }
 
 export interface TodoSubmission {
+  creationKey: string;
+  expectedRevision?: number;
   id?: string;
   title: string;
   note: string;
@@ -36,6 +40,7 @@ const props = defineProps<{
   open: boolean;
   editingTodo?: WorkspaceTodoItem | null;
   draftKey: string;
+  saveError?: string;
   save: (payload: TodoSubmission) => Promise<boolean>;
 }>();
 
@@ -68,23 +73,90 @@ const statusItems = [
   { value: 'done', label: '已完成' },
 ];
 
+const draftError = ref('');
+const pendingImages = ref(0);
+
+
+let editorSession = 0;
+let creationKey = '';
+
+function newCreationKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 function addImageFiles(files: FileList | File[]): void {
+  const session = editorSession;
   Array.from(files).forEach((file) => {
     if (!file.type.startsWith('image/')) return;
     const reader = new FileReader();
-    reader.addEventListener('load', () => {
+    ++pendingImages.value;
+    reader.onloadend = () => {
+      if (session !== editorSession) return;
+      --pendingImages.value;
+      persistDraft();
+    };
+    reader.onload = () => {
       const dataUrl = String(reader.result || '');
-      if (!dataUrl) return;
+      if (!dataUrl || session !== editorSession || !props.open) return;
       attachments.value.push({
         name: file.name || `screenshot-${Date.now()}.png`,
         mimeType: file.type || 'image/png',
         dataBase64: dataUrl,
         previewUrl: dataUrl,
       });
-      persistDraft();
-    }, { once: true });
+    };
     reader.readAsDataURL(file);
   });
+}
+
+// WebKit may insert a document-scoped blob URL directly into contenteditable.
+const inlineReads = new Set<string>();
+const failedInlineReads = new Set<string>();
+const inlineImageError = ref('');
+function captureInlineImages(instance: Editor): void {
+  const sources = new Set<string>();
+  instance.state.doc.descendants(node => {
+    if (node.type.name === 'image' && String(node.attrs.src).startsWith('blob:')) sources.add(node.attrs.src);
+  });
+  for (const src of failedInlineReads) if (!sources.has(src)) failedInlineReads.delete(src);
+  inlineImageError.value = failedInlineReads.size ? '正文图片无法保存，请移除后重新粘贴或上传。' : '';
+  const session = editorSession;
+  for (const src of sources) {
+    if (inlineReads.has(src) || failedInlineReads.has(src)) continue;
+    inlineReads.add(src);
+    ++pendingImages.value;
+    void (async () => {
+      try {
+        const response = await fetch(src);
+        if (!response.ok) throw new Error('无法读取剪贴板图片');
+        const blob = await response.blob();
+        if (!blob.type.startsWith('image/')) throw new Error('剪贴板数据不是图片');
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+        if (session !== editorSession) return;
+        const tr = instance.state.tr;
+        instance.state.doc.descendants((node, pos) => {
+          if (node.type.name === 'image' && node.attrs.src === src) {
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, src: data });
+          }
+        });
+        if (tr.docChanged) instance.view.dispatch(tr.setMeta('addToHistory', false));
+      } catch {
+        if (session === editorSession) failedInlineReads.add(src);
+      } finally {
+        if (session === editorSession) {
+          inlineReads.delete(src);
+          --pendingImages.value;
+          captureInlineImages(instance);
+          persistDraft();
+        }
+      }
+    })();
+  }
 }
 
 const editor = useEditor({
@@ -97,7 +169,7 @@ const editor = useEditor({
     TaskItem.configure({ nested: true }),
     Image.configure({ inline: false, allowBase64: true }),
     Placeholder.configure({
-      placeholder: '写下任务说明，或粘贴截图…',
+      placeholder: '输入详细说明，支持 Markdown 快捷键（- 列表、> 引用、``` 代码块），或直接 Ctrl/Cmd+V 粘贴截图...',
     }),
   ],
   editorProps: {
@@ -106,13 +178,6 @@ const editor = useEditor({
       role: 'textbox',
       'aria-label': '待办正文',
       'aria-multiline': 'true',
-    },
-    handleKeyDown(_view, event) {
-      if (event.key !== 'Escape' || event.isComposing) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      handleSaveDraftAndClose();
-      return true;
     },
     handlePaste(_view, event) {
       const items = event.clipboardData?.items;
@@ -143,46 +208,50 @@ const editor = useEditor({
       return false;
     },
   },
-  onUpdate() {
+  onUpdate({ editor }) {
+    captureInlineImages(editor);
     persistDraft();
   },
 });
 
-function persistDraft(): void {
-  if (props.editingTodo) return;
+function persistDraft(): boolean {
+  if (!props.open || props.editingTodo) return true;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
-  const empty = !title.value.trim() && editor.value?.isEmpty !== false && attachments.value.length === 0;
-  if (empty) {
-    localStorage.removeItem(props.draftKey);
-    draftSavedText.value = '';
-    emit('draftChange', false);
-    return;
-  }
-  const payload: TodoDraftPayload = {
-    title: title.value,
-    contentHtml: html,
-    note: plain,
-    priority: priority.value,
-    status: status.value,
-    attachments: attachments.value,
-    savedAt: new Date().toLocaleTimeString(),
-  };
+  if (pendingImages.value || inlineImageError.value) return false;
+  const empty = !title.value.trim() && !plain && attachments.value.length === 0 && !html.includes('<img ');
   try {
-    localStorage.setItem(props.draftKey, JSON.stringify(payload));
-    draftSavedText.value = `草稿已自动保存 ${payload.savedAt}`;
-    emit('draftChange', true);
+    if (empty) {
+      localStorage.removeItem(props.draftKey);
+      draftSavedText.value = '';
+      emit('draftChange', false);
+    } else {
+      const payload: TodoDraftPayload = {
+        creationKey,
+        title: title.value, contentHtml: html, note: plain, priority: priority.value, status: status.value,
+        attachments: attachments.value.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 })),
+        savedAt: new Date().toLocaleTimeString(),
+      };
+      localStorage.setItem(props.draftKey, JSON.stringify(payload));
+      draftSavedText.value = `草稿已自动保存 ${payload.savedAt}`;
+      emit('draftChange', true);
+    }
+    draftError.value = '';
+    return true;
   } catch {
-    draftSavedText.value = '草稿保存失败，请提交待办或减少附件后重试。';
+    draftSavedText.value = '';
+    draftError.value = '本次草稿未保存，已有草稿会保留。请移除部分图片后重试，或复制当前文字。';
+    return false;
   }
 }
 
 function clearDraft(): void {
+  creationKey = newCreationKey();
+  draftError.value = '';
   title.value = '';
   priority.value = 'normal';
   status.value = 'pending';
   attachments.value = [];
-  savedAttachments.value = [];
   editor.value?.commands.setContent('');
   localStorage.removeItem(props.draftKey);
   draftSavedText.value = '';
@@ -190,6 +259,8 @@ function clearDraft(): void {
 }
 
 function hydrateModal(): void {
+  savedAttachments.value = [];
+  draftError.value = '';
   if (props.editingTodo) {
     title.value = props.editingTodo.title;
     priority.value = props.editingTodo.priority;
@@ -200,15 +271,16 @@ function hydrateModal(): void {
     draftSavedText.value = '';
     return;
   }
-  savedAttachments.value = [];
   try {
     const raw = localStorage.getItem(props.draftKey);
     if (raw) {
       const saved = JSON.parse(raw) as TodoDraftPayload;
+      creationKey = saved.creationKey ?? newCreationKey();
       title.value = saved.title || '';
       priority.value = saved.priority || 'normal';
       status.value = saved.status || 'pending';
-      attachments.value = Array.isArray(saved.attachments) ? saved.attachments : [];
+      attachments.value = Array.isArray(saved.attachments)
+        ? saved.attachments.map(a => ({ ...a, previewUrl: a.dataBase64 })) : [];
       editor.value?.commands.setContent(saved.contentHtml || saved.note || '');
       draftSavedText.value = saved.savedAt ? `已恢复草稿 (${saved.savedAt})` : '已恢复草稿';
       return;
@@ -220,9 +292,17 @@ function hydrateModal(): void {
 }
 
 watch(
-  () => [props.open, props.editingTodo?.id, editor.value] as const,
+  () => [props.open, props.editingTodo?.id, props.draftKey, editor.value] as const,
   ([isOpen]) => {
-    if (isOpen) hydrateModal();
+    ++editorSession;
+    pendingImages.value = 0;
+    inlineReads.clear();
+    failedInlineReads.clear();
+    inlineImageError.value = '';
+    if (isOpen) {
+      hydrateModal();
+      if (editor.value) captureInlineImages(editor.value);
+    }
   },
   { immediate: true },
 );
@@ -232,14 +312,16 @@ watch([title, priority, status], () => {
 });
 
 async function handleSubmit(): Promise<void> {
-  if (!title.value.trim() || saving.value || !editor.value) return;
+  if (!title.value.trim() || saving.value || pendingImages.value || inlineImageError.value || !editor.value) return;
   const html = editor.value?.getHTML() ?? '';
   const plain = editor.value?.getText().trim() ?? '';
   const payload: TodoSubmission = {
+    creationKey,
+    expectedRevision: props.editingTodo?.revision,
     id: props.editingTodo?.id,
     title: title.value.trim(),
     note: plain,
-    contentHtml: editor.value?.isEmpty ? '' : html,
+    contentHtml: editor.value?.isEmpty && !html.includes('<img ') ? '' : html,
     priority: priority.value,
     status: status.value,
     attachments: attachments.value.map((a) => ({
@@ -262,7 +344,7 @@ async function handleSubmit(): Promise<void> {
 }
 
 function handleSaveDraftAndClose(): void {
-  persistDraft();
+  if (saving.value || pendingImages.value || !persistDraft()) return;
   emit('close');
 }
 
@@ -307,6 +389,10 @@ function requestRemoveAttachment(attachment: TodoAttachmentItem | TodoAttachment
     },
   });
 }
+onBeforeUnmount(() => {
+  ++editorSession;
+  editor.value?.destroy();
+});
 </script>
 
 <template>
@@ -320,6 +406,7 @@ function requestRemoveAttachment(attachment: TodoAttachmentItem | TodoAttachment
     @update:open="(next) => { if (!next) handleSaveDraftAndClose() }"
   >
     <div class="composer-fields">
+      <p v-if="saveError || draftError || inlineImageError" role="alert">{{ saveError || draftError || inlineImageError }}</p>
       <div class="composer-field">
         <SLabel for="todo-title">标题</SLabel>
         <SInput
@@ -444,7 +531,7 @@ function requestRemoveAttachment(attachment: TodoAttachmentItem | TodoAttachment
             color="primary"
             size="sm"
             title="Ctrl+Enter / Cmd+Enter 快速提交"
-            :disabled="!title.trim() || saving || !editor"
+            :disabled="!title.trim() || saving || !!pendingImages || !!inlineImageError || !editor"
             @click="handleSubmit"
           >
             {{ editingTodo ? '保存修改' : '创建待办' }}

@@ -1,6 +1,7 @@
 import type {
   ActivityEvent,
   DaemonHealthResult,
+  TriggerLintResult,
   GetDiagnosticsResult,
   AgentTaskPacket,
   QuiteerPluginManifest,
@@ -80,6 +81,7 @@ export async function updateTrayStatus(statusText: string): Promise<void> {
 }
 
 export async function listenTrayEvents(handlers: {
+  onConfirmHide?: () => void;
   onQuickScan: () => void;
   onQuickSnapshot: () => void;
   onNavigate: (tab: string | null, project: string | null) => void;
@@ -96,7 +98,10 @@ export async function listenTrayEvents(handlers: {
     };
     const un3 = await listen('tray://navigate', navigate);
     await navigate();
+    const un4 = handlers.onConfirmHide
+      ? await listen('tray://confirm-hide', handlers.onConfirmHide, { target: 'main' }) : undefined;
     return () => {
+      un4?.();
       un1();
       un2();
       un3();
@@ -104,6 +109,10 @@ export async function listenTrayEvents(handlers: {
   } catch {
     return () => {};
   }
+}
+
+export async function hideMainToTray(): Promise<void> {
+  await getTauriInvoke()?.('hide_main_to_tray');
 }
 
 export async function startManagedDaemon(projectRoot: string): Promise<void> {
@@ -197,7 +206,7 @@ export async function queryDaemonHealth(projectRoot: string): Promise<DaemonHeal
       uptimeMs: 124_000,
       engines: {
         lint: { name: 'oxlint', active: true, status: 'ready', detail: 'incremental <100ms' },
-        typecheck: { name: 'ts7', active: true, status: 'ready', detail: '@vue/content-mapper' },
+        typecheck: { name: 'ts7', active: true, status: 'ready', hasVerifiedResult: true, detail: '@vue/content-mapper' },
       },
       summary: {
         totalFiles: 1,
@@ -247,7 +256,7 @@ export async function queryDiagnostics(
       ].join('\n'),
       engineStatus: {
         lint: { name: 'oxlint', active: true, status: 'ready' },
-        typecheck: { name: 'ts7', active: true, status: 'ready' },
+        typecheck: { name: 'ts7', active: true, status: 'ready', hasVerifiedResult: true },
       },
     };
   }
@@ -262,7 +271,11 @@ export async function queryDiagnostics(
 export async function triggerIncrementalLint(projectRoot: string): Promise<void> {
   const invoke = getTauriInvoke();
   if (!invoke) return;
-  await invoke<string>('trigger_lint', { projectRoot, files: [] });
+  const raw = await invoke<string>('trigger_lint', { projectRoot, files: [] });
+  const reply = JSON.parse(raw) as { ok: boolean; result?: TriggerLintResult; error?: { message: string } };
+  if (!reply.ok || !reply.result) throw new Error(reply.error?.message ?? '未收到 Lint 结果');
+  if (reply.result.lintFailure) throw new Error(reply.result.lintFailure);
+  if (!reply.result.scannedFiles?.length) throw new Error('Lint 没有执行扫描');
 }
 
 export async function detectInstalledAgents(): Promise<Record<AgentAdapterId, boolean>> {
@@ -611,6 +624,7 @@ export interface TodoAttachmentItem {
   path: string;
   sizeBytes: number;
   createdAt: string;
+  previewPath?: string;
   previewUrl?: string;
 }
 
@@ -621,12 +635,12 @@ export interface TodoAttachmentUpload {
 }
 
 export function todoAttachmentPreview(attachment: TodoAttachmentItem): string | undefined {
-  if (attachment.path && isTauriRuntime()) return convertFileSrc(attachment.path);
   return attachment.previewUrl;
 }
 
 export interface WorkspaceTodoItem {
   id: string;
+  revision?: number;
   title: string;
   note?: string;
   contentHtml?: string;
@@ -638,42 +652,68 @@ export interface WorkspaceTodoItem {
 }
 
 export async function queryWorkspaceTodos(projectRoot: string): Promise<WorkspaceTodoItem[]> {
-  if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const parsed = JSON.parse(await invoke<string>('query_todos', { projectRoot }));
-    if (parsed.error || !Array.isArray(parsed.result?.todos)) throw new Error(parsed.error?.message ?? '读取待办失败');
-    return parsed.result.todos;
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  const reply = JSON.parse(await invoke<string>('query_todos', { projectRoot }));
+  if (!reply.ok || !Array.isArray(reply.result?.todos)) {
+    throw new Error(reply.error?.message || '无法读取待办列表');
   }
-  return [];
+  return reply.result.todos.map((todo: WorkspaceTodoItem) => ({
+    ...todo,
+    attachments: todo.attachments?.map(att => ({
+      ...att, previewUrl: att.previewPath ? convertFileSrc(att.previewPath) : undefined,
+    })),
+  }));
+}
+
+async function writeTodo(command: string, args: Record<string, unknown>) {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('请在桌面端连接守护进程。');
+  let raw: string;
+  try {
+    raw = await invoke<string>(command, args);
+  } catch (err) {
+    if (command === 'create_todo') {
+      throw new Error(`未收到创建确认，请检查连接后在原表单重试。 ${String(err)}`);
+    }
+    throw new Error(`请检查守护进程连接后重试。 ${String(err)}`);
+  }
+  const reply = JSON.parse(raw);
+  if (command === 'create_todo' && reply?.error?.code === 'METHOD_NOT_FOUND') {
+    throw new Error('请用当前版本重启项目守护进程，再从此表单提交。');
+  }
+  if (reply?.ok !== true) throw new Error(reply?.error?.message || '守护进程未确认写入。');
+  return reply.result;
+}
+
+function savedTodo(item: WorkspaceTodoItem | null, expectedId?: string): WorkspaceTodoItem {
+  if (!item || typeof item.id !== 'string' || !item.id || (expectedId && item.id !== expectedId)) {
+    throw new Error('未收到有效的待办记录。');
+  }
+  return item;
 }
 
 export async function createWorkspaceTodo(
   projectRoot: string,
   payload: {
+    creationKey: string;
     title: string;
     note?: string;
     contentHtml?: string;
     attachments?: TodoAttachmentUpload[];
     priority?: 'high' | 'normal';
   },
-): Promise<WorkspaceTodoItem | null> {
-  if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const raw = await invoke<string>('create_todo', {
-      projectRoot,
-      title: payload.title,
-      note: payload.note ?? null,
-      contentHtml: payload.contentHtml ?? null,
-      attachmentsJson: payload.attachments?.length ? JSON.stringify(payload.attachments) : null,
-      priority: payload.priority ?? 'normal',
-    });
-    const parsed = JSON.parse(raw);
-    if (parsed?.error) {
-      throw new Error(parsed.error.message || JSON.stringify(parsed.error));
-    }
-    return parsed?.result ?? null;
-  }
-  return null;
+): Promise<WorkspaceTodoItem> {
+  const item = await writeTodo('create_todo', {
+    projectRoot,
+    creationKey: payload.creationKey,
+    title: payload.title,
+    note: payload.note ?? null,
+    contentHtml: payload.contentHtml ?? null,
+    attachmentsJson: payload.attachments?.length ? JSON.stringify(payload.attachments) : null,
+    priority: payload.priority ?? 'normal',
+  });
+  return savedTodo(item);
 }
 
 export async function editWorkspaceTodoItem(
@@ -685,38 +725,32 @@ export async function editWorkspaceTodoItem(
     contentHtml?: string;
     attachments?: TodoAttachmentUpload[];
     keepAttachmentIds?: string[];
+    expectedRevision: number | undefined;
     priority?: 'high' | 'normal';
     status?: 'pending' | 'in-progress' | 'done';
   },
-): Promise<WorkspaceTodoItem | null> {
-  if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const raw = await invoke<string>('edit_todo', {
-      projectRoot,
-      id: payload.id,
-      title: payload.title ?? null,
-      note: payload.note ?? null,
-      contentHtml: payload.contentHtml ?? null,
-      attachmentsJson: payload.attachments?.length ? JSON.stringify(payload.attachments) : null,
-      keepAttachmentIdsJson: payload.keepAttachmentIds ? JSON.stringify(payload.keepAttachmentIds) : null,
-      priority: payload.priority ?? null,
-      status: payload.status ?? null,
-    });
-    const parsed = JSON.parse(raw);
-    if (parsed?.error) {
-      throw new Error(parsed.error.message || JSON.stringify(parsed.error));
-    }
-    return parsed?.result ?? null;
+): Promise<WorkspaceTodoItem> {
+  if (payload.expectedRevision === undefined) {
+    throw new Error('请重启当前项目的守护进程，刷新待办并重新打开最新记录。');
   }
-  return null;
+  const item = await writeTodo('edit_todo', {
+    projectRoot,
+    id: payload.id,
+    expectedRevision: payload.expectedRevision,
+    title: payload.title ?? null,
+    note: payload.note ?? null,
+    contentHtml: payload.contentHtml ?? null,
+    attachmentsJson: payload.attachments?.length ? JSON.stringify(payload.attachments) : null,
+    keepAttachmentIdsJson: payload.keepAttachmentIds ? JSON.stringify(payload.keepAttachmentIds) : null,
+    priority: payload.priority ?? null,
+    status: payload.status ?? null,
+  });
+  return savedTodo(item, payload.id);
 }
 
 export async function removeWorkspaceTodoItem(projectRoot: string, id: string): Promise<void> {
-  if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const parsed = JSON.parse(await invoke<string>('remove_todo', { projectRoot, id }));
-    if (parsed.error) throw new Error(parsed.error.message);
-  }
+  const result = await writeTodo('remove_todo', { projectRoot, id });
+  if (!Array.isArray(result)) throw new Error('未收到删除确认。');
 }
 
 
@@ -756,24 +790,13 @@ export interface StartupSelfCheckResult {
 }
 
 export async function runStartupSelfCheck(): Promise<StartupSelfCheckResult> {
-  const checkedAt = new Date().toLocaleTimeString();
-  if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const parsed = JSON.parse(await invoke<string>('run_startup_self_check')) as {
-        ok: boolean;
-        items: StartupSelfCheckItem[];
-      };
-      return { ok: parsed.ok, checkedAt, items: parsed.items };
-    } catch (error) {
-      return {
-        ok: false,
-        checkedAt,
-        items: [{ id: 'self-check', label: '读取启动自检', ok: false, detail: String(error) }],
-      };
-    }
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { ok, items } = JSON.parse(await invoke<string>('run_startup_self_check'));
+  if (typeof ok !== 'boolean' || !Array.isArray(items) || !items.length ||
+      !items.every(item => item && typeof item.ok === 'boolean' && typeof item.label === 'string')) {
+    throw new Error('自检返回了无效结果');
   }
-  return { ok: false, checkedAt, items: [] };
+  return { ok, items, checkedAt: new Date().toLocaleTimeString() };
 }
 
 
@@ -868,16 +891,16 @@ function normalizeWorkspaces(rawList: unknown): RegisteredWorkspace[] {
   });
 }
 
-export async function pickWorkspaceDirectory(): Promise<{ cancelled: boolean; path?: string; name?: string }> {
-  if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      return JSON.parse(await invoke<string>('pick_workspace_directory'));
-    } catch {
-      return { cancelled: true };
-    }
-  }
-  return { cancelled: true };
+export async function pickWorkspaceDirectory(initialDir = ''): Promise<{ cancelled: boolean; path?: string; name?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('系统目录选择器需要桌面环境，请输入目录路径。');
+  return JSON.parse(await invoke<string>('pick_workspace_directory', { initialDir }));
+}
+
+export async function validateWorkspaceDirectory(path: string): Promise<{ path: string; name: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('请在桌面端确认本地目录。');
+  return JSON.parse(await invoke<string>('validate_workspace_directory', { path }));
 }
 
 let registryBaseline: string | null = null;
@@ -1199,10 +1222,17 @@ export async function queryBranchOverlaps(projectRoot: string): Promise<BranchOv
 
 export type ShadowEngineAction = 'run_shadow_build' | 'start_shadow_dev' | 'stop_shadow_dev' | 'get_runtime_logs';
 
-export async function runShadowEngine(projectRoot: string, action: ShadowEngineAction): Promise<string> {
+interface ShadowEngineResult {
+  compactText: string;
+  state?: 'starting' | 'ready' | 'stopped';
+  url?: string;
+  logs?: string;
+}
+
+export async function runShadowEngine(projectRoot: string, action: ShadowEngineAction): Promise<ShadowEngineResult> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('请在桌面应用中连接项目后运行');
   const reply = JSON.parse(await invoke<string>('run_shadow_engine', { projectRoot, action }));
   if (!reply.ok) throw new Error(reply.error?.message ?? '影子引擎调用失败');
-  return reply.result.compactText;
+  return reply.result;
 }

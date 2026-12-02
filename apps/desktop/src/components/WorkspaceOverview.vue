@@ -9,6 +9,8 @@ import DiagnosticTrend from './DiagnosticTrend.vue';
 
 const props = defineProps<{
   project: string;
+  diagnosticNotice: string;
+  checkError: string;
   health: DaemonHealthResult | null;
   telemetry: TelemetrySnapshot | null;
   checks: StartupSelfCheckResult | null;
@@ -32,7 +34,8 @@ const checksPassed = computed(() => props.checks?.items.filter(item => item.ok).
         <template #extra v-if="health">
           <STag variant="soft" size="md">{{ health.summary.totalFiles.toLocaleString() }} 个文件</STag>
         </template>
-        <div v-if="health" class="diagnostic-readout">
+        <p v-if="health && diagnosticNotice" role="status">{{ diagnosticNotice }}</p>
+        <div v-else-if="health" class="diagnostic-readout">
           <div>
             <strong class="diagnostic-count">{{ health.summary.errorCount.toLocaleString() }}</strong>
             <span> 个错误</span>
@@ -55,7 +58,8 @@ const checksPassed = computed(() => props.checks?.items.filter(item => item.ok).
         <template #extra>
           <SButton variant="ghost" size="sm" @click="emit('recheck')">重新自检</SButton>
         </template>
-        <SList v-if="checks?.items.length" size="sm" class="record-list">
+        <p v-if="checkError" role="alert">{{ checkError }}</p>
+        <SList v-else-if="checks?.items.length" size="sm" class="record-list">
           <SListItem v-for="item in checks.items" :key="item.id">
             <div class="overview-row">
               <span>{{ item.label }}</span>

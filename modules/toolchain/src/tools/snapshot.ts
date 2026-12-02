@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -24,13 +25,8 @@ export async function createGitSafetySnapshot(
   const safeLabel =
     rawLabel.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 32) || 'agent-snapshot';
 
-  let sha = '';
-  try {
-    const { stdout } = await execFileAsync('git', ['-C', absRoot, 'stash', 'create', safeLabel]);
-    sha = stdout.trim();
-  } catch {
-    // ignore
-  }
+  const stash = await execFileAsync('git', ['-C', absRoot, 'stash', 'create', safeLabel]);
+  let sha = stash.stdout.trim();
 
   if (!sha) {
     const { stdout } = await execFileAsync('git', ['-C', absRoot, 'rev-parse', 'HEAD']);
@@ -42,8 +38,8 @@ export async function createGitSafetySnapshot(
   }
 
   const ts = Math.floor(Date.now() / 1000);
-  const refName = `refs/quiteer-snapshots/${ts}-${safeLabel}`;
-  await execFileAsync('git', ['-C', absRoot, 'update-ref', refName, sha]);
+  const refName = `refs/quiteer-snapshots/${ts}-${safeLabel}-${randomUUID()}`;
+  await execFileAsync('git', ['-C', absRoot, 'update-ref', refName, sha, '']);
 
   const shortSha = sha.slice(0, 7);
   return {

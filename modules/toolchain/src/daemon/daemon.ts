@@ -26,7 +26,7 @@ import { analyzeFileImpact } from '../tools/file-impact.js';
 import { checkIpcBridge } from '../tools/ipc-bridge.js';
 import { createGitSafetySnapshot } from '../tools/snapshot.js';
 import { getTaskPacket, listTaskPackets, manageTaskVersion } from '../tools/task-packet.js';
-import { addWorkspaceTodo, deleteWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos, updateWorkspaceTodoStatus, type TodoAttachmentInput, type TodoPriority, type TodoStatus } from '../tools/todos.js';
+import { addWorkspaceTodo, deleteWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos, resolveTodoWorkspace, updateWorkspaceTodoStatus, type TodoAttachmentInput, type TodoPriority, type TodoStatus } from '../tools/todos.js';
 import { generateRepoMap, readCodeSkeleton } from '../tools/repo-map.js';
 import { generateReleaseNotes } from '../tools/release-notes.js';
 import { acquireFileLocks, checkFileLockConflicts, formatLocksCompact, listActiveFileLocks, releaseFileLocks, scanBranchFileOverlaps } from '../tools/file-locks.js';
@@ -272,9 +272,13 @@ export class ShadowToolchainDaemon {
       // 被动提醒机制：仅在当前 0 错误（Agent 空闲可收尾）且存在工作区待办时，附带 1 行极简提示
       if (params.includeCompactText !== false && params.caller !== 'desktop' && !lintFailure && summary.errorCount === 0 &&
           (!typecheckFreshness || !('detail' in typecheckFreshness))) {
-        const pendingTodos = listWorkspaceTodos(this.workspace, 'pending');
-        if (pendingTodos.length > 0) {
-          compactText += `\n[Workspace Todos: ${pendingTodos.length} pending — run \`shadow-check todo\` and ask the user if they want to handle them next]`;
+        try {
+          const pendingTodos = listWorkspaceTodos(this.workspace, 'pending');
+          if (pendingTodos.length > 0) {
+            compactText += `\n[Workspace Todos: ${pendingTodos.length} pending — run \`shadow-check todo\` and ask the user if they want to handle them next]`;
+          }
+        } catch (error) {
+          compactText += `\n[Workspace Todos: ${String(error)}]`;
         }
       }
 
@@ -588,26 +592,17 @@ export class ShadowToolchainDaemon {
           note: `${todos.filter((t) => t.status !== 'done').length} pending`,
         });
       }
-      return { todos, compactText };
+      return { todos, compactText, todoProjectHash: resolveTodoWorkspace(this.workspace).paths.projectHash };
     });
 
-    this.ipcServer.register('add_todo', (rawParams) => {
-      const params = (rawParams ?? {}) as {
-        title?: string;
-        note?: string;
-        contentHtml?: string;
-        attachments?: TodoAttachmentInput[];
-        priority?: TodoPriority;
-      };
-      if (!params.title?.trim()) throw new Error('Missing todo title');
-      return addWorkspaceTodo(this.workspace, {
-        title: params.title,
-        note: params.note,
-        contentHtml: params.contentHtml,
-        attachments: params.attachments,
-        priority: params.priority,
+    for (const method of ['add_todo', 'add_todo_once'] as const) {
+      this.ipcServer.register(method, (rawParams) => {
+        const params = (rawParams ?? {}) as Parameters<typeof addWorkspaceTodo>[1];
+        if (!params.title?.trim()) throw new Error('Missing todo title');
+        if (method === 'add_todo_once' && !params.creationKey) throw new Error('Missing todo submission key');
+        return addWorkspaceTodo(this.workspace, params);
       });
-    });
+    }
 
     this.ipcServer.register('update_todo', (rawParams) => {
       const params = (rawParams ?? {}) as {
@@ -617,6 +612,7 @@ export class ShadowToolchainDaemon {
         contentHtml?: string;
         attachments?: TodoAttachmentInput[];
         keepAttachmentIds?: string[];
+        expectedRevision?: number;
         priority?: TodoPriority;
         status?: TodoStatus;
         caller?: AgentCaller;
@@ -629,6 +625,7 @@ export class ShadowToolchainDaemon {
         contentHtml: params.contentHtml,
         attachments: params.attachments,
         keepAttachmentIds: params.keepAttachmentIds,
+        expectedRevision: params.expectedRevision,
         priority: params.priority,
         status: params.status,
       });

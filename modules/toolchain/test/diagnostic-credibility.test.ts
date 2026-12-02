@@ -26,7 +26,9 @@ test('tracks file coverage per watch cycle, including imported files and split c
   const imported = path.join(root, 'packages', 'shared', 'value.ts');
   const parser = new TscWatchStreamParser(root, 'vue-tsc');
   assert.deepEqual(parser.feed('Starting compilation in watch mode...\n' + imported.slice(0, 8)), []);
+  assert.equal(parser.compiling, true);
   const [first] = parser.feed(imported.slice(8) + '\nFound 0 errors. Watching for file changes.\n');
+  assert.equal(parser.compiling, false);
   assert.deepEqual([...first.programFiles], [process.platform === 'win32' ? imported.toLowerCase() : imported]);
   const [next] = parser.feed(
     'File change detected. Starting incremental compilation...\nFound 0 errors. Watching for file changes.\n',
@@ -70,12 +72,15 @@ test('fresh coverage separates an excluded file and a timeout on a known source'
     const project = path.join(root, 'project');
     fs.mkdirSync(project);
     const covered = path.join(project, 'covered.ts');
+    const dependency = path.join(root, 'external.ts');
+    fs.writeFileSync(dependency, 'export const value = 1;');
     fs.writeFileSync(covered, 'export const n = 1;\n');
     fs.writeFileSync(path.join(project, 'excluded.ts'), 'export const n = 1;\n');
     const watcher = path.join(root, 'checker');
     fs.writeFileSync(watcher, `#!${process.execPath}
 console.log('Starting compilation in watch mode...');
 console.log(${JSON.stringify(covered)});
+console.log(${JSON.stringify(dependency)});
 console.log('Found 0 errors. Watching for file changes.');
 setInterval(() => {}, 1000);
 `, { mode: 0o700 });
@@ -87,7 +92,9 @@ setInterval(() => {}, 1000);
       fs.rmSync(root, { recursive: true, force: true });
     });
     engine.start();
+    assert.ok(!engine.getState().hasVerifiedResult);
     assert.equal((await engine.getFreshness(['covered.ts'], 2_000)).status, 'complete');
+    assert.equal(engine.getState().hasVerifiedResult, true);
     assert.deepEqual(await engine.getFreshness(['excluded.ts'], 20), {
       status: 'not_covered',
       diagnosticsCurrent: true,
@@ -95,7 +102,9 @@ setInterval(() => {}, 1000);
       files: ['excluded.ts'],
     });
     const future = new Date(Date.now() + 2000);
-    fs.utimesSync(covered, future, future);
+    fs.utimesSync(dependency, future, future);
+    assert.equal((await engine.getFreshness(['covered.ts'], 25)).status, 'timeout');
+    fs.unlinkSync(dependency);
     assert.equal((await engine.getFreshness(['covered.ts'], 25)).status, 'timeout');
     assert.equal((await engine.getFreshness(['README.md'])).status, 'not_applicable');
   });

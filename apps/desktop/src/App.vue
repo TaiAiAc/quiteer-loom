@@ -17,6 +17,7 @@ import {
   killProcessByPid,
   listGitWorktrees,
   listSafetySnapshots,
+  hideMainToTray,
   listenTrayEvents,
   notifyDesktop,
   queryDaemonHealth,
@@ -112,6 +113,25 @@ const preflight = ref<PreflightReport | null>(null);
 const telemetry = ref<TelemetrySnapshot | null>(null);
 let pollTimer: number | null = null;
 let pollInFlight = false;
+const scanning = ref(false);
+const lintError = ref('');
+let observingDaemon = false;
+
+const diagnosticNotice = computed(() => {
+  if (!health.value) return loading.value ? '正在连接守护进程' : '未连接守护进程';
+  if (scanning.value) return '正在执行 Lint';
+  if (lintError.value) return `Lint 未完成：${lintError.value}`;
+  const result = diagResult.value;
+  if (!result) return '尚未取得诊断结果';
+  for (const engine of [result.engineStatus.lint, result.engineStatus.typecheck]) {
+    if (!engine.active || engine.status === 'error' || engine.status === 'disabled') {
+      return `诊断未完成：${engine.name} · ${engine.detail || engine.status}`;
+    }
+    if (engine.status === 'running' || engine.status === 'idle') return `等待 ${engine.name} 完成检查`;
+  }
+  if (!result.engineStatus.typecheck.hasVerifiedResult) return '尚无已确认的类型检查结果';
+  return '';
+});
 let lastErrorCount: number | null = null;
 let lastLoopSignature = '';
 const installedAgents = ref<Record<AgentAdapterId, boolean>>({
@@ -265,6 +285,9 @@ const appShellMenuProps = computed(() => ({
 const engineOutput = ref('');
 const engineBusy = ref(false);
 watch(projectRoot, () => {
+  observingDaemon = false;
+  lintError.value = '';
+  scanning.value = false;
   engineOutput.value = '';
   worktrees.value = [];
   snapshots.value = [];
@@ -275,6 +298,12 @@ watch(projectRoot, () => {
   diagResult.value = null;
   preflight.value = null;
   todos.value = [];
+  todoModalOpen.value = false;
+  editingTodo.value = null;
+  todoError.value = '';
+  todoReadError.value = '';
+  lightboxSrc.value = null;
+  pendingConfirmation.value = null;
   lastErrorCount = null;
   lastLoopSignature = '';
 }, { flush: 'sync' });
@@ -305,6 +334,7 @@ const INTEGRATION_SWITCHES: Array<{ key: keyof typeof DEFAULT_AGENT_BUNDLE_OPTIO
   { key: 'includeMacPeekaboo', label: 'macOS 桌面操控 (Peekaboo)', desc: 'openclaw/Peekaboo · 24 个原生 macOS 无障碍与截图操控工具', tag: 'macOS' },
 ];
 const runtimePrereqs = ref<RuntimePrereqs>({ node: true, npx: true, uvx: false, bundledSidecar: true });
+const selfCheckError = ref('');
 const selfCheck = ref<StartupSelfCheckResult | null>(null);
 const pendingConfirmation = ref<ConfirmationRequest | null>(null);
 
@@ -323,7 +353,10 @@ async function acceptConfirmDialog(): Promise<void> {
   catch (err) { showToast(String(err)); }
 }
 async function triggerSelfCheck(manual = false): Promise<void> {
-  selfCheck.value = await runStartupSelfCheck();
+  if (!isTauriRuntime()) return;
+  selfCheckError.value = '';
+  try { selfCheck.value = await runStartupSelfCheck(); }
+  catch (err) { selfCheck.value = null; selfCheckError.value = String(err); return; }
   if (manual) showToast(selfCheck.value.items.length
     ? `启动自检完成：${selfCheck.value.items.filter((i) => i.ok).length}/${selfCheck.value.items.length} 项通过`
     : '请在桌面端运行环境自检');
@@ -382,8 +415,8 @@ function showToast(msg: string): void {
 
 async function handlePickTopbarDir(): Promise<void> {
   if (!registryReady.value) { await initWorkspaces(); if (!registryReady.value) return; }
-  const picked = await pickWorkspaceDirectory();
-  if (picked.cancelled || !picked.path) return;
+  const picked = await pickWorkspaceDirectory(projectRoot.value).catch(error => { showToast(String(error)); return null; });
+  if (!picked || picked.cancelled || !picked.path) return;
   projectRoot.value = picked.path;
   localStorage.setItem('quiteer_last_project', picked.path);
   const existing = workspaces.value.find((w) => workspaceFolders(w).includes(picked.path!));
@@ -429,6 +462,7 @@ async function connectAndStart(): Promise<void> {
     return;
   }
   localStorage.setItem('quiteer_last_project', targetRoot);
+  observingDaemon = true;
   loading.value = true;
   errorMsg.value = null;
   try {
@@ -448,9 +482,9 @@ async function connectAndStart(): Promise<void> {
     if (tel?.recentEvents?.length) {
       void dbSyncTelemetry(targetRoot, tel.recentEvents);
     }
-    lastErrorCount = h.summary.errorCount;
+    lastErrorCount = diagnosticNotice.value ? null : h.summary.errorCount;
     await updateTrayStatus(
-      `${h.summary.errorCount} 错误 · ${h.summary.warningCount} 警告 (${h.projectHash})`,
+      diagnosticNotice.value || `${h.summary.errorCount} 错误 · ${h.summary.warningCount} 警告 (${h.projectHash})`,
     );
 
     const ws = activeWorkspace.value;
@@ -475,6 +509,7 @@ async function connectAndStart(): Promise<void> {
 }
 
 async function stopCurrentDaemon(): Promise<void> {
+  observingDaemon = false;
   try {
     const ws = activeWorkspace.value;
     const targets = ws ? workspaceFolders(ws) : [projectRoot.value];
@@ -492,19 +527,24 @@ async function stopCurrentDaemon(): Promise<void> {
 }
 
 async function runLintNow(): Promise<void> {
+  if (!health.value || scanning.value || loading.value) return;
+  const project = projectRoot.value;
+  scanning.value = true;
+  lintError.value = '';
   try {
-    await triggerIncrementalLint(projectRoot.value);
-    const d = await queryDiagnostics(projectRoot.value);
-    diagResult.value = d;
-    await updateTrayStatus(`${d.summary.errorCount} 错误 · ${d.summary.warningCount} 警告`);
-    showToast('增量 Lint 扫描完成');
-    pushNotify(
-      'Quiteer Loom 扫描完成',
-      `当前 ${d.summary.errorCount} 个错误，${d.summary.warningCount} 个警告。`,
-    );
+    await triggerIncrementalLint(project);
+    const result = await queryDiagnostics(project);
+    if (project !== projectRoot.value) return;
+    diagResult.value = result;
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    if (project === projectRoot.value) lintError.value = String(err);
+  } finally {
+    if (project === projectRoot.value) scanning.value = false;
   }
+  if (project !== projectRoot.value) return;
+  const message = diagnosticNotice.value || `增量 Lint 扫描完成，${diagResult.value?.summary.errorCount} 个错误`;
+  showToast(message);
+  await updateTrayStatus(message);
 }
 
 const activePluginWorkspacePath = computed(() => selectedWorkspace.value?.path || projectRoot.value);
@@ -1030,8 +1070,8 @@ async function persistWorkspaces(): Promise<void> {
 }
 
 async function handlePickWorkspaceDir(): Promise<void> {
-  const picked = await pickWorkspaceDirectory();
-  if (picked.cancelled || !picked.path) return;
+  const picked = await pickWorkspaceDirectory(projectRoot.value).catch(error => { showToast(String(error)); return null; });
+  if (!picked || picked.cancelled || !picked.path) return;
   const existing = workspaces.value.find((w) => workspaceFolders(w).includes(picked.path!));
   if (existing) {
     selectedWorkspaceId.value = existing.id;
@@ -1067,8 +1107,8 @@ async function handleSaveWorkspaceName(): Promise<void> {
 async function handleAddWorkspaceFolder(): Promise<void> {
   const ws = selectedWorkspace.value;
   if (!ws) return;
-  const picked = await pickWorkspaceDirectory();
-  if (picked.cancelled || !picked.path) return;
+  const picked = await pickWorkspaceDirectory(projectRoot.value).catch(error => { showToast(String(error)); return null; });
+  if (!picked || picked.cancelled || !picked.path) return;
   const folders = workspaceFolders(ws);
   if (folders.includes(picked.path)) {
     showToast('该文件夹已在当前工作区中');
@@ -1276,6 +1316,9 @@ async function handleDeleteSource(alias: string): Promise<void> {
   });
 }
 
+const todoError = ref('');
+const todoReadError = ref('');
+let todoReadGeneration = 0;
 async function refreshTodos(): Promise<void> {
   hasTodoDraft.value = Boolean(localStorage.getItem(todoDraftKey.value));
   if (!projectRoot.value.trim()) {
@@ -1283,20 +1326,24 @@ async function refreshTodos(): Promise<void> {
     return;
   }
   const target = projectRoot.value;
+  const generation = ++todoReadGeneration;
   let list;
   try { list = await queryWorkspaceTodos(target); }
-  catch (err) { if (target === projectRoot.value) showToast(`待办读取失败，${String(err)}`); return; }
-  if (target !== projectRoot.value) return;
+  catch (err) { if (target === projectRoot.value && generation === todoReadGeneration) todoReadError.value = `待办读取失败，${String(err)}`; return; }
+  if (target !== projectRoot.value || generation !== todoReadGeneration) return;
+  todoReadError.value = '';
   todos.value = list;
   void dbSyncTodos(projectRoot.value, list);
 }
 
 function openCreateTodoModal(): void {
+  todoError.value = '';
   editingTodo.value = null;
   todoModalOpen.value = true;
 }
 
 function openEditTodoModal(todo: WorkspaceTodoItem): void {
+  todoError.value = '';
   editingTodo.value = todo;
   todoModalOpen.value = true;
 }
@@ -1321,25 +1368,31 @@ async function handleTodoModalSubmit(payload: TodoSubmission): Promise<boolean> 
     if (project === projectRoot.value) await refreshTodos();
     return true;
   } catch (err) {
-    showToast(`待办保存失败：${err instanceof Error ? err.message : String(err)}`);
+    if (project === projectRoot.value) todoError.value = `待办保存失败，${err instanceof Error ? err.message : String(err)}`;
     return false;
   }
 }
 
 async function handleToggleTodoStatus(todo: WorkspaceTodoItem): Promise<void> {
   const nextStatus = todo.status === 'done' ? 'pending' : 'done';
-  await editWorkspaceTodoItem(projectRoot.value, { id: todo.id, status: nextStatus });
-  todo.status = nextStatus;
+  const project = projectRoot.value;
+  try {
+    await editWorkspaceTodoItem(project, { id: todo.id, expectedRevision: todo.revision, status: nextStatus });
+    if (project === projectRoot.value) await refreshTodos();
+  } catch (err) { showToast(String(err)); }
 }
 
 async function handleDeleteTodo(id: string): Promise<void> {
+  const project = projectRoot.value;
   requestConfirm({
     title: `删除待办 ${id}？`,
     message: '将从当前工作区移除该待办，可以在「操作记录」中恢复。',
     confirmLabel: '确认删除',
     danger: true,
     onConfirm: async () => {
-      await removeWorkspaceTodoItem(projectRoot.value, id);
+      if (project !== projectRoot.value) return;
+      await removeWorkspaceTodoItem(project, id);
+      if (project !== projectRoot.value) return;
       todos.value = todos.value.filter((t) => t.id !== id);
       showToast(`已删除待办 ${id}`);
     },
@@ -1456,6 +1509,10 @@ onMounted(async () => {
   }
   if (activeTab.value !== 'overview') switchTab(activeTab.value);
   unlistenTray = await listenTrayEvents({
+    onConfirmHide: () => requestConfirm({
+      title: '收进系统托盘？', message: '点击托盘菜单的「打开主工作台」可返回，选择「退出 Quiteer Loom」可关闭应用。',
+      confirmLabel: '收进托盘', cancelLabel: '留在工作台', onConfirm: hideMainToTray,
+    }),
     onQuickScan: () => void runLintNow(),
     onQuickSnapshot: () => void handleCreateSnapshot(),
     onNavigate: (tab, project) => {
@@ -1496,27 +1553,28 @@ onMounted(async () => {
 });
 
 async function pollLiveCockpit(): Promise<void> {
-  if (!health.value || pollInFlight || document.hidden) return;
+  if (!observingDaemon || loading.value || scanning.value || pollInFlight || document.hidden) return;
   pollInFlight = true;
+  const target = projectRoot.value;
   try {
-    const target = projectRoot.value;
-    const h = await queryDaemonHealth(target);
-    const tel = await queryTelemetry(target);
+    const [h, tel, result] = await Promise.all([queryDaemonHealth(target), queryTelemetry(target), queryDiagnostics(target)]);
     if (target !== projectRoot.value) return;
     health.value = h;
+    diagResult.value = result;
     telemetry.value = tel;
+    errorMsg.value = null;
     if (tel?.recentEvents?.length) {
       void dbSyncTelemetry(projectRoot.value, tel.recentEvents);
     }
     await updateTrayStatus(
-      `${h.summary.errorCount} 错误 · 省 ${formatTokens(tel.totalTokensSaved)} Tokens`,
+      diagnosticNotice.value || `${h.summary.errorCount} 错误 · 省 ${formatTokens(tel.totalTokensSaved)} Tokens`,
     );
 
     // 精准通知 1：从有错收敛到 0 错误（可验收）
-    if (lastErrorCount !== null && lastErrorCount > 0 && h.summary.errorCount === 0) {
+    if (lastErrorCount !== null && lastErrorCount > 0 && !diagnosticNotice.value && h.summary.errorCount === 0) {
       pushNotify('Quiteer Loom · 全量错误已清零', 'AI 本轮修改已收敛至 0 错误，可以验收了。');
     }
-    lastErrorCount = h.summary.errorCount;
+    lastErrorCount = diagnosticNotice.value ? null : h.summary.errorCount;
 
     // 精准通知 2：检测到 Agent 死循环卡死 >= 3 次
     const topAlert = tel.loopAlerts[0];
@@ -1530,8 +1588,8 @@ async function pollLiveCockpit(): Promise<void> {
         );
       }
     }
-  } catch {
-    // 静默跳过单次轮询失败
+  } catch (err) {
+    if (target === projectRoot.value) { health.value = null; diagResult.value = null; telemetry.value = null; errorMsg.value = String(err); await updateTrayStatus('未连接守护进程'); }
   } finally {
     pollInFlight = false;
   }
@@ -1659,7 +1717,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
       </SAlert>
       <WorkspaceOverview v-if="activeTab === 'overview'"
         :project="folderBasename(projectRoot)"
-        :health="health" :telemetry="telemetry" :todos="todos" :checks="selfCheck" :connecting="loading"
+        :diagnostic-notice="diagnosticNotice" :check-error="selfCheckError" :health="health" :telemetry="telemetry" :todos="todos" :checks="selfCheck" :connecting="loading"
         @pick="handlePickTopbarDir" @connect="connectAndStart" @recheck="triggerSelfCheck(true)"
         @navigate="(id) => switchTab(id, true)"
       />
@@ -1715,7 +1773,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           </SCard>
           <SCard :scrollable="false">
             <div class="muted">诊断汇总</div>
-            <div class="metric-value">{{ health.summary.errorCount }} 错误 · {{ health.summary.warningCount }} 警告</div>
+            <div class="metric-value">{{ diagnosticNotice || `${health.summary.errorCount} 错误 · ${health.summary.warningCount} 警告` }}</div>
             <div class="muted">涉及 {{ health.summary.totalFiles }} 个文件</div>
           </SCard>
           <SCard :scrollable="false">
@@ -1894,7 +1952,8 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
             </div>
           </template>
 
-          <WorkspaceTodoList :todos="filteredTodos" :mode="todoView" :is-filtered="todoFilter !== 'all' || Boolean(todoSearch.trim())"
+          <p v-if="todoReadError" role="alert">{{ todoReadError }}</p>
+          <WorkspaceTodoList v-else :todos="filteredTodos" :mode="todoView" :is-filtered="todoFilter !== 'all' || Boolean(todoSearch.trim())"
             @toggle="handleToggleTodoStatus" @edit="openEditTodoModal" @remove="handleDeleteTodo" @preview="lightboxSrc = $event" />
         </SCard>
 
@@ -1903,6 +1962,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           :editing-todo="editingTodo"
           :draft-key="todoDraftKey"
           @close="todoModalOpen = false"
+          :save-error="todoError"
           :save="handleTodoModalSubmit"
           @draft-change="(v) => (hasTodoDraft = v)"
           @preview-image="(src) => (lightboxSrc = src)"

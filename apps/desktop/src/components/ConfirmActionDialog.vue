@@ -5,6 +5,7 @@ export interface ConfirmationRequest {
   title: string;
   message: string;
   confirmLabel?: string;
+  cancelLabel?: string;
   danger?: boolean;
   onConfirm: () => void | Promise<void>;
 }
@@ -27,7 +28,7 @@ const emit = defineEmits<{
     @update:open="(open) => { if (!open) emit('cancel') }"
   >
     <template #footer>
-      <SButton variant="pure" size="sm" @click="emit('cancel')">取消</SButton>
+      <SButton variant="pure" size="sm" @click="emit('cancel')">{{ request?.cancelLabel ?? '取消' }}</SButton>
       <SButton :color="request?.danger ? 'destructive' : 'primary'" size="sm" @click="emit('confirm')">
         {{ request?.confirmLabel ?? '确认执行' }}
       </SButton>

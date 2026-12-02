@@ -31,6 +31,7 @@ export interface TodoAttachmentInput {
  */
 export interface WorkspaceTodo {
   id: string;
+  revision?: number; // Existing v0.2.0 records start at revision zero.
   title: string;
   note?: string;
   contentHtml?: string;
@@ -41,7 +42,14 @@ export interface WorkspaceTodo {
   completedAt?: string;
 }
 
+interface CreateReceipt {
+  key: string;
+  digest: string;
+  todoId: string;
+}
+
 interface TodoStoreFile {
+  creates?: CreateReceipt[];
   nextSeq: number;
   items: WorkspaceTodo[];
 }
@@ -55,7 +63,7 @@ function normalizeFsPath(p: string): string {
  * 若当前目录属于某个多文件夹工作区（~/.config/quiteer-loom/workspaces.json），
  * 则统一映射到该工作区的主目录（path）存储待办，实现同一项目多子仓共享待办队列。
  */
-function resolveTodoWorkspace(workspace: ShadowWorkspace): ShadowWorkspace {
+export function resolveTodoWorkspace(workspace: ShadowWorkspace): ShadowWorkspace {
   try {
     const regPath = path.join(os.homedir(), '.config', 'quiteer-loom', 'workspaces.json');
     if (!fs.existsSync(regPath)) return workspace;
@@ -125,26 +133,36 @@ function maxTodoSeq(items: WorkspaceTodo[]): number {
  */
 function readTodoStore(workspace: ShadowWorkspace): TodoStoreFile {
   const file = todosFilePath(workspace);
-  if (!fs.existsSync(file)) {
-    return { nextSeq: 1, items: [] };
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { nextSeq: 1, items: [] };
+    throw error;
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-    if (Array.isArray(parsed)) {
-      const items = parsed as WorkspaceTodo[];
-      return { nextSeq: maxTodoSeq(items) + 1, items };
+    const parsed = JSON.parse(raw);
+    const legacy = Array.isArray(parsed);
+    const items = legacy ? parsed : parsed?.items;
+    if (!Array.isArray(items) || items.some(item => !item || typeof item.id !== 'string' ||
+        !/^T-\d+$/.test(item.id) || typeof item.title !== 'string')) {
+      throw new Error('待办记录格式无效');
     }
-    if (parsed && typeof parsed === 'object') {
-      const obj = parsed as { nextSeq?: unknown; items?: unknown };
-      if (!Array.isArray(obj.items)) throw new Error('待办列表格式无效。');
-      const items = obj.items as WorkspaceTodo[];
-      const persistedNext = Number.isInteger(obj.nextSeq) ? Number(obj.nextSeq) : 1;
-      return { nextSeq: Math.max(1, persistedNext, maxTodoSeq(items) + 1), items };
+    const next = legacy ? 1 : parsed.nextSeq;
+    if (!Number.isSafeInteger(next) || next < 1) throw new Error('待办编号无效');
+    const nextSeq = Math.max(next, maxTodoSeq(items) + 1);
+    if (!Number.isSafeInteger(nextSeq + 1)) throw new Error('待办编号超出范围');
+    const creates = parsed.creates;
+    if (creates !== undefined && (!Array.isArray(creates) || creates.some(r =>
+      !r || typeof r.key !== 'string' || !/^[0-9a-f]{32}$/.test(r.key) ||
+      typeof r.digest !== 'string' || !/^[0-9a-f]{64}$/.test(r.digest) ||
+      typeof r.todoId !== 'string' || !/^T-\d+$/.test(r.todoId)))) {
+      throw new Error('待办提交记录无效');
     }
+    return { nextSeq, items, creates };
   } catch (error) {
-    throw new Error('读取待办数据失败，请检查本地存储。', { cause: error });
+    throw new Error(`无法读取待办存储 ${file}，请恢复文件后重试。原文件已保留。(${String(error)})`);
   }
-  throw new Error('待办数据格式异常。');
 }
 
 function saveTodoStore(workspace: ShadowWorkspace, before: TodoStoreFile, store: TodoStoreFile, action: string, id: string): void {
@@ -152,6 +170,7 @@ function saveTodoStore(workspace: ShadowWorkspace, before: TodoStoreFile, store:
   const normalized: TodoStoreFile = {
     nextSeq: Math.max(1, store.nextSeq, maxTodoSeq(store.items) + 1),
     items: store.items,
+    creates: store.creates,
   };
   saveDocument(projectContext(actual.paths.projectRoot, path.dirname(actual.paths.rootDir)), 'todos', before, normalized, action, id);
 }
@@ -202,16 +221,15 @@ export function listWorkspaceTodos(
   statusFilter?: TodoStatus | 'all',
 ): WorkspaceTodo[] {
   const { items } = readTodoStore(workspace);
-  if (!statusFilter || statusFilter === 'all') {
-    return items;
-  }
-  return items.filter((t) => t.status === statusFilter);
+  const matches = !statusFilter || statusFilter === 'all' ? items : items.filter(t => t.status === statusFilter);
+  return matches.map(item => ({ ...item, revision: item.revision ?? 0 }));
 }
 
 export function addWorkspaceTodo(
   workspace: ShadowWorkspace,
   input: {
     title: string;
+    creationKey?: string;
     note?: string;
     contentHtml?: string;
     attachments?: TodoAttachmentInput[];
@@ -219,15 +237,35 @@ export function addWorkspaceTodo(
   },
 ): WorkspaceTodo {
   const store = readTodoStore(workspace);
-  const assignedSeq = store.nextSeq;
+  // Keep the receipt in the same atomic write as the item and its sequence number.
+  // It survives deletion so a delayed retry cannot recreate a deleted item.
+  const id = `T-${String(store.nextSeq).padStart(2, '0')}`;
+  let receipt: CreateReceipt | undefined;
+  if (input.creationKey !== undefined) {
+    const key = input.creationKey;
+    if (typeof key !== 'string' || !/^[0-9a-f]{32}$/.test(key)) throw new Error('待办提交标识无效');
+    const digest = crypto.createHash('sha256').update(JSON.stringify([
+      input.title.trim(), input.note ?? '', input.contentHtml ?? '', input.priority ?? 'normal',
+      (input.attachments ?? []).map(a => [a.name, a.mimeType, a.dataBase64]),
+    ])).digest('hex');
+    const prior = store.creates?.find(r => r.key === key);
+    if (prior) {
+      const existing = store.items.find(t => t.id === prior.todoId);
+      if (!existing) throw new Error(`之前创建的 ${prior.todoId} 已被删除。请核对列表，另开新待办。`);
+      if (prior.digest !== digest) throw new Error(`之前的提交已创建 ${prior.todoId}。请复制当前修改并打开该记录编辑。`);
+      return existing;
+    }
+    receipt = { key, digest, todoId: id };
+  }
   const before = structuredClone(store);
-  store.nextSeq = assignedSeq + 1;
+  store.nextSeq++;
 
   const attachments = materializeTodoAttachments(workspace, input.attachments);
   const plainNote = input.note?.trim() || stripHtmlToPlain(input.contentHtml);
 
   const todo: WorkspaceTodo = {
-    id: `T-${String(assignedSeq).padStart(2, '0')}`,
+    id,
+    revision: 0,
     title: input.title.trim(),
     note: plainNote,
     contentHtml: input.contentHtml?.trim() || undefined,
@@ -237,6 +275,7 @@ export function addWorkspaceTodo(
     createdAt: new Date().toISOString(),
   };
 
+  if (receipt) (store.creates ??= []).push(receipt);
   store.items.unshift(todo);
   saveTodoStore(workspace, before, store, '新增待办', todo.id);
   return todo;
@@ -247,16 +286,7 @@ export function updateWorkspaceTodoStatus(
   id: string,
   status: TodoStatus,
 ): WorkspaceTodo {
-  const store = readTodoStore(workspace);
-  const target = store.items.find((t) => t.id.toLowerCase() === id.trim().toLowerCase());
-  const before = structuredClone(store);
-  if (!target) {
-    throw new Error(`Todo not found or already deleted: ${id}`);
-  }
-  target.status = status;
-  target.completedAt = status === 'done' ? new Date().toISOString() : undefined;
-  saveTodoStore(workspace, before, store, '更新待办状态', id);
-  return target;
+  return editWorkspaceTodo(workspace, { id, status });
 }
 
 export function editWorkspaceTodo(
@@ -268,6 +298,7 @@ export function editWorkspaceTodo(
     contentHtml?: string;
     attachments?: TodoAttachmentInput[];
     keepAttachmentIds?: string[];
+    expectedRevision?: number;
     priority?: TodoPriority;
     status?: TodoStatus;
   },
@@ -276,6 +307,10 @@ export function editWorkspaceTodo(
   const target = store.items.find((t) => t.id.toLowerCase() === input.id.trim().toLowerCase());
   const before = structuredClone(store);
   if (!target) throw new Error(`Todo not found or already deleted: ${input.id}`);
+  const revision = target.revision ?? 0;
+  if (input.expectedRevision !== undefined && input.expectedRevision !== revision) {
+    throw new Error(`待办 ${target.id} 已被其他操作更新，请复制当前修改，重新打开最新记录后再保存。`);
+  }
   if (typeof input.title === 'string' && input.title.trim()) target.title = input.title.trim();
   if (typeof input.contentHtml === 'string') {
     target.contentHtml = input.contentHtml.trim() || undefined;
@@ -298,6 +333,7 @@ export function editWorkspaceTodo(
     target.status = input.status;
     target.completedAt = input.status === 'done' ? new Date().toISOString() : undefined;
   }
+  target.revision = revision + 1;
   saveTodoStore(workspace, before, store, '编辑待办', input.id);
   return target;
 }

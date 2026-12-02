@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createGitSafetySnapshot } from '../src/tools/snapshot.js';
 import { generateRepoMap } from '../src/tools/repo-map.js';
 import { analyzeFileImpact } from '../src/tools/file-impact.js';
 import {
@@ -15,6 +16,7 @@ import {
 import {
   addWorkspaceTodo,
   deleteWorkspaceTodo,
+  editWorkspaceTodo,
   listWorkspaceTodos,
   updateWorkspaceTodoStatus,
 } from '../src/tools/todos.js';
@@ -46,6 +48,46 @@ test('Bug 1: deleted todo IDs are never recycled and stale IDs cannot complete n
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].id, 'T-02');
   assert.equal(remaining[0].status, 'pending');
+});
+
+test('create receipts are project-local and survive edits, deletion and store reopen', t => {
+  const root = makeTempDir('loom-create-retry-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const open = (name: string) => new ShadowWorkspace(path.join(root, name), path.join(root, 'cache'));
+  const input = { creationKey: '12'.repeat(16), title: 'same', note: 'original' };
+  const ws = open('A');
+  const first = addWorkspaceTodo(ws, input);
+  assert.equal(addWorkspaceTodo(open('A'), input).id, first.id);
+  assert.throws(() => addWorkspaceTodo(ws, { ...input, note: 'new' }), /打开该记录编辑/);
+  updateWorkspaceTodoStatus(ws, first.id, 'done');
+  assert.equal(addWorkspaceTodo(ws, input).status, 'done');
+  assert.equal(addWorkspaceTodo(open('B'), input).id, 'T-01');
+  deleteWorkspaceTodo(ws, first.id);
+  assert.throws(() => addWorkspaceTodo(open('A'), input), /已被删除/);
+  assert.equal(addWorkspaceTodo(ws, { ...input, creationKey: '34'.repeat(16) }).id, 'T-02');
+  assert.equal(listWorkspaceTodos(ws).length, 1);
+});
+
+test('todo edits reject stale revisions, including legacy records and external status changes', t => {
+  const root = makeTempDir('loom-todo-revision-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const host = path.join(root, 'host');
+  fs.mkdirSync(host);
+  const ws = new ShadowWorkspace(host, path.join(root, 'cache'));
+  ws.ensureInitialized();
+  const id = 'T-01';
+  const legacy = { id, title: 'original', priority: 'normal', status: 'pending', createdAt: '2025-01-01' };
+  fs.writeFileSync(path.join(ws.paths.rootDir, 'todos.json'), JSON.stringify([legacy]));
+  assert.equal(listWorkspaceTodos(ws)[0].revision, 0);
+  assert.equal(editWorkspaceTodo(ws, { id, title: 'first', expectedRevision: 0 }).revision, 1);
+  assert.throws(() => editWorkspaceTodo(ws, { id, title: 'stale', expectedRevision: 0 }), /已被其他操作更新/);
+  updateWorkspaceTodoStatus(ws, id, 'done');
+  assert.throws(() => editWorkspaceTodo(ws, { id, status: 'pending', expectedRevision: 1 }), /已被其他操作更新/);
+  const [saved] = listWorkspaceTodos(ws);
+  assert.deepEqual([saved.title, saved.status, saved.revision], ['first', 'done', 2]);
+  deleteWorkspaceTodo(ws, id);
+  assert.throws(() => editWorkspaceTodo(ws, { id, title: 'gone', expectedRevision: 2 }), /already deleted/);
+  assert.deepEqual(listWorkspaceTodos(ws), []);
 });
 
 test('Bug 2: worktree overlap radar preserves leading porcelain space across staged & unstaged worktrees', () => {
@@ -155,19 +197,68 @@ test('repo map ranks focused paths before its 1200-file scan limit', (t) => {
   const root = makeTempDir('loom-map-focus-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'a-noise'));
-  fs.mkdirSync(path.join(root, 'z-core'));
+  fs.mkdirSync(path.join(root, 'target'));
   for (let i = 0; i < 1200; i++) {
     fs.writeFileSync(path.join(root, 'a-noise', i + '.ts'), '');
   }
-  fs.writeFileSync(path.join(root, 'z-core', 'target.ts'), 'export const target = 1;');
+  fs.writeFileSync(path.join(root, 'target', 'target.ts'), 'export const target = 1;');
 
   function checkFocus() {
-    const map = generateRepoMap(root, { focus: ['z-core'], tokenBudget: 200 });
-    assert.match(map.compactText, /^z-core\/target\.ts \(\d+L\) :: target$/m);
+    const map = generateRepoMap(root, { focus: ['target'], tokenBudget: 200 });
+    assert.match(map.compactText, /^target\/target\.ts \(\d+L\) :: target$/m);
     assert.equal(map.totalFiles, 1200);
   }
   checkFocus();
   execFileSync('git', ['init', '--quiet'], { cwd: root });
-  execFileSync('git', ['add', 'z-core/target.ts'], { cwd: root });
+  execFileSync('git', ['add', 'target/target.ts'], { cwd: root });
   checkFocus();
+});
+
+test('a damaged todo store fails closed for reads and every mutation until restored', t => {
+  const root = makeTempDir('loom-corrupt-todos-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const host = path.join(root, 'host');
+  fs.mkdirSync(host);
+  const ws = new ShadowWorkspace(host, path.join(root, 'cache'));
+  const { id } = addWorkspaceTodo(ws, { title: 'original' });
+  const file = path.join(ws.paths.rootDir, 'todos.json');
+  const original = fs.readFileSync(file, 'utf8');
+  for (const damaged of [original.slice(0, -8), '', 'null', '{}', '{"items":[],"nextSeq":null}', '[{}]']) {
+    fs.writeFileSync(file, damaged);
+    for (const operation of [
+      () => listWorkspaceTodos(ws),
+      () => addWorkspaceTodo(ws, { title: 'replacement' }),
+      () => editWorkspaceTodo(ws, { id, title: 'edited' }),
+      () => updateWorkspaceTodoStatus(ws, id, 'done'),
+      () => deleteWorkspaceTodo(ws, id),
+    ]) {
+      assert.throws(operation, /原文件已保留/);
+      assert.equal(fs.readFileSync(file, 'utf8'), damaged);
+    }
+  }
+  fs.writeFileSync(file, original);
+  assert.equal(addWorkspaceTodo(ws, { title: 'after restore' }).id, 'T-02');
+});
+
+test('same-label safety snapshots keep independently readable contents', async t => {
+  const root = makeTempDir('loom-snapshots-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('config', 'user.email', 'qa@example.invalid');
+  git('config', 'user.name', 'QA');
+  const file = path.join(root, 'file');
+  fs.writeFileSync(file, 'initial');
+  git('add', 'file');
+  git('commit', '-qm', 'fixture');
+  t.mock.method(Date, 'now', () => 1800000000000);
+  fs.writeFileSync(file, 'first');
+  const first = await createGitSafetySnapshot(root, 'checkpoint');
+  fs.writeFileSync(file, 'second');
+  const second = await createGitSafetySnapshot(root, 'checkpoint');
+  assert.notEqual(first.refName, second.refName);
+  assert.equal(git('show', first.refName + ':file'), 'first');
+  assert.equal(git('show', second.refName + ':file'), 'second');
+  assert.equal(git('show', 'HEAD:file'), 'initial');
+  assert.equal(git('stash', 'list'), '');
 });

@@ -1,7 +1,7 @@
 // Run against an extracted Linux package from a checkout with npm dependencies installed.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -68,6 +68,24 @@ try {
   assert.ok(health.pid > 0);
   console.log('daemon start/status passed', { pid: health.pid });
   await checkMcp();
+  await cmd(cli, ['todo', 'add', 'keep across crash']);
+  const store = path.join(health.shadowDir, 'todos.json');
+  const before = await readFile(store);
+  process.kill(health.pid, 'SIGKILL');
+  for (let attempt = 0; attempt < 25; attempt++) {
+    try { await cmd(cli, ['status', '--strict']); }
+    catch (err) { assert.equal(err.code, 1); break; }
+    assert.ok(attempt < 24, 'killed fixture still responds');
+    await delay(100);
+  }
+  const rebound = await exec(cli, ['bootstrap', '--strict', '--project', project,
+    '--cache-dir', env.SHADOW_TOOLCHAIN_CACHE_DIR], { cwd: project, env, timeout: 20_000 });
+  assert.match(rebound.stdout, /Session Bound/);
+  const recovered = JSON.parse((await daemon('status')).stdout);
+  assert.equal(recovered.projectRoot, project);
+  assert.notEqual(recovered.pid, health.pid);
+  assert.deepEqual(await readFile(store), before);
+  console.log('bootstrap recovered killed daemon and preserved todos');
   await daemon('stop');
   // Confirm through an independent entry that stop actually shut down the listener.
   for (let attempt = 0; attempt < 25; attempt++) {

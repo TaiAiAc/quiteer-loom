@@ -1,3 +1,4 @@
+mod attachment_preview;
 mod daemon_manager;
 mod db;
 mod modules_ops;
@@ -20,13 +21,13 @@ use tauri_plugin_notification::NotificationExt;
 const TRAY_ID: &str = "quiteer-main-tray";
 
 struct TrayNotifyState {
-    close_hint_sent: AtomicBool,
+    close_hint_acknowledged: AtomicBool,
 }
 
 impl Default for TrayNotifyState {
     fn default() -> Self {
         Self {
-            close_hint_sent: AtomicBool::new(false),
+            close_hint_acknowledged: AtomicBool::new(false),
         }
     }
 }
@@ -95,6 +96,14 @@ fn send_desktop_notification(app: AppHandle, title: String, body: String) {
 }
 
 #[tauri::command]
+fn hide_main_to_tray(window: tauri::WebviewWindow, state: State<'_, TrayNotifyState>) -> Result<(), String> {
+    if window.label() != "main" { return Err("仅主窗口可收进托盘".into()); }
+    window.hide().map_err(|e| e.to_string())?;
+    state.close_hint_acknowledged.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
 fn update_tray_status(app: AppHandle, status_text: String) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(&format!("Quiteer Loom — {}", status_text)));
@@ -133,7 +142,7 @@ async fn start_daemon(
         push_os_notification(
             &app,
             "Quiteer Loom 守护进程已启动",
-            "后台影子工具链已就绪，宿主仓库保持严格只读。",
+            "守护进程已启动，检查进度请查看诊断页。",
         );
     }
     Ok(res)
@@ -250,18 +259,23 @@ async fn feishu_table(action: String, url: String, payload: String, confirmed: b
 }
 
 #[tauri::command]
+async fn pick_workspace_directory(initial_dir: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::pick_workspace_directory(initial_dir.as_deref()))
+        .await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn validate_workspace_directory(path: String) -> Result<String, String> {
+    setup_tools::validate_workspace_directory(&path)
+}
+
+#[tauri::command]
 async fn logout_feishu_session() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(setup_tools::logout_feishu_session)
         .await
         .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
-#[tauri::command]
-async fn pick_workspace_directory() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(setup_tools::pick_workspace_directory)
-        .await
-        .map_err(|e| format!("异步任务失败: {}", e))?
-}
 
 #[tauri::command]
 async fn read_workspaces_registry() -> Result<String, String> {
@@ -523,18 +537,25 @@ async fn remove_workspace_source(state: State<'_, ManagedDaemons>, project_root:
 }
 
 #[tauri::command]
-async fn query_todos(state: State<'_, ManagedDaemons>, project_root: String) -> Result<String, String> {
+async fn query_todos(app: AppHandle, state: State<'_, ManagedDaemons>, project_root: String) -> Result<String, String> {
+    let ep = resolve_workspace_endpoint(&project_root, None);
     let req = format!(
         r#"{{"id":{},"method":"list_todos","params":{{"status":"all","caller":"desktop"}}}}"#,
         escape_json_string(&next_id("todos"))
     );
-    workspace_archive_call(state.inner(), project_root, req).await
+    let reply = workspace_archive_call(state.inner(), project_root, req).await?;
+    let base = shadow_core::workspace::resolve_cache_base_dir(None);
+    let scope = app.asset_protocol_scope();
+    attachment_preview::with_preview_paths(&reply, &base, &ep.project_hash, |file| {
+        scope.allow_file(file).is_ok()
+    })
 }
 
 #[tauri::command]
 async fn create_todo(
     state: State<'_, ManagedDaemons>,
     project_root: String,
+    creation_key: String,
     title: String,
     note: Option<String>,
     content_html: Option<String>,
@@ -549,8 +570,9 @@ async fn create_todo(
         .unwrap_or_default();
     let prio_part = priority.map(|p| format!(r#","priority":{}"#, escape_json_string(&p))).unwrap_or_default();
     let req = format!(
-        r#"{{"id":{},"method":"add_todo","params":{{"caller":"desktop","title":{}{}{}{}{}}}}}"#,
+        r#"{{"id":{},"method":"add_todo_once","params":{{"caller":"desktop","creationKey":{},"title":{}{}{}{}{}}}}}"#,
         escape_json_string(&next_id("todo-add")),
+        escape_json_string(&creation_key),
         escape_json_string(&title),
         note_part,
         html_part,
@@ -570,10 +592,14 @@ async fn edit_todo(
     content_html: Option<String>,
     attachments_json: Option<String>,
     keep_attachment_ids_json: Option<String>,
+    expected_revision: Option<u64>,
     priority: Option<String>,
     status: Option<String>,
 ) -> Result<String, String> {
     let mut extra = String::new();
+    if let Some(revision) = expected_revision {
+        extra.push_str(&format!(r#","expectedRevision":{}"#, revision));
+    }
     if let Some(t) = title { extra.push_str(&format!(r#","title":{}"#, escape_json_string(&t))); }
     if let Some(n) = note { extra.push_str(&format!(r#","note":{}"#, escape_json_string(&n))); }
     if let Some(h) = content_html { extra.push_str(&format!(r#","contentHtml":{}"#, escape_json_string(&h))); }
@@ -705,17 +731,7 @@ async fn db_get_stats() -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
-    let mut context = tauri::generate_context!();
-    let cache = shadow_core::workspace::resolve_cache_base_dir(None);
-    let cache = std::path::PathBuf::from(glob::Pattern::escape(&cache.to_string_lossy()));
-    // The daemon stores images under <workspace hash>/assets-pool/<content hash>.<ext>.
-    let hash = "[0-9a-f]".repeat(16);
-    let pool = cache.join(&hash).join("assets-pool");
-    context.config_mut().app.security.asset_protocol.scope = tauri::utils::config::FsScope::AllowedPaths(
-        ["png", "jpg", "gif", "webp", "svg"].iter()
-            .map(|ext| pool.join(format!("{hash}.{ext}")))
-            .collect(),
-    );
+    let context = tauri::generate_context!();
     tauri::Builder::default()
         .manage(MainNavigation(Mutex::new(launch_target(&args))))
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -788,17 +804,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
-
-                let notify_state = window.state::<TrayNotifyState>();
-                if !notify_state.close_hint_sent.swap(true, Ordering::SeqCst) {
-                    push_os_notification(
-                        window.app_handle(),
-                        "Quiteer Loom 已驻留系统托盘",
-                        "后台影子工具链仍在运行，左键点击托盘图标可随时唤出窗口。",
-                    );
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if window.state::<TrayNotifyState>().close_hint_acknowledged.load(Ordering::SeqCst) {
+                        let _ = window.hide();
+                    } else {
+                        let _ = window.emit_to("main", "tray://confirm-hide", ());
+                    }
                 }
             }
         })
@@ -807,6 +820,7 @@ pub fn run() {
             take_main_navigation,
             send_desktop_notification,
             update_tray_status,
+            hide_main_to_tray,
             start_daemon,
             stop_daemon,
             run_shadow_engine,
@@ -823,6 +837,7 @@ pub fn run() {
             logout_feishu_session,
             feishu_table,
             pick_workspace_directory,
+            validate_workspace_directory,
             read_workspaces_registry,
             write_workspaces_registry,
             manage_operation_history,
