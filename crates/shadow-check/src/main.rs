@@ -532,6 +532,25 @@ fn run_compact_response(response: Result<String, String>, json_output: bool, str
     ExitCode::SUCCESS
 }
 
+fn managed_hook_options(mut opts: CliOptions) -> Option<CliOptions> {
+    if env::args().any(|arg| arg == "--loom-managed") {
+        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let state = home.map(std::path::PathBuf::from).and_then(|dir| std::fs::read_to_string(dir.join(".config/quiteer-loom/harness/state.json")).ok())
+            .and_then(|raw| parse_json(&raw).ok());
+        let Some(state) = state else { return None };
+        if state.get("enabled").and_then(JsonValue::as_bool) != Some(true) { return None; }
+        let Some(project) = state.get("project").and_then(JsonValue::as_str).filter(|p| !p.is_empty()) else { return None };
+        let disabled = state.get("disabled").and_then(JsonValue::as_array);
+        let group = match opts.subcommand { Subcommand::SourcePrompt => "plugins", Subcommand::Check => "diagnostics", _ => "" };
+        if disabled.is_some_and(|items| items.iter().any(|v| v.as_str() == Some(group))) { return None; }
+        let Ok(cwd) = std::fs::canonicalize(&opts.project_root) else { return None };
+        let Ok(root) = std::fs::canonicalize(project) else { return None };
+        if !cwd.starts_with(&root) { return None; }
+        opts.project_root = project.to_string();
+    }
+    Some(opts)
+}
+
 fn run_status_cmd(socket_path: &str, json_output: bool) -> ExitCode {
     let req = format!(
         r#"{{"id":{},"method":"health"}}"#,
@@ -629,7 +648,7 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let mut opts = parse_cli_args();
+    let opts = parse_cli_args();
     if opts.subcommand == Subcommand::Harness {
         let mut args: Vec<String> = env::args().skip(2).collect();
         if args.is_empty() { args.push("status".to_string()); }
@@ -639,21 +658,7 @@ fn main() -> ExitCode {
             Err(error) => { eprintln!("{}", error); ExitCode::from(1) }
         };
     }
-    if env::args().any(|arg| arg == "--loom-managed") {
-        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-        let state = home.map(std::path::PathBuf::from).and_then(|dir| std::fs::read_to_string(dir.join(".config/quiteer-loom/harness/state.json")).ok())
-            .and_then(|raw| parse_json(&raw).ok());
-        let Some(state) = state else { return ExitCode::SUCCESS };
-        if state.get("enabled").and_then(JsonValue::as_bool) != Some(true) { return ExitCode::SUCCESS; }
-        let Some(project) = state.get("project").and_then(JsonValue::as_str).filter(|p| !p.is_empty()) else { return ExitCode::SUCCESS };
-        let disabled = state.get("disabled").and_then(JsonValue::as_array);
-        let group = match opts.subcommand { Subcommand::SourcePrompt => "plugins", Subcommand::Check => "diagnostics", _ => "" };
-        if disabled.is_some_and(|items| items.iter().any(|v| v.as_str() == Some(group))) { return ExitCode::SUCCESS; }
-        let Ok(cwd) = std::fs::canonicalize(&opts.project_root) else { return ExitCode::SUCCESS };
-        let Ok(root) = std::fs::canonicalize(project) else { return ExitCode::SUCCESS };
-        if !cwd.starts_with(&root) { return ExitCode::SUCCESS; }
-        opts.project_root = project.to_string();
-    }
+    let Some(opts) = managed_hook_options(opts) else { return ExitCode::SUCCESS };
     if opts.subcommand == Subcommand::SourcePrompt { return run_source_prompt(&opts); }
     if opts.subcommand == Subcommand::Map {
         let out = repo_map::generate_repo_map(

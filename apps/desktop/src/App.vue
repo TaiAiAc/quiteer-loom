@@ -387,7 +387,6 @@ async function triggerSelfCheck(manual = false): Promise<void> {
     : '请在桌面端运行环境自检');
 }
 const integrationToggles = ref<typeof DEFAULT_AGENT_BUNDLE_OPTIONS>({ ...DEFAULT_AGENT_BUNDLE_OPTIONS });
-const autoHarness = useAutoHarness(projectRoot, computed(() => computeDisabledCapabilities(integrationToggles.value).join(',')));
 const enabledIntegrationCount = computed(
   () => INTEGRATION_SWITCHES.filter((s) => integrationToggles.value[s.key]).length,
 );
@@ -398,6 +397,7 @@ function enableAllIntegrations(): void {
   integrationToggles.value = { ...DEFAULT_AGENT_BUNDLE_OPTIONS };
   showToast('已全部开启 10 项集成能力');
 }
+const autoHarness = useAutoHarness(projectRoot, computed(() => computeDisabledCapabilities(integrationToggles.value).join(',')));
 const agentGuides = computed(() =>
   buildAgentAdapterGuides(projectRoot.value, {
     ...integrationToggles.value,

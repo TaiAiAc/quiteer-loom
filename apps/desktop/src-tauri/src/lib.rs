@@ -292,12 +292,6 @@ async fn write_workspaces_registry(json_str: String, before: Option<String>) -> 
 }
 
 #[tauri::command]
-async fn configure_harness(action: String, project: String, disabled: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || setup_tools::configure_harness(&action, &project, &disabled))
-        .await.map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
 async fn manage_operation_history(request: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || setup_tools::history_request(&request)).await.map_err(|e| e.to_string())?
 }
@@ -308,6 +302,12 @@ fn reveal_history_export(path: String) -> Result<(), String> {
     let file = std::path::Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
     if file.parent() != Some(dir.as_path()) || !file.is_file() { return Err("找不到导出的记录文件。".into()); }
     tauri_plugin_opener::reveal_item_in_dir(file).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn configure_harness(action: String, project: String, disabled: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::configure_harness(&action, &project, &disabled))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -856,6 +856,7 @@ pub fn run() {
             query_telemetry,
             detect_installed_agents,
             detect_runtime_prereqs,
+            configure_harness,
             run_startup_self_check,
             get_feishu_session_status,
             manage_feishu_cli,
@@ -866,7 +867,6 @@ pub fn run() {
             validate_workspace_directory,
             read_workspaces_registry,
             write_workspaces_registry,
-            configure_harness,
             manage_operation_history,
             reveal_history_export,
             write_agent_config,

@@ -40,7 +40,7 @@ export const DEFAULT_AGENT_BUNDLE_OPTIONS: Required<Omit<AgentBundleOptions, 'mc
   includeMacPeekaboo: true,
 };
 
-export function computeDisabledCapabilities(options: AgentBundleOptions): string[] {
+export function computeDisabledCapabilities(options: Partial<AgentBundleOptions>): string[] {
   const merged = { ...DEFAULT_AGENT_BUNDLE_OPTIONS, ...options };
   const disabled: string[] = [];
   if (!merged.enableDiagnostics) disabled.push('diagnostics');
