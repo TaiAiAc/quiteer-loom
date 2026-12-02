@@ -1,23 +1,25 @@
 import { createApp } from 'vue';
 import '@vean/ui/styles.css';
 import App from './App.vue';
-import { dbGetAllSettings } from './composables/useShadowBridge';
-import { defaultBrandColors, defaultPrimaryPalette } from './desktop-theme';
+import { dbGetAllSettings, dbSetSetting } from './composables/useShadowBridge';
+import { defaultDesktopTheme, migrateDesktopTheme, storedDesktopTheme, themeKey } from './desktop-theme';
 import './style.css';
 
 async function mountDesktop(): Promise<void> {
-  // Bootstrap old installations once. VeanUI owns every subsequent theme update.
-  const themeKey = '__VEAN_THEME';
-  if (!localStorage.getItem(themeKey)) {
-    const localMode = localStorage.getItem('quiteer-loom:theme');
-    const legacyMode = localMode ?? (await dbGetAllSettings()).theme;
-    if (!localStorage.getItem(themeKey)) {
-      localStorage.setItem(themeKey, JSON.stringify({
-        v: 2,
-        options: { base: 'neutral', primary: defaultPrimaryPalette, overrides: defaultBrandColors },
-        mode: legacyMode === 'dark' ? 'dark' : 'light',
-      }));
-    }
+  const migrationKey = 'quiteer-loom:theme-migration:1';
+  const settings = await dbGetAllSettings().catch(() => null);
+  const archived = storedDesktopTheme(settings?.desktopTheme ?? null);
+  if (archived) localStorage.setItem(themeKey, archived);
+  let saved = localStorage.getItem(themeKey) || defaultDesktopTheme(localStorage.getItem('quiteer-loom:theme') || settings?.theme);
+  if (!localStorage.getItem(migrationKey)) {
+    saved = migrateDesktopTheme(saved);
+    localStorage.setItem(migrationKey, '1');
+  }
+  localStorage.setItem(themeKey, saved);
+  const baseline = storedDesktopTheme(saved);
+  if (settings && baseline && baseline !== settings.desktopTheme) {
+    // dbSetSetting keeps a pending local copy if the native store is temporarily unavailable.
+    void dbSetSetting('desktopTheme', baseline).catch(() => {});
   }
   createApp(App).mount('#app');
 }

@@ -56,7 +56,7 @@ export interface AgentConfigBlock {
   key: string;
   title: string;
   targetPath: string;
-  format: 'JSON' | 'TOML' | 'CLI';
+  format: 'JSON' | 'TOML' | 'CLI' | 'MD';
   description: string;
   content: string;
 }
@@ -70,7 +70,9 @@ export interface AgentAdapterGuide {
   blocks: AgentConfigBlock[];
 }
 
-function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): Record<string, unknown> {
+type McpServerCommands = Record<string, { command: string; args: string[] }>;
+
+function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): McpServerCommands {
   const disabled = computeDisabledCapabilities(options);
   const mcpCmd = options.mcpCommand?.trim() || 'shadow-mcp';
   const shadowArgs = [...(options.mcpPrefixArgs ?? [])];
@@ -80,7 +82,7 @@ function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): Rec
   if (disabled.length > 0) {
     shadowArgs.push(`--disable=${disabled.join(',')}`);
   }
-  const servers: Record<string, unknown> = {
+  const servers: McpServerCommands = {
     'shadow-toolchain': {
       command: mcpCmd,
       args: shadowArgs,
@@ -180,7 +182,7 @@ export function buildAgentAdapterGuides(
           title: '1. Post-Edit Hook（自动实时质检）',
           targetPath: '~/.claude/settings.json',
           format: 'JSON',
-          description: '粘贴或自动写入 settings.json，每次 Edit / Write 后毫秒级触发。',
+          description: '支持粘贴或一键写入 settings.json，每次 Edit / Write 后毫秒级触发。',
           content: JSON.stringify(
             {
               hooks: {
@@ -214,7 +216,7 @@ export function buildAgentAdapterGuides(
             : '2. MCP Server（Quiteer 影子诊断）',
           targetPath: '~/.claude/mcp.json',
           format: 'JSON',
-          description: '已自动填入当前项目路径，支持一键自动写入（自动留 .bak 备份）。',
+          description: '已填入当前项目路径，支持一键写入并备份原配置。',
           content: JSON.stringify({ mcpServers: jsonServers }, null, 2),
         },
         ...mwgBlocks,

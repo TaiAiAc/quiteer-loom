@@ -563,18 +563,20 @@ pub fn uninstall_installed_skill(project_root: &str, skill_name: &str) -> Result
 
 /// 5. 发现用户全局外部插件（~/.config/quiteer-loom/plugins/*/plugin.json），零预置第三方业务厂商
 pub fn discover_external_plugins() -> String {
-    let dir = expand_home_path("~/.config/quiteer-loom/plugins");
+    let mut dirs = Vec::new();
+    if let Some(cli) = crate::daemon_manager::find_daemon_cli_script() {
+        if let Some(root) = cli.ancestors().nth(4) { dirs.push(root.join("plugins")); }
+    }
+    dirs.push(expand_home_path("~/.config/quiteer-loom/plugins"));
+    let mut seen = std::collections::HashSet::new();
     let mut manifests = Vec::new();
-    if let Ok(entries) = fs::read_dir(&dir) {
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
         for entry in entries.flatten() {
-            let manifest_path = entry.path().join("plugin.json");
-            if entry.path().is_dir() && manifest_path.exists() {
-                if let Ok(raw) = fs::read_to_string(&manifest_path) {
-                    let trimmed = raw.trim();
-                    if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                        manifests.push(trimmed.to_string());
-                    }
-                }
+            let Ok(raw) = fs::read_to_string(entry.path().join("plugin.json")) else { continue };
+            let Ok(manifest) = shadow_core::json::parse_json(&raw) else { continue };
+            if let Some(id) = manifest.get("id").and_then(|v| v.as_str()) {
+                if seen.insert(id.to_owned()) { manifests.push(raw); }
             }
         }
     }

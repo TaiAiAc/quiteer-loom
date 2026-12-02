@@ -15,7 +15,7 @@ Quiteer Loom 围绕你日常最核心的三条真实链路运转：**编码自�
 
 对应源码：`modules/toolchain/src/tools/sources-registry.ts`、`task-packet.ts` 与外部插件 `quiteer-plugin-feishu-tables`。
 
-1. **人类预配置一次**：在桌面端「插件与任务包」填好飞书表格 URL 与应用凭证（默认企业自建应用 `App ID / App Secret`，也支持 OAuth），密钥加密隔离在 `~/.config/quiteer-loom/secrets/`。
+1. 在桌面端「插件与任务包」点击「绑定飞书」。插件复用电脑上的飞书 CLI，首次使用时可自动下载安装。按飞书提示完成个人账号授权，随后在工作区添加表格链接。
 2. **自然语言触发拉取**：你在 Codex / 反重力里说「帮我拉一下飞书 Bug 表」，Agent 调 `pull_source`（或 `shadow-check pull feishu-bugs`）。
 3. **版本隔离与图片去重**：插件拉取记录后，把业务迭代号（`releaseVersion`，如 `v2.4.0`）与拉取批次（`pullRev`，如 `r1/r2/r3`）严格分离；附件截图按 **SHA-256 去重**存入 `assets-pool/`，避免重复拉取膨胀磁盘。
 4. **按需分块与自动回填**：你在桌面端勾选若干 Bug 生成任务块交给 Harness；Harness 修完后直接调用 `report_back_source` 把修复状态与备注写回飞书表格（界面刻意不提供人工批量回填按钮，避免打乱 Harness 节奏）。

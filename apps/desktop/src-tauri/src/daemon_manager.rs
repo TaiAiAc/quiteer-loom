@@ -127,19 +127,21 @@ fn bundled_daemon_cli_candidates(exe_dir: &Path) -> Vec<PathBuf> {
     candidates
 }
 
-fn first_existing_path(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    candidates.into_iter().find(|p| p.is_file())
+fn has_desktop_runtime(script: &Path) -> bool {
+    script.is_file()
+        && script.with_file_name("history.js").is_file()
+        && script.ancestors().nth(3).is_some_and(|root| root.join("runtime/operation-history.mjs").is_file())
 }
 
 fn bundled_daemon_cli_from_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
-    first_existing_path(bundled_daemon_cli_candidates(exe_dir))
+    bundled_daemon_cli_candidates(exe_dir).into_iter().find(|path| has_desktop_runtime(path))
 }
 
 fn monorepo_daemon_cli() -> Option<PathBuf> {
     let mut dir = env::current_dir().ok()?;
     for _ in 0..5 {
         let candidate = dir.join(DEV_DAEMON_CLI);
-        if candidate.is_file() {
+        if has_desktop_runtime(&candidate) {
             return Some(candidate);
         }
         if !dir.pop() {
@@ -150,9 +152,16 @@ fn monorepo_daemon_cli() -> Option<PathBuf> {
 }
 
 /// Shared locator used by Start Daemon and the startup self-check.
-/// Prefers the packaged app resource tree (including AppImage `usr/lib/<Product>/resources/...`),
-/// then the monorepo dev fallback.
+/// A dev session can outlive the copy of the resources in target/debug.
+/// Installed builds resolve their matching runtime from the platform's bundle.
 pub(crate) fn find_daemon_cli_script() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(repo) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3) {
+        let dev = repo.join(DEV_DAEMON_CLI);
+        if has_desktop_runtime(&dev) {
+            return Some(dev);
+        }
+    }
     if let Ok(exe) = env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             if let Some(found) = bundled_daemon_cli_from_exe_dir(exe_dir) {
@@ -179,6 +188,8 @@ fn locate_daemon_entry() -> Result<(String, Vec<String>), String> {
         }
     }
     if let Some(script) = find_daemon_cli_script() {
+        let node_bin = shadow_core::bundled_node(&script)
+            .map(|p| p.to_string_lossy().into_owned()).unwrap_or(node_bin);
         return Ok((node_bin, vec![script.to_string_lossy().to_string()]));
     }
     // 回退：确认 PATH 中存在 shadow-daemon 才调用，否则返回清晰排查指引
@@ -302,13 +313,22 @@ mod tests {
         fs::create_dir_all(script.parent().unwrap()).unwrap();
         // sibling files in usr/lib must not confuse the scan
         fs::write(tmp.join("usr").join("lib").join("libdummy.so"), b"").unwrap();
+        // A stale Windows-style copy without the history command must be skipped.
+        let stale = exe_dir.join(BUNDLED_DAEMON_CLI);
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(&stale, b"// legacy daemon-cli").unwrap();
+        assert!(bundled_daemon_cli_from_exe_dir(&exe_dir).is_none());
         fs::write(&script, b"// test daemon-cli").unwrap();
+        fs::write(script.with_file_name("history.js"), b"").unwrap();
+        assert!(bundled_daemon_cli_from_exe_dir(&exe_dir).is_none());
+        let runtime = script.ancestors().nth(3).unwrap().join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(runtime.join("operation-history.mjs"), b"").unwrap();
 
         let found = bundled_daemon_cli_from_exe_dir(&exe_dir).expect("should find bundled script");
         assert_eq!(found, script);
 
         // previously checked paths must still be missing
-        assert!(!exe_dir.join(BUNDLED_DAEMON_CLI).is_file());
         assert!(!exe_dir
             .join("../Resources")
             .join(BUNDLED_DAEMON_CLI)

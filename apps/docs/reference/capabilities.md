@@ -26,11 +26,29 @@
 | `shadow-check release-notes [base-ref]` | Git | 汇总版本变更 |
 | `shadow-check setup [all 或工具名]`、`rules [show 或 sync]` | 本机配置 | 配置 MCP、Hooks 与全局规则 |
 | `shadow-check daemon [start、stop、status]`、`doctor` | 本机服务 | 守护进程生命周期与安装自检 |
-| `shadow-check ui [--popout <module>]`、`telemetry` | 控制台 | 打开桌面页面，查询遥测 |
+| `shadow-check ui [--module <id>]`、`telemetry` | 控制台 | 在主窗口打开指定页面，查询遥测 |
 | `shadow-check ports [list 或 kill <pid>]`、`worktrees` | 本机状态 | 检查端口、进程或工作树 |
-| `shadow-check workspaces [list 或 add <path> [name]]` | 工作区 | 管理工作区列表 |
+| `shadow-check workspaces list / add / rename / remove --yes` | 工作区 | 管理工作区列表 |
 | `shadow-check skills [list 或 install <id-or-source>]`、`plugins` | 扩展 | 管理技能、列出插件 |
-| `shadow-check feishu [status、login、logout]` | 飞书 | 查询或更新用户授权 |
+| `shadow-check feishu install / status / login / logout` | 飞书绑定 | 安装官方 CLI、检查或更新个人授权 |
+| `shadow-check feishu uninstall --yes` | 飞书 CLI 卸载 | 移除工作台或 npm 全局安装的副本，保留登录配置和历史表格，可再次安装 |
+| `shadow-check feishu list / create / update / delete / pull` | 飞书表格 | 查看和编辑记录、拉取本地版本 |
+
+### 操作记录与恢复
+
+桌面入口为「工作区 → 操作记录」。可按项目、操作对象或结果筛选，再导出记录清单。记录包含时间、来源、对象、结果和关联操作编号。工作区、链接、待办和桌面偏好按对象保存修改前后的值。恢复前可以预览影响，确认后会追加一条恢复记录。
+
+```bash
+shadow-check history list --project "$PROJECT"
+shadow-check history preview <编号>
+shadow-check history restore <编号> --token <预览返回的token> --yes
+shadow-check history export-file --search 飞书
+shadow-check history remove <编号> --yes
+```
+
+本机记录和恢复数据位于 `~/.config/quiteer-loom/operation-history/`。导出文件位于同级的 `exports/` 目录，只含清单。清理记录会一并移除该记录的恢复副本。工作区注册表保存在 `workspaces.json`，偏好保存在 `preferences.json`，项目待办、链接和任务包保存在影子缓存中。
+
+清理过的任务包版本可恢复为新的固定版本。飞书写回前会重新核对原表、字段和记录。已删除记录的可写字段可用于重建，多维表格会分配新记录 ID，电子表格会把行追加到末尾。登录、安装和进程启停记录可查询结果。
 
 ### v0.2.0 构建与开发
 
@@ -61,4 +79,4 @@ shadow-check dev stop --project "$PROJECT"
 - 桌面端发布包通过 `scripts/prepare-sidecars.mjs` + Tauri `externalBin/resources` 随包内置 `shadow-check`、`shadow-daemon`、`shadow-mcp` 与 `oxlint`/`@oxlint/migrate`（守护进程使用本机 Node 20+，编译 Rust 源码时还需 Rust 工具链）。
 - TypeScript 7.1 热通道依赖宿主或全局可用 TS 7.1 与 `@vue/content-mapper`，缺失时自动回退至 `vue-tsc --watch`。
 - `Windows-MCP` 依赖本机 `uvx`（Python `uv`），`Peekaboo` 依赖 macOS 辅助功能/录屏授权与 `npx`。
-- 飞书/MasterGo/蓝湖等外部能力需安装对应外部插件并配置个人凭证，核心仓库不内置任何业务账号或硬编码接口。
+- 桌面发行包包含飞书表格插件和安装脚本。用户可在「插件与任务包」安装、卸载飞书 CLI，并扫码授权自己的账号。MasterGo 和蓝湖使用各自的外部插件。

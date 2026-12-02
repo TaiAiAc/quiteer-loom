@@ -2,128 +2,154 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { createInterface } from 'node:readline';
+import { openSystemBrowser } from './auth.mjs';
+import { ensureLarkCli, findLarkCli } from './install-lark-cli.mjs';
 
-const execFileAsync = promisify(execFile);
+const managedConfig = path.join(os.homedir(), '.config', 'quiteer-loom', 'lark-cli');
 
-function runLarkCli(args, timeoutMs = 30000) {
-  const isWin = process.platform === 'win32';
-  const cmd = isWin ? 'cmd.exe' : 'lark-cli';
-  const cmdArgs = isWin ? ['/d', '/c', 'lark-cli', ...args] : args;
-  return execFileAsync(cmd, cmdArgs, {
-    timeout: timeoutMs,
-    windowsHide: true,
-    maxBuffer: 16 * 1024 * 1024,
+function cliEnvironment() {
+  const env = { ...process.env };
+  // Reuse a configured profile. Fresh installations stay outside the host project.
+  if (!env.LARKSUITE_CLI_CONFIG_DIR && (fs.existsSync(path.join(managedConfig, 'config.json'))
+    || !fs.existsSync(path.join(os.homedir(), '.lark-cli', 'config.json')))) {
+    env.LARKSUITE_CLI_CONFIG_DIR = managedConfig;
+  }
+  return env;
+}
+
+function cliError(err, stdout, stderr) {
+  if (err.code === 'ENOENT') return Object.assign(new Error('请点击「绑定飞书」安装飞书 CLI。'), { code: 'cli_missing' });
+  if (err.killed) return new Error('飞书操作等待超时，请重试。');
+  // Never echo the command line, device code or raw CLI diagnostics.
+  for (const output of [stderr, stdout]) {
+    try {
+      const start = output.search(/^\s*\{/m);
+      if (start < 0) continue;
+      const detail = JSON.parse(output.slice(start, output.lastIndexOf('}') + 1));
+      const code = detail.error?.subtype || detail.error?.type || detail.code;
+      const reason = String(detail.error?.message || detail.msg || '');
+      const message = /expired|过期/i.test(code + ' ' + reason) ? '飞书授权已过期，请重新绑定。'
+        : /denied|refused|cancel|拒绝/i.test(reason) ? '飞书授权已取消或未获批准，可以重新绑定。'
+        : /scope|permission|forbidden|AccessDenied|权限/i.test(reason) ? '当前飞书账号或应用缺少此操作的权限，请确认表格共享权限并重新授权。'
+        : `飞书操作失败（${code || err.code}），请检查连接和表格权限后重试。`;
+      return Object.assign(new Error(message), { code });
+    } catch {
+      // Native errors can be unstructured.
+    }
+  }
+  return new Error(`飞书组件执行失败（${err.code}）。请检查网络、飞书授权和表格权限。`);
+}
+
+export async function runLarkCli(args, { timeout = 60_000, cwd, input, onStderr } = {}) {
+  const binary = await findLarkCli();
+  if (!binary) throw cliError({ code: 'ENOENT' });
+  return new Promise((resolve, reject) => {
+    const child = execFile(binary, args, {
+      cwd, env: cliEnvironment(), timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024,
+    }, (error, stdout, stderr) => {
+      if (error) reject(cliError(error, stdout, stderr));
+      else resolve(stdout);
+    });
+    if (onStderr) createInterface({ input: child.stderr }).on('line', onStderr);
+    child.stdin.on('error', () => {}); // Early exits are reported by the callback.
+    child.stdin.end(input);
   });
 }
 
-export async function isLarkCliAvailable() {
+export async function getLarkCliStatus(run = runLarkCli) {
   try {
-    await runLarkCli(['--version'], 5000);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function getLarkCliStatus() {
-  try {
-    const { stdout } = await runLarkCli(['whoami'], 10000);
-    const data = JSON.parse(stdout.trim());
-    const loggedIn = Boolean(data?.available);
-    return {
-      loggedIn,
-      authMode: loggedIn ? 'lark-cli' : null,
-      userName: loggedIn ? data?.onBehalfOf?.userName || '飞书用户' : null,
-      appId: data?.appId || null,
-      tokenStatus: data?.tokenStatus || null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export async function loginWithLarkCli() {
-  const available = await isLarkCliAvailable();
-  if (!available) {
-    throw new Error('未检测到本地 lark-cli，请先安装飞书 CLI（npm i -g @larksuite/cli）后再扫码授权');
-  }
-  await runLarkCli(['auth', 'login'], 180000);
-  const status = await getLarkCliStatus();
-  if (!status?.loggedIn) {
-    throw new Error('lark-cli 扫码授权未完成，请重试');
-  }
-  return status;
-}
-
-export async function logoutLarkCli() {
-  try {
-    await runLarkCli(['auth', 'logout'], 10000);
-  } catch {
-    // ignore if already logged out or not installed
-  }
-}
-
-function parseLarkApiJson(stdout) {
-  const trimmed = stdout.trim();
-  if (!trimmed) return {};
-  const parsed = JSON.parse(trimmed);
-  if (typeof parsed.code === 'number' && parsed.code !== 0) {
-    throw new Error(`lark-cli API 错误 (${parsed.code}): ${parsed.msg || '未知错误'}`);
-  }
-  return parsed;
-}
-
-export async function fetchBitableRecordsViaLarkCli(parsed) {
-  const apiPath = `/open-apis/bitable/v1/apps/${parsed.appToken}/tables/${parsed.tableId}/records`;
-  const args = ['api', 'GET', apiPath, '--json', '--page-all'];
-  if (parsed.viewId) {
-    args.push('--params', JSON.stringify({ view_id: parsed.viewId }));
-  }
-  const { stdout } = await runLarkCli(args, 60000);
-  const res = parseLarkApiJson(stdout);
-  const records = res?.data?.items ?? res?.items ?? [];
-  return { tableId: parsed.tableId, records };
-}
-
-export async function fetchSpreadsheetRowsViaLarkCli(parsed) {
-  const metaRes = parseLarkApiJson(
-    (await runLarkCli(['api', 'GET', `/open-apis/sheets/v3/spreadsheets/${parsed.spreadsheetToken}/sheets/query`, '--json'], 30000)).stdout,
-  );
-  const sheets = metaRes?.data?.sheets || [];
-  const targetSheet = (parsed.sheetId ? sheets.find((s) => s.sheet_id === parsed.sheetId) : null) || sheets[0];
-  if (!targetSheet) {
-    throw new Error('未在飞书电子表格中找到工作表');
-  }
-  const valRes = parseLarkApiJson(
-    (await runLarkCli(['api', 'GET', `/open-apis/sheets/v2/spreadsheets/${parsed.spreadsheetToken}/values/${targetSheet.sheet_id}`, '--json'], 30000)).stdout,
-  );
-  const values = valRes?.data?.valueRange?.values || [];
-  const headers = values[0] || [];
-  return {
-    sheetTitle: targetSheet.title || targetSheet.sheet_id,
-    headers,
-    rows: values.slice(1),
-  };
-}
-
-export async function downloadMediaViaLarkCli(fileToken) {
-  const tmpFile = path.join(os.tmpdir(), `quiteer-feishu-${fileToken}-${Date.now()}.bin`);
-  try {
-    await runLarkCli(['api', 'GET', `/open-apis/drive/v1/medias/${fileToken}/download`, '-o', tmpFile], 60000);
-    return fs.readFileSync(tmpFile);
-  } finally {
-    try {
-      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-    } catch {
-      // ignore cleanup error
+    const state = JSON.parse(await run(['whoami', '--as', 'user'], { timeout: 12_000 }));
+    const loggedIn = state.identity === 'user' && state.available === true;
+    return { loggedIn, configured: Boolean(state.appId), cliInstalled: true,
+      authMode: loggedIn ? 'lark-cli' : null, userName: loggedIn ? state.onBehalfOf?.userName : null,
+      tokenStatus: state.tokenStatus };
+  } catch (error) {
+    if (error.code === 'not_configured' || error.code === 'cli_missing') {
+      return { loggedIn: false, configured: false, cliInstalled: error.code !== 'cli_missing' };
     }
+    throw error;
   }
 }
 
-export async function updateBitableRecordViaLarkCli({ appToken, tableId, recordId, fields }) {
-  const apiPath = `/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records/${recordId}`;
-  const { stdout } = await runLarkCli(['api', 'PUT', apiPath, '--data', JSON.stringify({ fields }), '--json'], 30000);
-  const res = parseLarkApiJson(stdout);
-  return res?.data?.record || {};
+export function verificationLink(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port
+      && /(^|\.)(feishu\.cn|larksuite\.com|larkoffice\.com)$/.test(url.hostname)) return raw;
+  } catch {
+    // Ignore non-URL progress lines from config init.
+  }
+  return null;
+}
+
+async function showVerification(stage, url, { progress, run, openBrowser }) {
+  if (!verificationLink(url)) throw new Error('飞书未返回可用的授权地址，请重试。');
+  progress({ stage, url });
+  if (openBrowser) {
+    const browser = openSystemBrowser(url);
+    browser.on('error', () => {}); // The user can scan the code or copy the link.
+    browser.unref();
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quiteer-feishu-qr-'));
+  try {
+    await run(['auth', 'qrcode', url, '--output', 'login.png'], { cwd: dir, timeout: 5000 });
+    const image = fs.readFileSync(path.join(dir, 'login.png'));
+    progress({ stage, url, qr: `data:image/png;base64,${image.toString('base64')}` });
+  } catch {
+    // The verification link remains usable if QR generation fails.
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+export async function loginWithLarkCli({
+  run = runLarkCli, install = ensureLarkCli, progress = () => {}, openBrowser = true,
+} = {}) {
+  const options = { run, progress, openBrowser };
+  let state = await getLarkCliStatus(run);
+  if (!state.cliInstalled) {
+    progress({ stage: 'install' });
+    await install();
+    state = await getLarkCliStatus(run);
+  }
+  if (!state.configured) {
+    progress({ stage: 'setup' });
+    let presented;
+    try {
+      await run(['config', 'init', '--new', '--brand', 'feishu', '--lang', 'zh'], {
+        timeout: 600_000,
+        onStderr(line) {
+          const url = verificationLink(line.trim());
+          if (url && !presented) presented = showVerification('setup', url, options);
+        },
+      });
+    } finally { await presented; }
+  }
+  progress({ stage: 'authorize' });
+  const grant = JSON.parse(await run(['auth', 'login', '--scope',
+    'bitable:app sheets:spreadsheet wiki:wiki:readonly offline_access', '--no-wait', '--json']));
+  if (!grant.device_code) throw new Error('飞书未发起个人授权，请重新绑定。');
+  await showVerification('authorize', grant.verification_url, options);
+  const timeout = Math.min(1800, Math.max(60, Number(grant.expires_in) || 600)) * 1000 + 10_000;
+  await run(['auth', 'login', '--device-code', grant.device_code, '--json'], { timeout });
+  const result = await getLarkCliStatus(run);
+  if (!result.loggedIn) throw new Error('个人授权尚未完成，请重新绑定飞书。');
+  return result;
+}
+
+export async function logoutLarkCli(run = runLarkCli) {
+  if ((await getLarkCliStatus(run)).configured) await run(['auth', 'logout', '--json']);
+}
+
+export async function larkRequest(method, apiPath, { params, body, output, cwd } = {}, run = runLarkCli) {
+  const args = ['api', method, apiPath, '--as', 'user'];
+  if (params) args.push('--params', JSON.stringify(params));
+  if (body) args.push('--data', '-');
+  if (output) args.push('--output', output);
+  const stdout = await run(args, { cwd, input: body && JSON.stringify(body) });
+  if (output) return;
+  const result = JSON.parse(stdout);
+  if (result.ok === false || (result.code != null && result.code !== 0)) {
+    throw new Error(result.error?.message || result.msg || '飞书请求失败');
+  }
+  return result.data ?? result;
 }

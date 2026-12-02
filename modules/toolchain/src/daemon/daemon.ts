@@ -32,6 +32,7 @@ import { generateReleaseNotes } from '../tools/release-notes.js';
 import { acquireFileLocks, checkFileLockConflicts, formatLocksCompact, listActiveFileLocks, releaseFileLocks, scanBranchFileOverlaps } from '../tools/file-locks.js';
 import { deleteConfiguredSource, formatSourcesCompact, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
 
 export interface DaemonOptions {
   projectRoot: string;
@@ -98,7 +99,17 @@ export class ShadowToolchainDaemon {
     this.workspace = new ShadowWorkspace(options.projectRoot, options.cacheBaseDir);
     this.store = new DiagnosticsStore(this.workspace.paths.projectRoot);
     this.telemetry = new TelemetryTracker();
-    this.ipcServer = new IpcServer(this.workspace.paths.socketPath);
+    const actions: Record<string, string> = { create_snapshot: '创建 Git 快照', format_files: '格式化文件',
+      trigger_lint: '执行增量检查', manage_task_version: '管理任务包版本', acquire_file_locks: '申请文件锁',
+      release_file_locks: '释放文件锁', run_shadow_build: '运行构建', start_shadow_dev: '启动开发服务',
+      stop_shadow_dev: '停止开发服务' };
+    const ctx = projectContext(this.workspace.paths.projectRoot, options.cacheBaseDir);
+    this.ipcServer = new IpcServer(this.workspace.paths.socketPath, (method, raw, run) => {
+      if (!actions[method]) return run();
+      const params = (raw || {}) as { taskId?: string; action?: string; version?: number; label?: string };
+      const target = [params.taskId, params.action, params.version, params.label].filter(Boolean).join(' ');
+      return traceOperation(ctx, actions[method], target, run);
+    });
     this.oxlintEngine = new OxlintEngine(this.workspace, this.store, {
       binaryPath: options.oxlintBinary,
     });

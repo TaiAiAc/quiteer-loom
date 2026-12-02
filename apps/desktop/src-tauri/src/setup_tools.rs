@@ -1,6 +1,7 @@
 use shadow_core::json::escape_json_string;
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -87,8 +88,10 @@ fn resolve_executable(cmd: &str) -> Option<PathBuf> {
 }
 
 /// 探测随包内置或开发态的 daemon-cli.js 是否存在（与 Start Daemon 共用同一查找逻辑）
-fn has_bundled_toolchain() -> bool {
-    crate::daemon_manager::find_daemon_cli_script().is_some()
+fn toolchain_node() -> Option<PathBuf> {
+    crate::daemon_manager::find_daemon_cli_script()
+        .and_then(|script| shadow_core::bundled_node(&script))
+        .or_else(|| resolve_executable("node"))
 }
 
 /// 自动探测本机已安装的 4 端 AI Coding 工具
@@ -199,7 +202,7 @@ pub fn run_project_preflight(project_root: &str) -> String {
 
 /// 探测本机外部生态运行前提（npx / uvx）与内置 sidecar 状态
 pub fn detect_runtime_prereqs() -> String {
-    let node_path = resolve_executable("node");
+    let node_path = toolchain_node();
     let has_node = node_path.is_some();
     let has_npx = resolve_executable("npx").is_some();
     let has_uvx = resolve_executable("uvx").is_some();
@@ -234,8 +237,8 @@ pub fn run_startup_self_check() -> String {
         .map(|d| d.join("shadow-check").exists() || d.join("shadow-check.exe").exists())
         .unwrap_or(false)
         || resolve_executable("shadow-check").is_some();
-    let node_ok = resolve_executable("node").is_some();
-    let bundled_tc_ok = has_bundled_toolchain() && node_ok;
+    let node_ok = toolchain_node().is_some();
+    let bundled_tc_ok = crate::daemon_manager::find_daemon_cli_script().is_some() && node_ok;
     let cache_dir = home_dir().join(".cache").join("shadow-toolchain");
     let cache_ok = fs::create_dir_all(&cache_dir).is_ok();
     let npx_ok = resolve_executable("npx").is_some();
@@ -312,74 +315,120 @@ pub fn pick_workspace_directory() -> Result<String, String> {
     ))
 }
 
-/// 读取用户全局多工作区配置（优先 SQLite quiteer.db，首次自动从 workspaces.json 迁移）
-pub fn read_workspaces_registry() -> String {
-    if let Ok(from_db) = crate::db::load_workspaces_json() {
-        if from_db.trim() != "[]" && !from_db.trim().is_empty() {
-            return from_db;
-        }
+pub fn read_workspaces_registry() -> Result<String, String> {
+    if !workspaces_registry_path().exists() {
+        let legacy = crate::db::load_workspaces_json()?;
+        if legacy.trim() != "[]" { write_workspaces_registry(&legacy, Some("[]"))?; }
     }
-    let p = workspaces_registry_path();
-    let legacy = fs::read_to_string(p).unwrap_or_else(|_| "[]".to_string());
-    if legacy.trim() != "[]" && !legacy.trim().is_empty() {
-        let _ = crate::db::sync_workspaces_json(&legacy);
-    }
-    legacy
+    history_request(r#"{"action":"registry-read"}"#)
 }
 
-/// 保存用户全局多工作区配置（同步写入 SQLite quiteer.db 与 workspaces.json 供 MCP/CLI 读取）
-pub fn write_workspaces_registry(json_str: &str) -> Result<String, String> {
-    let p = workspaces_registry_path();
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {}", e))?;
-    }
-    fs::write(&p, json_str).map_err(|e| format!("写入工作区配置失败: {}", e))?;
-    let _ = crate::db::sync_workspaces_json(json_str);
-    Ok(format!(r#"{{"saved":true,"path":{}}}"#, escape_json_string(&p.to_string_lossy())))
+pub fn write_workspaces_registry(json_str: &str, before: Option<&str>) -> Result<String, String> {
+    let before = before.filter(|value| !value.is_empty() && *value != "null")
+        .ok_or("请先读取工作区，再保存修改。")?;
+    history_request(&format!(r#"{{"action":"registry-write","after":{},"before":{}}}"#, json_str, before))
 }
 
-fn run_feishu_args(args: &[&str]) -> Result<String, String> {
+pub fn history_request(request: &str) -> Result<String, String> {
+    run_toolchain_args("history", &["--input", "-"], Some(request), None)
+}
+
+fn run_feishu_args(
+    args: &[&str],
+    input: Option<&str>,
+    progress: Option<tauri::ipc::Channel<String>>,
+) -> Result<String, String> {
+    run_toolchain_args("feishu", args, input, progress)
+}
+
+fn run_toolchain_args(
+    command: &str, args: &[&str], input: Option<&str>, progress: Option<tauri::ipc::Channel<String>>,
+) -> Result<String, String> {
     let script = crate::daemon_manager::find_daemon_cli_script()
-        .ok_or_else(|| "未找到内置 shadow-daemon".to_string())?;
-    let node = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
-    let mut command = Command::new(node);
+        .ok_or_else(|| "未找到内置工作台运行时".to_string())?;
+    let node = shadow_core::bundled_node(&script).or_else(|| resolve_executable("node"))
+        .unwrap_or_else(|| PathBuf::from("node"));
+    let mut cmd = Command::new(node);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+        cmd.creation_flags(0x08000000);
     }
-    let output = command
-        .arg(script)
-        .arg("feishu")
-        .args(args)
-        .output()
-        .map_err(|e| format!("启动飞书插件失败: {}", e))?;
+    let mut child = cmd.arg(script).arg(command).args(args).env("QUITEER_HISTORY_CALLER", "desktop")
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("启动工作台命令失败: {}", e))?;
+    if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
+        pipe.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let reader = progress.map(|channel| {
+        let stdout = child.stdout.take().expect("piped stdout");
+        std::thread::spawn(move || -> Result<String, String> {
+            let mut result = String::new();
+            for line in BufReader::new(stdout).lines() {
+                let line = line.map_err(|e| e.to_string())?;
+                if shadow_core::json::parse_json(&line).ok().is_some_and(|v| v.get("stage").is_some()) {
+                    let _ = channel.send(line);
+                } else {
+                    result = line;
+                }
+            }
+            Ok(result)
+        })
+    });
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return Err(if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else { "飞书登录/检查失败".to_string() });
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if message.is_empty() { "操作未完成，请重试。".to_owned() } else { message });
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    if let Some(reader) = reader {
+        return reader.join().map_err(|_| "无法读取飞书授权结果".to_string())?;
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+pub fn feishu_table(action: String, url: String, payload: String, confirmed: bool, project: Option<String>) -> Result<String, String> {
+    if !matches!(action.as_str(), "list" | "create" | "update" | "delete") {
+        return Err("未知的飞书表格操作".to_string());
+    }
+    let mut args = vec![action.as_str(), "--url", &url, "--input", "-"];
+    if let Some(root) = project.as_deref() { args.extend(["--project", root]); }
+    if confirmed { args.push("--yes"); }
+    run_feishu_args(&args, Some(&payload), None)
 }
 
 pub fn get_feishu_session_status() -> Result<String, String> {
-    run_feishu_args(&["status"])
+    run_feishu_args(&["status"], None, None)
+}
+
+pub fn manage_feishu_cli(action: &str, confirmed: bool, expected: Option<&str>) -> Result<String, String> {
+    match action {
+        "install" => run_feishu_args(&["install"], None, None),
+        "uninstall" if confirmed => {
+            let target = expected.filter(|path| !path.is_empty()).ok_or("请刷新飞书 CLI 状态后再卸载。")?;
+            run_feishu_args(&["uninstall", "--yes", "--expected-cli", target], None, None)
+        }
+        "uninstall" => Err("请先确认卸载飞书 CLI。".into()),
+        _ => Err("未知的飞书 CLI 操作。".into()),
+    }
 }
 
 pub fn start_feishu_qr_login(
     mode: Option<String>,
     app_id: Option<String>,
     app_secret: Option<String>,
+    progress: Option<tauri::ipc::Channel<String>>,
 ) -> Result<String, String> {
     let m = mode.unwrap_or_else(|| "oauth".to_string());
     let id = app_id.unwrap_or_default();
     let sec = app_secret.unwrap_or_default();
     if id.trim().is_empty() || sec.trim().is_empty() {
-        return run_feishu_args(&["qr-login"]);
+        let args = if progress.is_some() { vec!["qr-login", "--progress"] } else { vec!["qr-login"] };
+        return run_feishu_args(&args, None, progress);
     }
-    run_feishu_args(&["login", "--mode", &m, "--app-id", id.trim(), "--app-secret", sec.trim()])
+    run_feishu_args(&["login", "--mode", &m, "--app-id", id.trim(), "--app-secret", sec.trim()], None, None)
 }
 
 pub fn logout_feishu_session() -> Result<String, String> {
-    run_feishu_args(&["logout"])
+    run_feishu_args(&["logout"], None, None)
 }

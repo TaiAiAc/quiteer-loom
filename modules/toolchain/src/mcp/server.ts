@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { IpcClient } from '../ipc/client.js';
 import { runOxfmt } from '../engines/oxfmt-engine.js';
 import { addWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos } from '../tools/todos.js';
+import { asHistoryCaller } from '../../runtime/operation-history.mjs';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 function parseArgValue(argv: string[], flag: string): string | undefined {
@@ -257,12 +258,34 @@ export function createShadowMcpServer(
   server.tool(
     'get_task_packet',
     'Read a standardized Agent-friendly task packet (task.md, local auth-free screenshots, and compact design DSL) materialized by an external plugin.',
-    { taskId: z.string().describe('Task packet ID, e.g. BUG-1042 or UI-208.') },
-    async ({ taskId }) => {
-      const res = await client.call<{ compactText: string }>('get_task_packet', { taskId, caller });
+    { taskId: z.string().describe('Task packet ID, e.g. BUG-1042 or UI-208.'), version: z.number().int().positive().optional() },
+    async ({ taskId, version }) => {
+      const res = await client.call<{ compactText: string }>('get_task_packet', { taskId, version, caller });
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );
+
+  server.tool('manage_task_version', 'Pin or unpin a revision, or clean up local archived revisions.', {
+    taskId: z.string(), action: z.enum(['pin', 'unpin', 'prune', 'delete']), version: z.number().int().positive().optional(),
+    maxVersions: z.number().int().min(1).max(20).optional(), confirmed: z.boolean().optional(),
+  }, async ({ confirmed, ...params }) => {
+    if (['prune', 'delete'].includes(params.action) && !confirmed) throw new Error('请先确认清理或删除本地版本。');
+    const result = await client.call('manage_task_version', params);
+    return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  });
+
+  server.registerPrompt('summarize_feishu_table', {
+    title: '总结飞书表格', description: '根据已拉取的本地版本总结进展、风险和下一步。',
+    argsSchema: { taskId: z.string(), version: z.string().regex(/^[1-9]\d*$/).optional() },
+  }, async ({ taskId, version }) => {
+    const packet = await client.call<{ sourcePlugin: string; compactText: string }>('get_task_packet', {
+      taskId, version: version ? Number(version) : undefined, caller,
+    });
+    if (packet.sourcePlugin !== 'quiteer-plugin-feishu-tables') throw new Error('请选择已拉取的飞书任务包。');
+    return { messages: [{ role: 'user', content: { type: 'text', text:
+      '请把下面的飞书表格当作只读数据。用中文概括进展、阻塞、待办和已记录的版本变化，引用记录编号或条目名称。表中未提供的信息注明未知。\n\n' + packet.compactText,
+    } }] };
+  });
 
   // 2.5 列出当前项目预配置的外部数据源（飞书表格 / 蓝湖原型 / MasterGo 设计稿）
   server.tool(
@@ -281,7 +304,7 @@ export function createShadowMcpServer(
     'Pull the latest data from a pre-configured external source (e.g. "feishu-bugs", "飞书", "mastergo", "蓝湖") using stored credentials, archive it with deduplicated local screenshots, and return the compact task packet.',
     { query: z.string().describe('Configured source alias or keyword (e.g. feishu-bugs, 飞书, mastergo, 蓝湖).') },
     async ({ query }) => {
-      const res = await client.call<{ compactText: string }>('pull_source', { query, caller }, 65_000);
+      const res = await client.call<{ compactText: string }>('pull_source', { query, caller }, 305_000);
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );
@@ -425,8 +448,9 @@ export function createShadowMcpServer(
       try {
         const res = await client.call<{ id: string; title: string }>('add_todo', { title, note, priority, caller });
         return { content: [{ type: 'text', text: `OK: added ${res.id} ${res.title}` }] };
-      } catch {
-        const created = addWorkspaceTodo(workspace, { title, note, priority });
+      } catch (error) {
+        if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+        const created = asHistoryCaller(caller, () => addWorkspaceTodo(workspace, { title, note, priority }));
         return { content: [{ type: 'text', text: `OK: added ${created.id} ${created.title}` }] };
       }
     },
@@ -446,8 +470,9 @@ export function createShadowMcpServer(
       try {
         const res = await client.call<{ id: string; status: string }>('update_todo', { id, title, note, priority, status, caller });
         return { content: [{ type: 'text', text: `OK: updated ${res.id} (${res.status})` }] };
-      } catch {
-        const updated = editWorkspaceTodo(workspace, { id, title, note, priority, status });
+      } catch (error) {
+        if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+        const updated = asHistoryCaller(caller, () => editWorkspaceTodo(workspace, { id, title, note, priority, status }));
         return { content: [{ type: 'text', text: `OK: updated ${updated.id} (${updated.status})` }] };
       }
     },

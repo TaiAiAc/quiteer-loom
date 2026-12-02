@@ -39,8 +39,8 @@ export function clearSecrets(secretsPath = SECRETS_PATH) {
   }
 }
 
-function openSystemBrowser(url) {
-  const options = { detached: true, stdio: 'ignore' };
+export function openSystemBrowser(url) {
+  const options = { detached: true, stdio: 'ignore', windowsHide: true };
   if (process.platform === 'win32') {
     return spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], options);
   }
@@ -129,7 +129,7 @@ export async function resolveAccessToken(secretsPath = SECRETS_PATH, apiBase = D
   if (secrets.authMode === 'self-built') {
     return getTenantAccessToken(secrets, secretsPath, apiBase);
   }
-  throw new Error('飞书未登录，请在 Quiteer Loom「工作区配置」顶部点击「飞书扫码登录」。');
+  throw new Error('飞书个人账号未绑定或授权已过期，请在「插件与任务包」点击「绑定飞书」。');
 }
 
 /**

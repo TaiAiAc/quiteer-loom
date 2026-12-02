@@ -1,4 +1,5 @@
 import type {
+  ActivityEvent,
   DaemonHealthResult,
   GetDiagnosticsResult,
   AgentTaskPacket,
@@ -6,6 +7,7 @@ import type {
   TaskPacketListItem,
   TelemetrySnapshot,
 } from '@shadow/protocol';
+import { convertFileSrc } from '@tauri-apps/api/core';
 import type { AgentAdapterId } from '../modules/agent-adapters';
 
 interface TauriInternals {
@@ -80,14 +82,20 @@ export async function updateTrayStatus(statusText: string): Promise<void> {
 export async function listenTrayEvents(handlers: {
   onQuickScan: () => void;
   onQuickSnapshot: () => void;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string | null, project: string | null) => void;
 }): Promise<() => void> {
-  if (!isTauriRuntime()) return () => {};
+  const invoke = getTauriInvoke();
+  if (!invoke) return () => {};
   try {
     const { listen } = await import('@tauri-apps/api/event');
     const un1 = await listen('tray://quick-scan', () => handlers.onQuickScan());
     const un2 = await listen('tray://quick-snapshot', () => handlers.onQuickSnapshot());
-    const un3 = await listen<string>('tray://navigate', (e) => handlers.onNavigate(e.payload));
+    const navigate = async () => {
+      const target = await invoke<[string | null, string | null] | null>('take_main_navigation');
+      if (target) handlers.onNavigate(...target);
+    };
+    const un3 = await listen('tray://navigate', navigate);
+    await navigate();
     return () => {
       un1();
       un2();
@@ -532,6 +540,7 @@ export interface TaskVersionMeta {
 }
 
 export interface VersionedTaskDetail extends AgentTaskPacket {
+  tableSummary?: string;
   releaseVersion?: string;
   version: number;
   currentVersion: number;
@@ -588,65 +597,9 @@ export async function manageTaskVersion(
     version: version ?? null,
     maxVersions: maxVersions ?? null,
   });
-  const parsed = JSON.parse(raw) as { ok: boolean; result?: { removedVersions: number[]; freedBytes: number; remainingCount: number } };
-  return parsed.result ?? { removedVersions: [], freedBytes: 0, remainingCount: 0 };
-}
-
-
-export async function popoutModuleWindow(
-  moduleId: string,
-  title: string,
-  projectRoot: string,
-): Promise<void> {
-  const invoke = getTauriInvoke();
-  if (invoke) {
-    await invoke<string>('open_module_popout', { moduleId, title, projectRoot });
-    return;
-  }
-  // 浏览器预览模式降级：打开新窗口并通过 BroadcastChannel 联动回归
-  const url = `${window.location.pathname}?popout=${encodeURIComponent(moduleId)}&project=${encodeURIComponent(projectRoot)}`;
-  window.open(url, `quiteer-popout-${moduleId}`, 'width=960,height=680');
-}
-
-export async function dockBackModuleWindow(moduleId: string): Promise<void> {
-  const invoke = getTauriInvoke();
-  if (invoke) {
-    await invoke<void>('dock_back_to_main', { moduleId });
-    return;
-  }
-  try {
-    const ch = new BroadcastChannel('quiteer-loom-windows');
-    ch.postMessage({ type: 'dock-back', moduleId });
-    ch.close();
-  } catch {
-    // ignore
-  }
-  window.close();
-}
-
-export async function listenWindowDockBack(
-  onDockBack: (moduleId: string) => void,
-): Promise<() => void> {
-  if (isTauriRuntime()) {
-    try {
-      const { listen } = await import('@tauri-apps/api/event');
-      const un = await listen<string>('window://dock-back', (e) => onDockBack(e.payload));
-      return () => un();
-    } catch {
-      return () => {};
-    }
-  }
-  try {
-    const ch = new BroadcastChannel('quiteer-loom-windows');
-    ch.onmessage = (ev) => {
-      if (ev.data?.type === 'dock-back' && ev.data?.moduleId) {
-        onDockBack(ev.data.moduleId);
-      }
-    };
-    return () => ch.close();
-  } catch {
-    return () => {};
-  }
+  const parsed = JSON.parse(raw) as { ok: boolean; error?: { message: string }; result?: { removedVersions: number[]; freedBytes: number; remainingCount: number } };
+  if (!parsed.ok || !parsed.result) throw new Error(parsed.error?.message ?? '版本操作失败，请刷新后重试。');
+  return parsed.result;
 }
 
 
@@ -667,6 +620,11 @@ export interface TodoAttachmentUpload {
   dataBase64: string;
 }
 
+export function todoAttachmentPreview(attachment: TodoAttachmentItem): string | undefined {
+  if (attachment.path && isTauriRuntime()) return convertFileSrc(attachment.path);
+  return attachment.previewUrl;
+}
+
 export interface WorkspaceTodoItem {
   id: string;
   title: string;
@@ -681,14 +639,10 @@ export interface WorkspaceTodoItem {
 
 export async function queryWorkspaceTodos(projectRoot: string): Promise<WorkspaceTodoItem[]> {
   if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const raw = await invoke<string>('query_todos', { projectRoot });
-      const parsed = JSON.parse(raw);
-      return parsed?.result?.todos ?? [];
-    } catch {
-      return [];
-    }
+    const { invoke } = await import('@tauri-apps/api/core');
+    const parsed = JSON.parse(await invoke<string>('query_todos', { projectRoot }));
+    if (parsed.error || !Array.isArray(parsed.result?.todos)) throw new Error(parsed.error?.message ?? '读取待办失败');
+    return parsed.result.todos;
   }
   return [];
 }
@@ -760,7 +714,8 @@ export async function editWorkspaceTodoItem(
 export async function removeWorkspaceTodoItem(projectRoot: string, id: string): Promise<void> {
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<string>('remove_todo', { projectRoot, id });
+    const parsed = JSON.parse(await invoke<string>('remove_todo', { projectRoot, id }));
+    if (parsed.error) throw new Error(parsed.error.message);
   }
 }
 
@@ -810,20 +765,15 @@ export async function runStartupSelfCheck(): Promise<StartupSelfCheckResult> {
         items: StartupSelfCheckItem[];
       };
       return { ok: parsed.ok, checkedAt, items: parsed.items };
-    } catch {
-      // fallback
+    } catch (error) {
+      return {
+        ok: false,
+        checkedAt,
+        items: [{ id: 'self-check', label: '读取启动自检', ok: false, detail: String(error) }],
+      };
     }
   }
-  return {
-    ok: true,
-    checkedAt,
-    items: [
-      { id: 'cli', label: 'Rust shadow-check', ok: true, detail: 'Sidecar 就绪' },
-      { id: 'toolchain', label: '内置守护进程与 Oxlint', ok: true, detail: '已随包内置' },
-      { id: 'cache', label: '影子缓存可写性', ok: true, detail: '~/.cache/shadow-toolchain 可写' },
-      { id: 'runners', label: '外部运行器 (npx/uvx)', ok: true, detail: 'npx=就绪, uvx=按需' },
-    ],
-  };
+  return { ok: false, checkedAt, items: [] };
 }
 
 
@@ -860,16 +810,27 @@ export async function queryWorkspaceSources(projectRoot: string): Promise<Worksp
   return [];
 }
 
+export async function openWorkspaceSourceLink(address: string): Promise<void> {
+  const url = new URL(address);
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error('来源链接须以 http:// 或 https:// 开头');
+  }
+  const invoke = getTauriInvoke();
+  if (invoke) await invoke<void>('open_source_url', { url: url.href });
+  else window.open(url.href, '_blank', 'noopener,noreferrer');
+}
+
 export async function saveWorkspaceSource(
   projectRoot: string,
   source: WorkspaceSourceItem,
+  previousAlias?: string,
 ): Promise<WorkspaceSourceItem[] | null> {
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
     const parsed = JSON.parse(
       await invoke<string>('save_workspace_source', {
         projectRoot,
-        sourceJson: JSON.stringify(source),
+        sourceJson: JSON.stringify({ ...source, previousAlias, caller: 'desktop' }),
       }),
     );
     if (parsed.error) throw new Error(parsed.error.message);
@@ -881,7 +842,8 @@ export async function saveWorkspaceSource(
 export async function removeWorkspaceSource(projectRoot: string, alias: string): Promise<void> {
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<string>('remove_workspace_source', { projectRoot, alias });
+    const parsed = JSON.parse(await invoke<string>('remove_workspace_source', { projectRoot, alias }));
+    if (parsed.error) throw new Error(parsed.error.message);
   }
 }
 
@@ -895,18 +857,15 @@ export interface RegisteredWorkspace {
 }
 
 function normalizeWorkspaces(rawList: unknown): RegisteredWorkspace[] {
-  if (!Array.isArray(rawList)) return [];
-  return rawList
-    .filter((w): w is RegisteredWorkspace => Boolean(w && typeof w === 'object' && typeof (w as RegisteredWorkspace).path === 'string'))
-    .map((w) => {
-      const baseFolders = Array.isArray(w.folders) ? w.folders.filter((f) => typeof f === 'string' && f.trim()) : [];
-      const folders = baseFolders.includes(w.path) ? baseFolders : [w.path, ...baseFolders];
-      return {
-        ...w,
-        folders,
-        sources: Array.isArray(w.sources) ? w.sources : [],
-      };
-    });
+  if (!Array.isArray(rawList) || !rawList.every((item): item is RegisteredWorkspace =>
+    item && typeof item.path === 'string' && item.path.trim() && typeof item.id === 'string' && typeof item.name === 'string')) {
+    throw new Error('工作区记录格式异常，请检查本地工作区文件。');
+  }
+  return rawList.map((w) => {
+    const baseFolders = Array.isArray(w.folders) ? w.folders.filter((f) => typeof f === 'string' && f.trim()) : [];
+    const folders = baseFolders.includes(w.path) ? baseFolders : [w.path, ...baseFolders];
+    return { ...w, folders, sources: Array.isArray(w.sources) ? w.sources : [] };
+  });
 }
 
 export async function pickWorkspaceDirectory(): Promise<{ cancelled: boolean; path?: string; name?: string }> {
@@ -921,47 +880,66 @@ export async function pickWorkspaceDirectory(): Promise<{ cancelled: boolean; pa
   return { cancelled: true };
 }
 
+let registryBaseline: string | null = null;
 export async function loadWorkspacesRegistry(): Promise<RegisteredWorkspace[]> {
+  registryBaseline = null;
   if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const raw = await invoke<string>('read_workspaces_registry');
-      return normalizeWorkspaces(JSON.parse(raw));
-    } catch {
-      return [];
-    }
+    const { invoke } = await import('@tauri-apps/api/core');
+    const raw = await invoke<string>('read_workspaces_registry');
+    const saved = normalizeWorkspaces(JSON.parse(raw));
+    registryBaseline = raw;
+    return saved;
   }
-  try {
-    const raw = localStorage.getItem('quiteer-loom:workspaces');
-    if (raw) {
-      return normalizeWorkspaces(JSON.parse(raw));
-    }
-  } catch {
-    // ignore
-  }
-  return [];
+  const raw = localStorage.getItem('quiteer-loom:workspaces') ?? '[]';
+  const saved = normalizeWorkspaces(JSON.parse(raw));
+  registryBaseline = raw;
+  return saved;
 }
 
-export async function saveWorkspacesRegistry(list: RegisteredWorkspace[]): Promise<void> {
+export async function saveWorkspacesRegistry(list: RegisteredWorkspace[]): Promise<RegisteredWorkspace[]> {
+  if (registryBaseline === null) throw new Error('请先重新读取工作区，再保存修改。');
   const jsonStr = JSON.stringify(list, null, 2);
-  try {
-    localStorage.setItem('quiteer-loom:workspaces', jsonStr);
-  } catch {
-    // ignore
-  }
   if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke<string>('write_workspaces_registry', { jsonStr });
-    } catch {
-      // ignore
-    }
+    const { invoke } = await import('@tauri-apps/api/core');
+    const raw = await invoke<string>('write_workspaces_registry', { jsonStr, before: registryBaseline });
+    const merged = normalizeWorkspaces(JSON.parse(raw));
+    registryBaseline = raw;
+    return merged;
   }
+  localStorage.setItem('quiteer-loom:workspaces', jsonStr);
+  registryBaseline = jsonStr;
+  return list;
 }
 
+
+export interface FeishuProgress {
+  stage: 'install' | 'setup' | 'authorize';
+  url?: string;
+  qr?: string;
+}
+
+export interface OperationEntry {
+  id: string; action: string; project: string; target: string; at: number; caller: string;
+  status: string; restorable: boolean; restoreUncertain?: boolean; parent?: string;
+}
+export async function operationHistory<T = unknown>(request: {
+  action: 'list' | 'preview' | 'export-file' | 'restore' | 'remove';
+  id?: string; project?: string; status?: string; search?: string; page?: number; token?: string; confirmed?: boolean;
+}): Promise<T> {
+  if (!isTauriRuntime()) throw new Error('请在桌面端查看本机操作记录。');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return JSON.parse(await invoke<string>('manage_operation_history', { request: JSON.stringify(request) }));
+}
+export async function revealHistoryExport(path: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('reveal_history_export', { path });
+}
 
 export interface FeishuSessionState {
   loggedIn: boolean;
+  cliInstalled?: boolean;
+  cliInstallation?: { source: 'managed' | 'npm' | 'external'; executable: string } | null;
+  error?: string;
   authMode?: 'lark-cli' | 'self-built' | 'oauth-qr';
   userName?: string;
   appId?: string;
@@ -975,26 +953,42 @@ export async function getFeishuSessionStatus(): Promise<FeishuSessionState> {
       return {
         loggedIn: Boolean(parsed.loggedIn),
         authMode: parsed.authMode ?? undefined,
+        cliInstalled: parsed.cliInstalled,
+        cliInstallation: parsed.cliInstallation,
+        error: parsed.error ?? undefined,
         userName: parsed.userName ?? undefined,
         appId: parsed.appId ?? undefined,
       };
-    } catch {
-      // ignore
+    } catch (error) {
+      return { loggedIn: false, error: String(error) };
     }
   }
-  return { loggedIn: false };
+  return { loggedIn: false, error: '请在 Quiteer Loom 桌面端管理飞书连接。' };
+}
+
+export async function manageFeishuCli(request: { action: 'install' } | { action: 'uninstall'; expected: string }): Promise<{ removed?: boolean; executable?: string }> {
+  if (!isTauriRuntime()) throw new Error('请在 Quiteer Loom 桌面端管理飞书 CLI。');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return JSON.parse(await invoke<string>('manage_feishu_cli', {
+    action: request.action,
+    confirmed: request.action === 'uninstall',
+    expected: request.action === 'uninstall' ? request.expected : null,
+  }));
 }
 
 export async function startRealFeishuQrLogin(opts?: {
   mode?: 'self-built' | 'oauth';
   appId?: string;
   appSecret?: string;
+  onProgress?: (progress: FeishuProgress) => void;
 }): Promise<FeishuSessionState> {
   if (!isTauriRuntime()) {
     throw new Error('飞书连接配置需在桌面端运行时执行');
   }
-  const { invoke } = await import('@tauri-apps/api/core');
+  const { Channel, invoke } = await import('@tauri-apps/api/core');
+  const progress = new Channel<string>(line => opts?.onProgress?.(JSON.parse(line)));
   const raw = await invoke<string>('start_feishu_qr_login', {
+    progress,
     mode: opts?.mode ?? null,
     appId: opts?.appId ?? null,
     appSecret: opts?.appSecret ?? null,
@@ -1016,6 +1010,43 @@ export async function startRealFeishuQrLogin(opts?: {
   };
 }
 
+export interface FeishuField {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'select' | 'multi' | 'date' | 'checkbox' | 'cell' | 'readonly';
+  options?: string[];
+}
+
+export interface FeishuRow {
+  id: string;
+  values: Record<string, unknown>;
+  stamp?: string;
+}
+
+export interface FeishuTable {
+  kind: 'bitable' | 'sheets';
+  id: string;
+  title: string;
+  fields: FeishuField[];
+  rows: FeishuRow[];
+}
+
+async function feishuTableCall(action: string, url: string, payload: object, confirmed = false, projectRoot?: string): Promise<string> {
+  if (!isTauriRuntime()) throw new Error('请在 Quiteer Loom 桌面端打开飞书表格。');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('feishu_table', { action, url, payload: JSON.stringify(payload), confirmed, projectRoot: projectRoot || null });
+}
+
+export async function listFeishuRows(url: string, projectRoot?: string): Promise<FeishuTable> {
+  return JSON.parse(await feishuTableCall('list', url, {}, false, projectRoot));
+}
+
+export async function writeFeishuRow(action: 'create' | 'update' | 'delete', url: string, payload: {
+  tableId: string; id?: string; fields?: Record<string, unknown>; stamp?: string;
+}, confirmed = false, projectRoot?: string): Promise<void> {
+  await feishuTableCall(action, url, payload, confirmed, projectRoot);
+}
+
 export async function logoutFeishu(): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke<string>('logout_feishu_session');
@@ -1031,27 +1062,38 @@ export interface DbStats {
   todosCount: number;
 }
 
+const pendingSettingPrefix = 'quiteer-loom:pending-setting:';
+let settingWrites = Promise.resolve();
 export async function dbGetAllSettings(): Promise<Record<string, string>> {
-  if (!isTauriRuntime()) return {};
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return JSON.parse(await invoke<string>('db_get_all_settings')) as Record<string, string>;
-  } catch {
-    return {};
+  await settingWrites;
+  const invoke = getTauriInvoke();
+  const saved: Record<string,string> = invoke ? JSON.parse(await invoke<string>('db_get_all_settings')) : {};
+  for (const storageKey of Object.keys(localStorage)) {
+    if (!storageKey.startsWith(pendingSettingPrefix)) continue;
+    const key = storageKey.slice(pendingSettingPrefix.length);
+    const value = localStorage.getItem(storageKey);
+    if (value !== null) {
+      saved[key] = value;
+      if (invoke) await dbSetSetting(key, value);
+    }
   }
+  return saved;
 }
 
-export async function dbSetSetting(key: string, value: string): Promise<void> {
-  if (!isTauriRuntime()) return;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
+export function dbSetSetting(key: string, value: string): Promise<void> {
+  const storageKey = pendingSettingPrefix + key;
+  localStorage.setItem(storageKey, value);
+  const invoke = getTauriInvoke();
+  if (!invoke) return Promise.resolve();
+  const write = settingWrites.then(async () => {
     await invoke<void>('db_set_setting', { key, value });
-  } catch {
-    // ignore
-  }
+    if (localStorage.getItem(storageKey) === value) localStorage.removeItem(storageKey);
+  });
+  settingWrites = write.catch(() => {});
+  return write;
 }
 
-export async function dbSyncTelemetry(projectRoot: string, events: TelemetryEvent[]): Promise<void> {
+export async function dbSyncTelemetry(projectRoot: string, events: ActivityEvent[]): Promise<void> {
   if (!isTauriRuntime() || !events.length) return;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -1061,7 +1103,7 @@ export async function dbSyncTelemetry(projectRoot: string, events: TelemetryEven
   }
 }
 
-export async function dbQueryTelemetryHistory(projectRoot?: string, limit = 100): Promise<TelemetryEvent[]> {
+export async function dbQueryTelemetryHistory(projectRoot?: string, limit = 100): Promise<ActivityEvent[]> {
   if (!isTauriRuntime()) return [];
   try {
     const { invoke } = await import('@tauri-apps/api/core');

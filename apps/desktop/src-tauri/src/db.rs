@@ -104,30 +104,6 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("初始化 SQLite 表结构失败: {}", e))
 }
 
-pub fn get_setting(key: &str) -> Result<Option<String>, String> {
-    let conn = open_db()?;
-    let mut stmt = conn
-        .prepare("SELECT value FROM app_settings WHERE key = ?1")
-        .map_err(|e| e.to_string())?;
-    let mut rows = stmt.query(params![key]).map_err(|e| e.to_string())?;
-    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
-        let val: String = row.get(0).map_err(|e| e.to_string())?;
-        return Ok(Some(val));
-    }
-    Ok(None)
-}
-
-pub fn set_setting(key: &str, value: &str) -> Result<(), String> {
-    let conn = open_db()?;
-    conn.execute(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        params![key, value, now_iso_secs()],
-    )
-    .map_err(|e| format!("写入设置失败: {}", e))?;
-    Ok(())
-}
-
 pub fn get_all_settings_json() -> Result<String, String> {
     let conn = open_db()?;
     let mut stmt = conn
@@ -141,50 +117,6 @@ pub fn get_all_settings_json() -> Result<String, String> {
         pairs.push(format!("{}:{}", escape_json_string(&k), escape_json_string(&v)));
     }
     Ok(format!("{{{}}}", pairs.join(",")))
-}
-
-/// 将 workspaces JSON 数组同步写入 SQLite `workspaces` 表
-pub fn sync_workspaces_json(json_str: &str) -> Result<(), String> {
-    let parsed = parse_json(json_str).map_err(|e| format!("解析工作区 JSON 失败: {}", e))?;
-    let items = match parsed {
-        JsonValue::Array(arr) => arr,
-        _ => return Err("workspaces JSON 必须是数组".to_string()),
-    };
-    let mut conn = open_db()?;
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM workspaces", []).map_err(|e| e.to_string())?;
-    let ts = now_iso_secs();
-    for (idx, item) in items.iter().enumerate() {
-        let id = item.get("id").and_then(JsonValue::as_str).unwrap_or("");
-        let name = item.get("name").and_then(JsonValue::as_str).unwrap_or("");
-        let path = item.get("path").and_then(JsonValue::as_str).unwrap_or("");
-        if id.is_empty() || path.is_empty() {
-            continue;
-        }
-        let folders_vec: Vec<String> = item
-            .get("folders")
-            .and_then(JsonValue::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(JsonValue::as_str)
-                    .map(|s| escape_json_string(s))
-                    .collect()
-            })
-            .unwrap_or_else(|| vec![escape_json_string(path)]);
-        let folders_json = format!("[{}]", folders_vec.join(","));
-
-        let sources_json = serialize_json_value(
-            item.get("sources").unwrap_or(&JsonValue::Array(Vec::new())),
-        );
-
-        tx.execute(
-            "INSERT INTO workspaces (id, name, primary_path, folders_json, sources_json, sort_order, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, name, path, folders_json, sources_json, idx as i64, ts],
-        )
-        .map_err(|e| format!("写入工作区到 SQLite 失败: {}", e))?;
-    }
-    tx.commit().map_err(|e| e.to_string())
 }
 
 pub fn load_workspaces_json() -> Result<String, String> {
@@ -359,13 +291,24 @@ pub fn get_db_stats_json() -> Result<String, String> {
         conn.query_row(&format!("SELECT COUNT(*) FROM {}", table), [], |r| r.get(0))
             .unwrap_or(0)
     };
+    let document_count = |file: &str, legacy: &str| -> Result<i64, String> {
+        match fs::read_to_string(path.with_file_name(file)) {
+            Ok(raw) => match parse_json(&raw)? {
+                JsonValue::Array(items) => Ok(items.len() as i64),
+                JsonValue::Object(items) => Ok(items.len() as i64),
+                _ => Err(format!("数据格式错误 {}", file)),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(count_of(legacy)),
+            Err(e) => Err(e.to_string()),
+        }
+    };
     let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     Ok(format!(
         r#"{{"path":{},"sizeBytes":{},"settingsCount":{},"workspacesCount":{},"telemetryCount":{},"runtimeLogsCount":{},"todosCount":{}}}"#,
         escape_json_string(&path.to_string_lossy()),
         size_bytes,
-        count_of("app_settings"),
-        count_of("workspaces"),
+        document_count("preferences.json", "app_settings")?,
+        document_count("workspaces.json", "workspaces")?,
         count_of("telemetry_events"),
         count_of("runtime_logs"),
         count_of("todos"),

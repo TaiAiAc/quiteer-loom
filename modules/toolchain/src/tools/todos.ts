@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
 export type TodoPriority = 'high' | 'normal';
 export type TodoStatus = 'pending' | 'in-progress' | 'done';
@@ -62,7 +63,7 @@ function resolveTodoWorkspace(workspace: ShadowWorkspace): ShadowWorkspace {
       path?: string;
       folders?: string[];
     }>;
-    if (!Array.isArray(raw)) return workspace;
+    if (!Array.isArray(raw)) throw new Error('工作区配置格式无效。');
     const target = normalizeFsPath(workspace.paths.projectRoot);
     for (const ws of raw) {
       if (!ws?.path) continue;
@@ -72,8 +73,8 @@ function resolveTodoWorkspace(workspace: ShadowWorkspace): ShadowWorkspace {
         return new ShadowWorkspace(ws.path, path.dirname(workspace.paths.rootDir));
       }
     }
-  } catch {
-    // ignore registry parse errors and fall back to current workspace
+  } catch (cause) {
+    throw new Error('读取工作区配置失败，无法确定待办所属项目。', { cause });
   }
   return workspace;
 }
@@ -135,23 +136,24 @@ function readTodoStore(workspace: ShadowWorkspace): TodoStoreFile {
     }
     if (parsed && typeof parsed === 'object') {
       const obj = parsed as { nextSeq?: unknown; items?: unknown };
-      const items = Array.isArray(obj.items) ? (obj.items as WorkspaceTodo[]) : [];
+      if (!Array.isArray(obj.items)) throw new Error('待办列表格式无效。');
+      const items = obj.items as WorkspaceTodo[];
       const persistedNext = Number.isInteger(obj.nextSeq) ? Number(obj.nextSeq) : 1;
       return { nextSeq: Math.max(1, persistedNext, maxTodoSeq(items) + 1), items };
     }
-  } catch {
-    // fallback below
+  } catch (error) {
+    throw new Error('读取待办数据失败，请检查本地存储。', { cause: error });
   }
-  return { nextSeq: 1, items: [] };
+  throw new Error('待办数据格式异常。');
 }
 
-function saveTodoStore(workspace: ShadowWorkspace, store: TodoStoreFile): void {
-  workspace.ensureInitialized();
+function saveTodoStore(workspace: ShadowWorkspace, before: TodoStoreFile, store: TodoStoreFile, action: string, id: string): void {
+  const actual = resolveTodoWorkspace(workspace);
   const normalized: TodoStoreFile = {
     nextSeq: Math.max(1, store.nextSeq, maxTodoSeq(store.items) + 1),
     items: store.items,
   };
-  fs.writeFileSync(todosFilePath(workspace), JSON.stringify(normalized, null, 2) + '\n', 'utf8');
+  saveDocument(projectContext(actual.paths.projectRoot, path.dirname(actual.paths.rootDir)), 'todos', before, normalized, action, id);
 }
 
 function materializeTodoAttachments(
@@ -218,6 +220,7 @@ export function addWorkspaceTodo(
 ): WorkspaceTodo {
   const store = readTodoStore(workspace);
   const assignedSeq = store.nextSeq;
+  const before = structuredClone(store);
   store.nextSeq = assignedSeq + 1;
 
   const attachments = materializeTodoAttachments(workspace, input.attachments);
@@ -235,7 +238,7 @@ export function addWorkspaceTodo(
   };
 
   store.items.unshift(todo);
-  saveTodoStore(workspace, store);
+  saveTodoStore(workspace, before, store, '新增待办', todo.id);
   return todo;
 }
 
@@ -246,12 +249,13 @@ export function updateWorkspaceTodoStatus(
 ): WorkspaceTodo {
   const store = readTodoStore(workspace);
   const target = store.items.find((t) => t.id.toLowerCase() === id.trim().toLowerCase());
+  const before = structuredClone(store);
   if (!target) {
     throw new Error(`Todo not found or already deleted: ${id}`);
   }
   target.status = status;
   target.completedAt = status === 'done' ? new Date().toISOString() : undefined;
-  saveTodoStore(workspace, store);
+  saveTodoStore(workspace, before, store, '更新待办状态', id);
   return target;
 }
 
@@ -270,6 +274,7 @@ export function editWorkspaceTodo(
 ): WorkspaceTodo {
   const store = readTodoStore(workspace);
   const target = store.items.find((t) => t.id.toLowerCase() === input.id.trim().toLowerCase());
+  const before = structuredClone(store);
   if (!target) throw new Error(`Todo not found or already deleted: ${input.id}`);
   if (typeof input.title === 'string' && input.title.trim()) target.title = input.title.trim();
   if (typeof input.contentHtml === 'string') {
@@ -293,16 +298,17 @@ export function editWorkspaceTodo(
     target.status = input.status;
     target.completedAt = input.status === 'done' ? new Date().toISOString() : undefined;
   }
-  saveTodoStore(workspace, store);
+  saveTodoStore(workspace, before, store, '编辑待办', input.id);
   return target;
 }
 
 export function deleteWorkspaceTodo(workspace: ShadowWorkspace, id: string): WorkspaceTodo[] {
   const store = readTodoStore(workspace);
+  const before = structuredClone(store);
   store.items = store.items.filter(
     (t) => t.id.toLowerCase() !== id.trim().toLowerCase(),
   );
-  saveTodoStore(workspace, store);
+  saveTodoStore(workspace, before, store, '删除待办', id);
   return store.items;
 }
 

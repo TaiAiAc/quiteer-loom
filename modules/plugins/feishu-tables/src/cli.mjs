@@ -3,33 +3,21 @@ import {
   clearSecrets,
   getTenantAccessToken,
   readSecrets,
-  resolveAccessToken,
   runInteractiveOAuthLogin,
   SECRETS_PATH,
   writeSecrets,
 } from './auth.mjs';
-import {
-  downloadFeishuMedia,
-  fetchBitableRecords,
-  fetchSpreadsheetRows,
-  parseFeishuTableUrl,
-  updateBitableRecord,
-} from './feishu-client.mjs';
-import {
-  downloadMediaViaLarkCli,
-  fetchBitableRecordsViaLarkCli,
-  fetchSpreadsheetRowsViaLarkCli,
-  getLarkCliStatus,
-  isLarkCliAvailable,
-  loginWithLarkCli,
-  logoutLarkCli,
-  updateBitableRecordViaLarkCli,
-} from './lark-cli-adapter.mjs';
+import fs from 'node:fs';
+import { createTableRequest, downloadMedia, tableOperation } from './feishu-client.mjs';
+import { getLarkCliStatus, loginWithLarkCli, logoutLarkCli } from './lark-cli-adapter.mjs';
+import { ensureLarkCli, getCliInstallation, uninstallLarkCli } from './install-lark-cli.mjs';
 import { materializeTableArchive } from './materializer.mjs';
+import { projectContext, traceOperation } from '../../../toolchain/runtime/operation-history.mjs';
+import { writeTrackedRecord } from './record-history.mjs';
 
 function parseArgs(argv) {
   const cmd = argv[0] || 'help';
-  const opts = { cmd, mode: 'self-built', maxVersions: 5, project: process.cwd() };
+  const opts = { cmd, project: process.cwd() };
   for (let i = 1; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i];
@@ -45,6 +33,15 @@ function parseArgs(argv) {
     else if (a === '--status-field' && argv[i + 1]) opts.statusField = argv[++i];
     else if (a === '--note' && argv[i + 1]) opts.note = argv[++i];
     else if (a === '--note-field' && argv[i + 1]) opts.noteField = argv[++i];
+    else if (a === '--progress') opts.progress = true;
+    else if (a === '--yes') opts.confirm = true;
+    else if (a === '--expected-cli') {
+      if (!argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error('请提供已确认的飞书 CLI 安装路径。');
+      opts.expectedCli = argv[++i];
+    }
+    else if (a === '--input' && argv[i + 1]) opts.input = argv[++i];
+    else if (a === '--fields' && argv[i + 1]) opts.fields = argv[++i];
+    else if (a === '--stamp' && argv[i + 1]) opts.stamp = argv[++i];
     else if (a === '--max-versions' && argv[i + 1]) opts.maxVersions = Number(argv[++i]) || 5;
   }
   return opts;
@@ -60,7 +57,9 @@ function flattenFieldValue(val, rowIndex, pendingAttachments) {
     for (const item of val) {
       if (item && typeof item === 'object' && item.file_token) {
         const name = item.name || `row-${rowIndex + 1}-${item.file_token.slice(0, 6)}.png`;
-        pendingAttachments.push({ fileToken: item.file_token, filename: name, rowRef: rowIndex + 1 });
+        let extra;
+        if (URL.canParse(item.url)) extra = new URL(item.url).searchParams.get('extra');
+        pendingAttachments.push({ fileToken: item.file_token, filename: name, rowRef: rowIndex + 1, extra });
         texts.push(`[截图:${name}]`);
       } else if (item && typeof item === 'object' && item.text) {
         texts.push(item.text);
@@ -76,28 +75,35 @@ function flattenFieldValue(val, rowIndex, pendingAttachments) {
   return JSON.stringify(val);
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+async function main(opts) {
 
-  if (opts.cmd === 'qr-login') {
-    if (await isLarkCliAvailable()) {
-      const res = await loginWithLarkCli();
-      console.log(JSON.stringify(res));
-      return;
-    }
-    const res = await runInteractiveOAuthLogin({
-      appId: opts.appId,
-      appSecret: opts.appSecret,
-      openBrowser: true,
-    });
-    console.log(JSON.stringify(res));
+  if (opts.cmd === 'install') {
+    console.log(JSON.stringify({ executable: await ensureLarkCli() }));
+    return;
+  }
+  if (opts.cmd === 'uninstall') {
+    console.log(JSON.stringify(await uninstallLarkCli({ confirmed: opts.confirm, expected: opts.expectedCli })));
+    return;
+  }
+  if (opts.cmd === 'qr-login' || (opts.cmd === 'login' && !opts.mode && !opts.appId && !opts.appSecret)) {
+    const progress = event => {
+      if (opts.progress) console.log(JSON.stringify(event));
+      else if (event.url && !event.qr) console.error(event.url);
+    };
+    const session = await loginWithLarkCli({ progress, openBrowser: !opts.progress });
+    // Record the chosen identity without duplicating tokens managed by the official CLI.
+    writeSecrets({ authMode: 'lark-cli' });
+    console.log(JSON.stringify(session));
     return;
   }
 
   if (opts.cmd === 'auth-status') {
-    const larkStatus = await getLarkCliStatus();
+    const cliInstallation = await getCliInstallation();
+    const larkStatus = await getLarkCliStatus().catch(error => ({
+      loggedIn: false, cliInstalled: Boolean(cliInstallation), error: error.message,
+    }));
     if (larkStatus?.loggedIn) {
-      console.log(JSON.stringify(larkStatus));
+      console.log(JSON.stringify({ ...larkStatus, cliInstallation }));
       return;
     }
     const s = readSecrets();
@@ -107,6 +113,10 @@ async function main() {
     console.log(
       JSON.stringify({
         loggedIn,
+        cliInstalled: larkStatus.cliInstalled,
+        cliInstallation,
+        error: larkStatus.error,
+        configured: larkStatus.configured,
         authMode: loggedIn ? (selfBuiltValid ? 'self-built' : 'oauth-qr') : null,
         userName: loggedIn ? (selfBuiltValid ? '飞书自建应用' : s.userName || '飞书用户') : null,
         appId: s.appId || null,
@@ -128,8 +138,7 @@ async function main() {
     const appId = opts.appId || saved.appId || process.env.QUITEER_FEISHU_APP_ID || '';
     const appSecret = opts.appSecret || saved.appSecret || process.env.QUITEER_FEISHU_APP_SECRET || '';
     if (!appId || !appSecret) {
-      console.error('请填写飞书应用的 App ID 与 App Secret');
-      process.exit(1);
+      throw new Error('请填写飞书应用的 App ID 与 App Secret');
     }
     if (opts.mode === 'oauth') {
       const res = await runInteractiveOAuthLogin({ appId, appSecret, openBrowser: true });
@@ -142,53 +151,38 @@ async function main() {
     return;
   }
 
+  if (['list', 'create', 'update', 'delete'].includes(opts.cmd)) {
+    if (!opts.url) throw new Error('请提供 --url <飞书表格链接>。');
+    const input = opts.input === '-' ? JSON.parse(fs.readFileSync(0, 'utf8')) : {
+      id: opts.recordId, fields: opts.fields ? JSON.parse(opts.fields) : undefined, stamp: opts.stamp,
+    };
+    if (opts.cmd === 'delete') input.confirm = opts.confirm === true;
+    const result = opts.cmd === 'list' ? await tableOperation(await createTableRequest(), opts.url)
+      : await writeTrackedRecord(projectContext(opts.project), opts.url, opts.cmd, input);
+    console.log(JSON.stringify(result ?? {}));
+    return;
+  }
+
   if (opts.cmd === 'pull') {
-    if (!opts.url) {
-      console.error('用法: quiteer-feishu-tables pull --url <飞书表格链接> --project <项目目录> [--task-id FEISHU-TABLE]');
-      process.exit(1);
-    }
-
-    const larkStatus = await getLarkCliStatus();
-    const useLarkCli = Boolean(larkStatus?.loggedIn);
-    const token = useLarkCli ? null : await resolveAccessToken();
-    const parsed = parseFeishuTableUrl(opts.url);
-    const rows = [];
+    const request = await createTableRequest();
+    const table = await tableOperation(request, opts.url);
     const pendingAttachments = [];
-
-    if (parsed.kind === 'bitable') {
-      const { tableId, records } = useLarkCli
-        ? await fetchBitableRecordsViaLarkCli(parsed)
-        : await fetchBitableRecords(token, parsed);
-      records.forEach((rec, idx) => {
-        const flat = rec.record_id ? { record_id: rec.record_id } : {};
-        for (const [k, v] of Object.entries(rec.fields || {})) {
-          flat[k] = flattenFieldValue(v, idx, pendingAttachments);
-        }
-        rows.push(flat);
+    const labels = table.fields.map(f => table.kind === 'sheets' && table.fields.some(other => other.key !== f.key && other.label === f.label)
+      ? `${f.label} (${f.key})` : f.label);
+    const rows = table.rows.map((row, i) => {
+      const flat = Object.create(null);
+      if (table.kind === 'bitable') flat.record_id = row.id;
+      table.fields.forEach((f, n) => {
+        const key = labels[n] === 'record_id' && table.kind === 'bitable' ? 'record_id (字段)' : labels[n];
+        flat[key] = flattenFieldValue(row.values[f.key], i, pendingAttachments);
       });
-      opts.taskId = opts.taskId || `FEISHU-${tableId.slice(0, 8)}`;
-    } else {
-      const { sheetTitle, headers, rows: rawRows } = useLarkCli
-        ? await fetchSpreadsheetRowsViaLarkCli(parsed)
-        : await fetchSpreadsheetRows(token, parsed);
-      for (const r of rawRows) {
-        const obj = {};
-        headers.forEach((h, idx) => {
-          if (h) obj[String(h)] = r[idx] ?? '';
-        });
-        rows.push(obj);
-      }
-      opts.title = opts.title || sheetTitle;
-      opts.taskId = opts.taskId || `SHEET-${parsed.spreadsheetToken.slice(0, 8)}`;
-    }
-
+      return flat;
+    });
+    opts.taskId ||= table.kind === 'bitable' ? 'FEISHU-' + table.id.slice(0, 8) : 'SHEET-' + table.id.slice(0, 8);
     const attachments = [];
     for (const att of pendingAttachments) {
       try {
-        const buffer = useLarkCli
-          ? await downloadMediaViaLarkCli(att.fileToken)
-          : await downloadFeishuMedia(token, att.fileToken);
-        attachments.push({ filename: att.filename, rowRef: att.rowRef, buffer });
+        attachments.push({ ...att, buffer: await downloadMedia(request, att) });
       } catch (err) {
         console.warn(`跳过下载失败附件 ${att.filename}: ${err.message}`);
       }
@@ -197,10 +191,14 @@ async function main() {
     const res = materializeTableArchive({
       projectRoot: opts.project,
       taskId: opts.taskId,
-      title: opts.title || opts.taskId,
+      title: opts.title || table.title || opts.taskId,
       releaseVersion: opts.releaseVersion || 'unassigned',
       sourceUrl: opts.url,
       rows,
+      columns: labels,
+      recordKeys: table.rows.map(row => row.id),
+      kind: table.kind,
+      sourceKey: table.sourceKey,
       attachments,
       maxVersions: opts.maxVersions,
     });
@@ -213,48 +211,37 @@ async function main() {
 
   if (opts.cmd === 'report-back') {
     if (!opts.url || !opts.recordId || (!opts.status && !opts.note)) {
-      console.error(
+      throw new Error(
         '用法: quiteer-feishu-tables report-back --url <飞书多维表格URL> --record-id <rec_xxx> --status <状态> [--note <备注>] [--status-field 状态] [--note-field 备注]',
       );
-      process.exit(1);
     }
-    const larkStatus = await getLarkCliStatus();
-    const useLarkCli = Boolean(larkStatus?.loggedIn);
-    const token = useLarkCli ? null : await resolveAccessToken();
-    const parsed = parseFeishuTableUrl(opts.url);
-    if (parsed.kind !== 'bitable') {
-      throw new Error('目前回填状态仅支持飞书多维表格（/base/ URL）');
-    }
-    const fields = {};
+    const fields = Object.create(null);
     if (opts.status) fields[opts.statusField || '状态'] = opts.status;
     if (opts.note) fields[opts.noteField || '备注'] = opts.note;
-    if (useLarkCli) {
-      await updateBitableRecordViaLarkCli({
-        appToken: parsed.appToken,
-        tableId: parsed.tableId,
-        recordId: opts.recordId,
-        fields,
-      });
-    } else {
-      await updateBitableRecord(token, {
-        appToken: parsed.appToken,
-        tableId: parsed.tableId,
-        recordId: opts.recordId,
-        fields,
-      });
-    }
+    await writeTrackedRecord(projectContext(opts.project), opts.url, 'update', { id: opts.recordId, fields }, { label: '回填飞书记录' });
     console.log(`OK: 已回填 ${opts.recordId} (${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(', ')})`);
     return;
   }
 
-  console.log(`quiteer-plugin-feishu-tables (Quiteer Loom 独立外部插件)
+  console.log(`quiteer-plugin-feishu-tables (Quiteer Loom 内置飞书插件)
 用法:
+  install / qr-login / auth-status / logout  安装 CLI、绑定、查看状态或退出
+  uninstall --yes                          卸载工作台或全局 npm 安装的飞书 CLI
+  list / create / update / delete --url <链接> [--record-id <记录或行号>] [--fields <JSON>] [--stamp <行标记>] [--yes]
   login  --app-id <ID> --app-secret <SECRET> [--mode self-built|oauth]   保存凭据（默认自建应用）
   pull        --url <飞书表格URL> --project <项目目录> [--release v2.4.0] [--task-id <ID>]       拉取表格、下载截图并版本化归档
   report-back --url <飞书多维表格URL> --record-id <rec_xxx> --status <状态> [--note <备注>]      回填飞书多维表格状态与备注`);
 }
 
-main().catch((err) => {
+async function dispatch() {
+  const opts = parseArgs(process.argv.slice(2));
+  const labels = { install: '安装飞书 CLI', uninstall: '卸载飞书 CLI', login: '绑定飞书账号', 'qr-login': '绑定飞书账号',
+    logout: '退出飞书账号', pull: '拉取飞书表格', list: '查看飞书表格' };
+  if (!Object.hasOwn(labels, opts.cmd)) return main(opts);
+  const ctx = ['pull', 'list'].includes(opts.cmd) ? projectContext(opts.project) : projectContext();
+  return traceOperation(ctx, labels[opts.cmd], opts.taskId, () => main(opts));
+}
+dispatch().catch((err) => {
   console.error(`[feishu-tables] ${err.message}`);
   process.exit(1);
 });
