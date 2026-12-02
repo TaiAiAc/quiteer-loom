@@ -1,31 +1,34 @@
-# 4 端接入、集成开关与外部插件
+# 让 Agent 读到刚创建的待办
 
-## 1. 支持的 4 端配置路径（全部写入用户全局目录，0 污染宿主仓库）
+用自己能核对的记录验证接入。例如在临时项目中添加「验收登录页」，记住编号，再让 AI 工具从 Loom 读回来。这样能分别验证客户端登记、MCP 启动以及项目绑定三件事。
 
-| AI 工具 | 全局配置路径 | 接入形态 |
-| :--- | :--- | :--- |
-| **OpenAI Codex** | `~/.codex/config.toml`、`~/.codex/hooks.json` | TOML MCP Server + `apply_patch` PostToolUse Hook |
-| **Google Antigravity** | `~/.gemini/config/mcp_config.json`、`~/.gemini/config/hooks.json` | JSON MCP Server + Hook |
-| **Claude Code** | `~/.claude/settings.json` | JSON MCP Server + `Edit|Write|MultiEdit` PostToolUse Hook |
-| **Cursor** | `~/.cursor/mcp.json` | JSON MCP Server |
+## 选择客户端和项目
 
-## 2. 10 项集成能力开关（默认全部开启，可按需自由关闭）
+先在桌面工作台连接目标项目，打开「接入 → AI 工具」，选自己正在使用的客户端，查看生成的命令和项目路径。v0.3.0 提供 Codex、Claude Code、Cursor 和 Antigravity 的接入配置。已经维护个人配置的用户可以复制 Loom 对应的段落，合入客户端已有设置。
 
-在「一键接入 AI 工具」中关闭任意内置能力，生成配置会自动给 `shadow-mcp` 附带 `--disable=<列表>`；关闭外部 MCP/Skill 则直接从配置中移除：
+用 CLI 生成整份配置时，一次只选一个客户端。下面的例子会改动当前用户的 Codex 配置；已有文件会在覆盖前生成同目录备份。`--no-rules` 跳过规则文件同步。
 
-1. **影子实时诊断**（核心：`oxlint` + TS 7.1 / `vue-tsc`）
-2. **Rust 读目录与骨架**（`shadow-check map` / `skim`）
-3. **IPC 桥与影响面分析**（`check_ipc_bridge` / `get_file_impact`）
-4. **工作区待办队列**（富文本/贴图待办 + 0 报错提醒）
-5. **零侵入 Git 快照**（`refs/quiteer-snapshots/*`）
-6. **外部插件与任务包**（插件发现与版本归档）
-7. **Chrome DevTools MCP**（`npx -y chrome-devtools-mcp@latest`）
-8. **Modern Web Guidance**（`npx skills add GoogleChrome/modern-web-guidance -g -y`）
-9. **Windows 桌面操控（Windows-MCP）**（`uvx windows-mcp serve`，基于 Windows UIA 无障碍树）
-10. **macOS 桌面操控（Peekaboo）**（`npx -y @steipete/peekaboo mcp`，24 个原生 macOS 无障碍与截图工具）
+```sh
+shadow-check setup codex --project . --no-rules
+```
 
-## 3. 外部插件目录规范
+| 客户端 | v0.3.0 的 CLI 写入位置 | 验证位置 |
+| --- | --- | --- |
+| Codex | `~/.codex/config.toml` 和 `hooks.json` | 新开会话，在 MCP 列表中检查 `shadow-toolchain` |
+| Claude Code | `~/.claude/mcp.json` 和 `settings.json` | 在客户端查看已加载的 MCP。若该版本要求单独登记服务器，使用工作台给出的命令和参数 |
+| Cursor | `~/.cursor/mcp.json` 和 `hooks.json` | 在 MCP 设置中刷新，检查 Loom 工具是否可用 |
+| Antigravity | `~/.gemini/config/mcp_config.json` 和 `hooks.json` | 重载客户端后查看 MCP 工具及其项目路径 |
 
-- 插件存放路径：`~/.config/quiteer-loom/plugins/<plugin-id>/`
-- 密钥隔离路径：`~/.config/quiteer-loom/secrets/`（`0600`）
-- 每个插件提供 `manifest.json`（声明 `id`、`entry`、`commands.pull`、`commands.reportBack` 等），由守护进程按需拉起执行。随仓附带的独立插件 `quiteer-plugin-feishu-tables` 已完整实现飞书多维表格/电子表格拉取、去重归档与状态回填。
+## 完成第一轮验收
+
+1. 在刚登记的项目里开一个新 Agent 会话。输入：「请调用 Loom 的 `list_todos`，告诉我哪一条的标题是『验收登录页』，带上编号。」
+2. 展开工具调用记录，核对返回的编号和标题。再在终端运行 `shadow-check todo --strict --project .` 作对照。切换到其他项目时先核对生成参数中的 `--project`。
+3. 确认两边一致后，可以让 Agent 把这条临时待办标为完成，再从桌面刷新。「已完成」应出现在同一个项目的同一个编号上。
+
+**工具出现但调用超时**时，先做本机健康检查。**能读到待办但内容不对**时，先核对项目路径。两种情况的调查方向不同。[按症状排错](./troubleshooting)
+
+## Hooks 在哪一步工作
+
+`SessionStart` 对应 `bootstrap`，负责探测或启动 daemon 并提供简短上下文。写入前的 `guard` 检查目标路径是否被另一会话占用；写入后可用 `--fresh` 检查受影响文件。Hook 能否执行还取决于客户端支持的事件、匹配的工具名和本机信任设置。MCP 独立于这些事件，可以从会话中显式调用。
+
+[CLI 配置生成实现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/crates/shadow-check/src/admin_ops.rs) · [自动接入和 DeepSeek 的候选版本](../reference/preview)

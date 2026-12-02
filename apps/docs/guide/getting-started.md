@@ -1,41 +1,63 @@
-# 产品定位与零侵入红线
+# 安装并连接第一个项目
 
-Quiteer Loom 不是另一个接管编码的 AI 编辑器，而是**纯被 Harness（OpenAI Codex、Google Antigravity、Claude Code、Cursor）调用的底层工具链与人类可观测驾驶舱**。
+在桌面新建一条待办，再从终端读到相同的标题和编号，就完成了第一次连接验收。这个练习在一个空 Git 仓就能做，运行类型检查和构建时再换到已经安装依赖的 Vue 或 TypeScript 项目。
 
-## 分工边界（实事求是）
+## 选择安装包
 
-| 角色 | 入口 | 职责范围 |
-| :--- | :--- | :--- |
-| **AI Harness（Codex / 反重力等）** | Rust CLI (`shadow-check`) + MCP (`shadow-mcp`) | 获取极简诊断、项目上下文、仓库地图与源码骨架、IPC 桥校验、文件影响面、拉取并回填外部任务、读写工作区待办、创建安全快照 |
-| **人类开发者（Quiteer）** | Tauri 2 + Vue 3 桌面工作台（托盘常驻） | 实时观察 Agent 调用轨迹与死循环预警、预配置外部数据源与密钥、浏览/分块任务包、在独立 Tiptap 弹窗录入富文本/贴图待办、清理僵尸进程与端口 |
+先安装桌面版。安装包中带有 `shadow-check` 和它需要的守护进程、Node 运行时及工具资源。单独下载的 CLI 压缩包适合把命令加入终端，完整的后台功能还需要桌面资源或已安装的工具链。 [官方发行页](https://github.com/TaiAiAc/quiteer-loom/releases/latest)
 
-## 三条硬红线（对应源码实现）
+| 系统 | 在发布页选择 | 第一次打开 |
+| --- | --- | --- |
+| macOS | Apple 芯片选 `aarch64.dmg`，Intel 芯片选 `x64.dmg` | 将应用拖到「应用程序」，从那里启动 |
+| Windows x64 | `x64-setup.exe` 或 `x64_en-US.msi` | 安装完成后从开始菜单打开 Quiteer Loom |
+| Linux x64 | Debian/Ubuntu 选 `amd64.deb`，RPM 系选 `.x86_64.rpm`，单文件运行可选 `.AppImage` | AppImage 需有执行权限，构建和开发服务在 Linux 上还需要可工作的 `bwrap` |
 
-1. **宿主仓库 100% 零侵入**：`ShadowWorkspace`（`modules/toolchain/src/workspace/shadow-workspace.ts`）以宿主路径 SHA-256 前 16 位作为隔离目录 `~/.cache/shadow-toolchain/<project-hash>/`，派生配置、任务包、待办、图片池全写在这里。
-2. **绝不绑架 Harness 进程**：不包装或劫持 Codex / Antigravity 终端，所有交互严格通过标准 PostToolUse Hook、CLI 子命令或 MCP stdio 协议完成。
-3. **零预置业务厂商与零强制依赖**：仓库内不含飞书/MasterGo/蓝湖硬编码实现，全部通过 `~/.config/quiteer-loom/plugins/` 外挂加载；密钥单独存于 `~/.config/quiteer-loom/secrets/`（`0600` 权限）；不使用 Vitest。
+### macOS 首次允许打开
 
-## 安装命令行 {#install-cli}
+若系统因开发者未签名拦住来自官方发行页的应用，先尝试打开一次，再到「系统设置 → 隐私与安全性」，找到本次拦截并点「仍要打开」。如果系统提示文件损坏，重新核对下载来源和芯片架构。
 
-在 macOS 或 Linux 安装 `shadow-check`：
+## 准备终端命令 {#install-cli}
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh | bash
+先运行 `shadow-check --help`。如果系统找不到命令，可以从同一发行页解压本机的 `shadow-check-*` 压缩包，将可执行文件所在目录加入 PATH。也可以使用仓库提供的安装脚本。
+
+::: code-group
+```sh [macOS / Linux]
+curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh -o /tmp/quiteer-install-cli.sh
+sh /tmp/quiteer-install-cli.sh
+export PATH="$HOME/.local/bin:$PATH"
+shadow-check --help
 ```
 
-## 本地首次构建与启动
+```powershell [Windows PowerShell]
+$script = Join-Path $env:TEMP 'quiteer-install-cli.ps1'
+Invoke-WebRequest 'https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.ps1' -OutFile $script
+& $script
+# 若安装器提示 PATH 已更新，请新开一个终端
+shadow-check --help
+```
+:::
 
-```bash
-npm install
-npm run build:all
-npm run docs:dev   # 启动官方文档站预览
+## 在临时项目里完成一次往返
+
+1. 新建空文件夹 `loom-first-run`，在其中运行 `git init`。记住完整路径。
+2. 打开桌面工作台，在顶栏选择该目录并点「连接」。切到「待办」，点「+ 新增待办」，输入标题「验收登录页」，保存后记下界面显示的编号。
+3. 在同一目录执行以下命令。在刚创建、没有旧待办的项目中，列表应包含 `T-01` 和「验收登录页」。最后一行检查工作树是否仍然干净。
+
+```sh
+shadow-check status --project .
+shadow-check todo --project . --strict
+git status --short
 ```
 
-> 说明：桌面端 Tauri 打包依赖本机已安装 Rust 工具链与 Node 18+；`shadow-check` 与 `shadow-core` 均为纯 Rust `std` 零外部 crate 依赖实现，编译速度快。
+只有终端也可以走通这条路径。换一个全新的临时目录，执行下列命令。已有项目请使用实际返回的编号。
 
+```sh
+git init
+shadow-check bootstrap --project . --strict
+shadow-check todo add "验收登录页" --project . --strict
+shadow-check todo --project . --strict
+shadow-check todo done T-01 --project . --strict
+shadow-check daemon stop --project .
+```
 
-## macOS 未签名应用首次打开
-
-从项目的 GitHub Releases 下载与你的芯片架构对应的安装包，并核对版本和发布方提供的校验值。将 Quiteer Loom 拖入“应用程序”，尝试打开一次。如果 macOS 阻止启动，打开“系统设置 → 隐私与安全性”，在该应用对应的提示中选择“仍要打开”，再确认。此授权仅针对该应用。如果系统报告文件损坏或检测到恶意软件，请重新核对下载来源。
-
-桌面主导航为总览、工作区、工具链和接入。原有十个页面可从各组的二级导航进入。连接真实项目后，工具链页面可运行构建、启动开发服务并查看日志。
+`bootstrap` 会确认当前项目的 IPC 端点能应答；空项目里的类型引擎可能暂时不可用，仍然可以保存和读取待办。想让 Agent 接手刚才的任务，继续做一次 MCP 读回。[接入并验证 Agent](./ai-agents)

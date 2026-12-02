@@ -1,29 +1,28 @@
-# 与 Harness 配合与工作流转
+# 从飞书链接到可读的任务包
 
-Quiteer Loom 围绕你日常最核心的三条真实链路运转：**编码自动质检**、**外部 Bug/需求拉取与回填**、**人机双向工作区待办**。
+假设验收清单存放在飞书多维表格中，你希望 Agent 按其中一条记录修改代码。先让 Loom 确认「这条链接属于哪个项目」，再确定「Agent 正在读哪一次拉取的结果」。一条登记记录、一次远端拉取和一个已归档版本可以有不同的生命周期。
 
-## 链路一：编码质检与死循环刹车
+![项目登记别名后，插件凭已授权账号读取远端，成功时形成版本和附件；本地可以继续读已归档的某一版。](../media/source-flow.svg)
 
-1. Harness（如 Codex 执行 `apply_patch`，或 Claude Code 执行 `Edit/Write`）改完文件后，Hook 自动触发 `shadow-check --fresh --agent <name>`。
-2. `shadow-check` 从 stdin 解析本次修改的文件列表，通过 Unix Socket 向守护进程查询聚合诊断。
-3. **有错误时**：以退出码 `2` 输出极简文本（如 `# src/App.vue (1E)
-42:8 [ts2322] ...`），不夹杂冗余 JSON 包装，Agent 直接按行列号修复。
-4. **0 错误时**：静默放行（退出码 `0`）；若当前工作区存在未完成待办，则在输出末尾附带 1 行 `[Workspace Todos: N pending — run shadow-check todo or list_todos to review]`，提示 Agent 询问是否接着处理待办。
-5. **死循环检测**：`TelemetryTracker` 持续统计同一文件/同类错误连续出现次数；当连续 `>= 3` 次未收敛时，驾驶舱标红预警，并可配合 `refs/quiteer-snapshots/*` 零侵入快照安全回退。
+## 登记来源并验证账号
 
-## 链路二：飞书 Bug 表拉取、分块与 Harness 自动回填
+1. 在顶栏确认项目路径。打开「接入 → 插件与任务包」；在来源区域点「+ 添加链接」，填入飞书链接和可辨识的别名，例如「登录验收」。
+2. 在飞书区域查看登录状态，按提示安装飞书 CLI 或完成登录。登录后先读一条你自己能在飞书里看到的记录。登录成功后，目标表格仍须向该账号或应用授权。
+3. 在终端列出来源并拉取别名。留意返回的任务 ID、拉取批次或错误。只有在第一步登记的项目下操作，别名才对应预期来源。
 
-对应源码：`modules/toolchain/src/tools/sources-registry.ts`、`task-packet.ts` 与外部插件 `quiteer-plugin-feishu-tables`。
+```sh
+shadow-check feishu status
+shadow-check sources --project .
+shadow-check pull "登录验收" --project . --strict
+shadow-check task --project . --strict
+```
 
-1. 在桌面端「插件与任务包」点击「绑定飞书」。插件复用电脑上的飞书 CLI，首次使用时可自动下载安装。按飞书提示完成个人账号授权，随后在工作区添加表格链接。
-2. **自然语言触发拉取**：你在 Codex / 反重力里说「帮我拉一下飞书 Bug 表」，Agent 调 `pull_source`（或 `shadow-check pull feishu-bugs`）。
-3. **版本隔离与图片去重**：插件拉取记录后，把业务迭代号（`releaseVersion`，如 `v2.4.0`）与拉取批次（`pullRev`，如 `r1/r2/r3`）严格分离；附件截图按 **SHA-256 去重**存入 `assets-pool/`，避免重复拉取膨胀磁盘。
-4. **按需分块与自动回填**：你在桌面端勾选若干 Bug 生成任务块交给 Harness；Harness 修完后直接调用 `report_back_source` 把修复状态与备注写回飞书表格（界面刻意不提供人工批量回填按钮，避免打乱 Harness 节奏）。
+`task` 不带 ID 时列出项目中的任务包；再运行 `shadow-check task <任务ID> --project .` 查看指定包。任务包索引记录当前版本、版本列表和资产信息。多维表格的记录 ID 可用于后续回填，电子表格的行定位方式取决于插件及其返回值。
 
-## 链路三：工作区待办（区别于 AI 记忆）
+## 把「读取」和「拉取」说清楚
 
-对应源码：`modules/toolchain/src/tools/todos.ts`、`apps/desktop/src/components/TodoComposerModal.vue`。
+v0.3.0 的 `list_sources` 用来发现别名，`pull_source` 执行插件拉取，`get_task_packet` 可读取已经归档的内容。需要最新远端数据时，可以明确要求：「找到当前项目的登录验收来源，先调用 pull_source，再读本次生成的任务包。如果拉取失败，告诉我失败原因。」仅凭 `get_task_packet` 成功无法证明远端刚刚更新过。
 
-- **为什么不是 AI 记忆**：待办是人类因 Harness 调度正忙而暂存的**显式任务实体**，严格按项目工作区隔离在 `todos.json`。
-- **人类录入**：点击侧边栏「工作区待办」→「+ 新增待办」弹出独立 **Tiptap** 富文本弹窗，支持排版、P1/P2 等级、草稿自动保存（关窗/ESC 不丢，主栏可「继续草稿」），以及 `Ctrl/Cmd+V` 粘贴截图或拖拽图片（SHA-256 去重落盘 `assets-pool/`）。
-- **被动提醒 + 主动查询**：0 报错空闲时由诊断响应被动带出待办计数；当你问「我还有什么没做 / 没忘什么吧」，Agent 调 `list_todos` / `shadow-check todo`，直接拿到纯文本摘要与每张截图的 `[img: <本地绝对路径>]`，多模态模型可直接读图开工。需要完整正文时，调用 `list_todos` 并传入 `{"includeDetails":true}`，可读取原始换行、富文本和附件信息。
+在桌面可比较历史版本、固定需要保留的版本并清理旧版本。删除、清理和向飞书回填属于会改变数据的操作；先核对项目、记录 ID、字段、目标状态和账号。在验证只读接入时，列来源、拉取和阅读已足够。
+
+[飞书插件和授权方式](https://github.com/TaiAiAc/quiteer-loom/tree/v0.3.0/modules/plugins/feishu-tables/src) · [任务包索引实现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/src/tools/task-packet.ts) · [接口文档和实时读取的评审范围](../reference/preview)

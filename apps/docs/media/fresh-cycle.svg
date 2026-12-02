@@ -1,0 +1,102 @@
+<svg width="377pt" height="284pt"
+ viewBox="0.00 0.00 377.18 283.68" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(15.84 267.84)">
+<title>保存后的新鲜度与诊断</title>
+<polygon fill="#f5f7f5" stroke="transparent" points="-15.84,15.84 -15.84,-267.84 361.34,-267.84 361.34,15.84 -15.84,15.84"/>
+<!-- save -->
+<g id="node1" class="node">
+<title>save</title>
+<path fill="#ffffff" stroke="#86938c" d="M226,-252C226,-252 95,-252 95,-252 89,-252 83,-246 83,-240 83,-240 83,-228 83,-228 83,-222 89,-216 95,-216 95,-216 226,-216 226,-216 232,-216 238,-222 238,-228 238,-228 238,-240 238,-240 238,-246 232,-252 226,-252"/>
+<text text-anchor="middle" x="160.5" y="-230.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">保存文件并请求 &#45;&#45;fresh</text>
+</g>
+<!-- lint -->
+<g id="node2" class="node">
+<title>lint</title>
+<path fill="#ffffff" stroke="#86938c" d="M127,-185C127,-185 12,-185 12,-185 6,-185 0,-179 0,-173 0,-173 0,-161 0,-161 0,-155 6,-149 12,-149 12,-149 127,-149 127,-149 133,-149 139,-155 139,-161 139,-161 139,-173 139,-173 139,-179 133,-185 127,-185"/>
+<text text-anchor="middle" x="69.5" y="-163.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">重跑指定文件的 Lint</text>
+</g>
+<!-- save&#45;&gt;lint -->
+<g id="edge1" class="edge">
+<title>save&#45;&gt;lint</title>
+<path fill="none" stroke="#586a60" d="M136.59,-215.92C125.19,-207.78 111.43,-197.95 99.34,-189.32"/>
+<polygon fill="#586a60" stroke="#586a60" points="100.69,-187.26 93.57,-185.19 97.84,-191.25 100.69,-187.26"/>
+</g>
+<!-- watch -->
+<g id="node3" class="node">
+<title>watch</title>
+<path fill="#ffffff" stroke="#86938c" d="M333.5,-185C333.5,-185 173.5,-185 173.5,-185 167.5,-185 161.5,-179 161.5,-173 161.5,-173 161.5,-161 161.5,-161 161.5,-155 167.5,-149 173.5,-149 173.5,-149 333.5,-149 333.5,-149 339.5,-149 345.5,-155 345.5,-161 345.5,-161 345.5,-173 345.5,-173 345.5,-179 339.5,-185 333.5,-185"/>
+<text text-anchor="middle" x="253.5" y="-163.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">等待覆盖保存时点的 TS 周期</text>
+</g>
+<!-- save&#45;&gt;watch -->
+<g id="edge2" class="edge">
+<title>save&#45;&gt;watch</title>
+<path fill="none" stroke="#586a60" d="M184.93,-215.92C196.59,-207.78 210.65,-197.95 223,-189.32"/>
+<polygon fill="#586a60" stroke="#586a60" points="224.57,-191.21 228.91,-185.19 221.76,-187.19 224.57,-191.21"/>
+</g>
+<!-- reply -->
+<g id="node4" class="node">
+<title>reply</title>
+<path fill="#dcebe3" stroke="#86938c" d="M135,-107C135,-107 60,-107 60,-107 54,-107 48,-101 48,-95 48,-95 48,-83 48,-83 48,-77 54,-71 60,-71 60,-71 135,-71 135,-71 141,-71 147,-77 147,-83 147,-83 147,-95 147,-95 147,-101 141,-107 135,-107"/>
+<text text-anchor="middle" x="97.5" y="-85.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">合并检查结果</text>
+</g>
+<!-- lint&#45;&gt;reply -->
+<g id="edge3" class="edge">
+<title>lint&#45;&gt;reply</title>
+<path fill="none" stroke="#586a60" d="M66.74,-148.78C66.08,-140.45 66.33,-130.44 69.5,-122 70.7,-118.8 72.39,-115.71 74.34,-112.8"/>
+<polygon fill="#586a60" stroke="#586a60" points="76.39,-114.14 78.65,-107.08 72.48,-111.19 76.39,-114.14"/>
+<text text-anchor="middle" x="81" y="-125.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">完成</text>
+</g>
+<!-- err -->
+<g id="node5" class="node">
+<title>err</title>
+<path fill="#ffffff" stroke="#86938c" d="M283.5,-107C283.5,-107 195.5,-107 195.5,-107 189.5,-107 183.5,-101 183.5,-95 183.5,-95 183.5,-83 183.5,-83 183.5,-77 189.5,-71 195.5,-71 195.5,-71 283.5,-71 283.5,-71 289.5,-71 295.5,-77 295.5,-83 295.5,-83 295.5,-95 295.5,-95 295.5,-101 289.5,-107 283.5,-107"/>
+<text text-anchor="middle" x="239.5" y="-85.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">返回未完成原因</text>
+</g>
+<!-- lint&#45;&gt;err -->
+<g id="edge6" class="edge">
+<title>lint&#45;&gt;err</title>
+<path fill="none" stroke="#586a60" d="M83.63,-148.72C92,-139.54 103.33,-128.77 115.5,-122 126.38,-115.95 151.46,-109.07 176.24,-103.24"/>
+<polygon fill="#586a60" stroke="#586a60" points="176.95,-105.59 183.21,-101.63 175.84,-100.82 176.95,-105.59"/>
+<text text-anchor="middle" x="138.5" y="-125.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">引擎失败</text>
+</g>
+<!-- watch&#45;&gt;reply -->
+<g id="edge4" class="edge">
+<title>watch&#45;&gt;reply</title>
+<path fill="none" stroke="#586a60" d="M220.17,-148.81C204.03,-140.57 184.32,-130.64 166.5,-122 158.36,-118.05 149.63,-113.93 141.21,-110"/>
+<polygon fill="#586a60" stroke="#586a60" points="142.23,-107.77 134.85,-107.04 140.17,-112.21 142.23,-107.77"/>
+<text text-anchor="middle" x="208.5" y="-125.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">已覆盖</text>
+</g>
+<!-- watch&#45;&gt;err -->
+<g id="edge5" class="edge">
+<title>watch&#45;&gt;err</title>
+<path fill="none" stroke="#586a60" d="M250.32,-148.75C248.44,-138.55 246.03,-125.47 243.97,-114.24"/>
+<polygon fill="#586a60" stroke="#586a60" points="246.34,-113.62 242.66,-107.18 241.52,-114.51 246.34,-113.62"/>
+<text text-anchor="middle" x="280.5" y="-125.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">未覆盖或超时</text>
+</g>
+<!-- complete -->
+<g id="node6" class="node">
+<title>complete</title>
+<path fill="#ffffff" stroke="#86938c" d="M128.5,-40C128.5,-40 66.5,-40 66.5,-40 60.5,-40 54.5,-34 54.5,-28 54.5,-28 54.5,-12 54.5,-12 54.5,-6 60.5,0 66.5,0 66.5,0 128.5,0 128.5,0 134.5,0 140.5,-6 140.5,-12 140.5,-12 140.5,-28 140.5,-28 140.5,-34 134.5,-40 128.5,-40"/>
+<text text-anchor="middle" x="97.5" y="-23.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">0 或 2</text>
+<text text-anchor="middle" x="97.5" y="-9.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">依错误计数</text>
+</g>
+<!-- reply&#45;&gt;complete -->
+<g id="edge7" class="edge">
+<title>reply&#45;&gt;complete</title>
+<path fill="none" stroke="#586a60" d="M97.5,-70.75C97.5,-63.62 97.5,-55.2 97.5,-47.34"/>
+<polygon fill="#586a60" stroke="#586a60" points="99.95,-47.32 97.5,-40.32 95.05,-47.32 99.95,-47.32"/>
+</g>
+<!-- incomplete -->
+<g id="node7" class="node">
+<title>incomplete</title>
+<path fill="#ffffff" stroke="#86938c" d="M282.5,-38C282.5,-38 196.5,-38 196.5,-38 190.5,-38 184.5,-32 184.5,-26 184.5,-26 184.5,-14 184.5,-14 184.5,-8 190.5,-2 196.5,-2 196.5,-2 282.5,-2 282.5,-2 288.5,-2 294.5,-8 294.5,-14 294.5,-14 294.5,-26 294.5,-26 294.5,-32 288.5,-38 282.5,-38"/>
+<text text-anchor="middle" x="239.5" y="-16.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">严格模式退出 1</text>
+</g>
+<!-- err&#45;&gt;incomplete -->
+<g id="edge8" class="edge">
+<title>err&#45;&gt;incomplete</title>
+<path fill="none" stroke="#586a60" d="M239.5,-70.75C239.5,-63.07 239.5,-53.89 239.5,-45.52"/>
+<polygon fill="#586a60" stroke="#586a60" points="241.95,-45.43 239.5,-38.43 237.05,-45.43 241.95,-45.43"/>
+</g>
+</g>
+</svg>

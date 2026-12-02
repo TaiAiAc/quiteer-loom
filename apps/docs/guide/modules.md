@@ -1,17 +1,31 @@
-# 桌面端模块与待办弹窗
+# 构建、协作与恢复
 
-桌面端左侧有总览、工作区、工具链和接入 4 个入口。每次启动后，首次关闭主窗口会先询问是否收进托盘。选择「收进托盘」后，后台服务继续运行。托盘菜单中的「打开主工作台」可恢复窗口，「退出 Quiteer Loom」可退出应用。
+## 在影子目录构建一次
 
-## 顶部高频区（2 个）
-- **工作台总览**：聚合展示 Agent 调用次数、平均 IPC 延迟、估算上下文省流、独立弹窗状态与各模块快捷卡片。
-- **工作区待办**：顶部带实时未完成数徽标；主页面保持极简，仅保留「+ 新增待办」（有草稿时自动显示「继续草稿」）、状态筛选与搜索；点击新增或编辑弹出基于 **Tiptap (`@tiptap/vue-3`)** 的独立富文本弹窗，支持标题/加粗/斜体/删除线/行内代码/代码块/列表/任务清单/引用/撤销重做、剪贴板粘贴与拖拽截图、P1/P2 等级与草稿自动保存。
+选择已经能在本机正常开发的 Vite 项目，先安装该项目自己的依赖，保持工作台连接。打开「工具链 → 构建与开发服务」，或在项目根运行以下命令。
 
-## 功能详情页（5 个）
-- **托管驾驶舱**：实时 Agent 调用流、错误收敛曲线、Token 省流统计与 ≥3 次重复报错死循环预警。
-- **影子工具链**：项目环境体检（Preflight）、双通道引擎状态、宿主配置热重载状态与纯 Rust `shadow-check map` / `skim` 省流输出预览。
-- **插件与任务包**：管理外部插件与已配置数据源、查看多版本任务包（支持卡片/列表/原始 MD 切换、Pin 锁定与 Bug 多选分块）。
-- **精选 Skills**：白名单前端与工作流 Skills 目录（含内置 `quiteer-shadow`），顶部附极简 1 行 Token 预算条。
-- **端口与进程雷达**：扫描本地开发监听端口，一键终止卡死的 Vite / Electron 僵尸进程。
+```sh
+shadow-check bootstrap --strict --project .
+shadow-check build --project . --json
+shadow-check dev start --project . --json
+shadow-check dev logs --project .
+shadow-check dev stop --project .
+```
 
-## 零配置接入（1 个）
-- **一键接入 AI 工具**：自动探测本机已安装的 OpenAI Codex、Google Antigravity、Claude Code、Cursor，提供 **10 项默认开启的集成能力开关**，实时生成配置并支持自动写入（写前自动生成 `.bak` 备份）。
+构建成功后看返回的 `outDir`，预览时打开 `dev start` 返回的本机 URL。Loom 在每次运行目录中生成配置，继承宿主的插件等设置，覆盖输出和缓存位置。即使宿主配置写有 `build.outDir: 'dist'`，输出目标也指向影子运行目录中的 `build-out`。Electron-Vite 的 main、preload 和 renderer 需要分别合成配置。构建失败时保留日志，缺少预期输出目录也按失败处理。
+
+只改 outDir 管不住会主动写文件的项目插件。Linux 运行器还使用 bubblewrap 的只读宿主挂载并单独放行运行目录，macOS 使用写入限制策略，Windows 使用受限运行器。构建能否成功取决于宿主依赖和操作系统是否允许这种隔离。[配置合成实现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/runtime/compose-config.mjs)
+
+## 两个 Agent 同时改同一文件
+
+在同一项目打开两个会话，写入前的 `guard` 会用「会话 ID + 规范文件路径」登记租约。第二个会话遇到有效租约会收到冲突；默认有效期为十分钟。用 `shadow-check locks` 找持有者，优先让原会话完成或释放。普通编辑器直接写入不会触发 Harness 的 Hook。
+
+当两个 Git worktree 修改了同一路径时，用 `shadow-check overlaps` 查看重叠。它检查 Git 的工作树状态，能识别暂存和未暂存的变化。这回答「哪里已经有重叠改动」；文件锁回答的是「哪个会话正在占用路径」。[文件锁与工作树扫描](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/src/tools/file-locks.ts)
+
+## 确认能恢复什么
+
+- **保存代码现场**时，执行 `shadow-check snapshot before-refactor`，然后用 `git for-each-ref refs/quiteer-snapshots/` 找到引用。`git show <引用>` 可以先检查内容。快照使用 `git stash create`，没有跟踪的新文件不能依靠这个机制备份。
+- 要**恢复 Loom 中的一次修改**，打开「工作区 → 操作记录」，选项目与记录，先预览。终端等价入口是 `shadow-check history list --project .` 和 `shadow-check history preview <记录ID> --project .`。若预览提示有后续修改，先查看冲突；预览后数据再变动时需重新预览。
+- 要**找回特定需求**，从任务包的版本列表选择相应批次。固定版本用于保留资料，向外部表格回填会更改远端记录，执行前核对目标。
+
+[Git 快照实现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/src/tools/snapshot.ts) · [操作记录和恢复校验](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/runtime/operation-history.mjs)
