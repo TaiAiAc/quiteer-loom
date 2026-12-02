@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import os from 'node:os';
+import path, { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { AgentCaller, ProjectContextSummary } from '@shadow/protocol';
 import { z } from 'zod';
 import { IpcClient } from '../ipc/client.js';
+import { runOxfmt } from '../engines/oxfmt-engine.js';
 import { addWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos } from '../tools/todos.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
@@ -22,6 +24,78 @@ export function createShadowMcpServer(
 ): McpServer {
   const workspace = new ShadowWorkspace(projectRoot, cacheBaseDir);
   const client = new IpcClient(workspace.paths.socketPath);
+  const clientCache = new Map<string, IpcClient>([[path.resolve(projectRoot), client]]);
+
+  const normalizeFsPath = (p: string): string => {
+    const abs = path.resolve(p);
+    return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  };
+
+  const listRegisteredFolders = (): string[] => {
+    const folders = new Set<string>([path.resolve(projectRoot)]);
+    try {
+      const regPath = path.join(os.homedir(), '.config', 'quiteer-loom', 'workspaces.json');
+      if (existsSync(regPath)) {
+        const parsed = JSON.parse(readFileSync(regPath, 'utf8')) as Array<{ path?: string; folders?: string[] }>;
+        if (Array.isArray(parsed)) {
+          for (const ws of parsed) {
+            if (ws?.path) folders.add(path.resolve(ws.path));
+            if (Array.isArray(ws?.folders)) {
+              for (const f of ws.folders) {
+                if (typeof f === 'string' && f.trim()) folders.add(path.resolve(f));
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore malformed registry
+    }
+    return [...folders];
+  };
+
+  const resolveTargetRootForFile = (filePath: string): string => {
+    const absFile = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(projectRoot, filePath);
+    const normFile = normalizeFsPath(absFile);
+    let bestRoot = path.resolve(projectRoot);
+    let bestLen = -1;
+    for (const folder of listRegisteredFolders()) {
+      const normFolder = normalizeFsPath(folder);
+      const sep = normFolder.endsWith(path.sep) ? '' : path.sep;
+      if (normFile === normFolder || normFile.startsWith(`${normFolder}${sep}`)) {
+        if (normFolder.length > bestLen) {
+          bestLen = normFolder.length;
+          bestRoot = folder;
+        }
+      }
+    }
+    return bestRoot;
+  };
+
+  const getClientForRoot = (targetRoot: string): IpcClient => {
+    const absRoot = path.resolve(targetRoot);
+    const existing = clientCache.get(absRoot);
+    if (existing) return existing;
+    const ws = new ShadowWorkspace(absRoot, cacheBaseDir);
+    const created = new IpcClient(ws.paths.socketPath);
+    clientCache.set(absRoot, created);
+    return created;
+  };
+
+  const groupFilesByRoot = (files?: string[]): Map<string, string[]> => {
+    const grouped = new Map<string, string[]>();
+    if (!files || files.length === 0) {
+      grouped.set(path.resolve(projectRoot), []);
+      return grouped;
+    }
+    for (const f of files) {
+      const root = resolveTargetRootForFile(f);
+      const list = grouped.get(root) ?? [];
+      list.push(f);
+      grouped.set(root, list);
+    }
+    return grouped;
+  };
 
   const disabledCaps = new Set<string>();
   for (const arg of process.argv.slice(2)) {
@@ -52,17 +126,31 @@ export function createShadowMcpServer(
     },
     async ({ files, severities, sources, maxItems, refreshLint }) => {
       try {
-        const lint = refreshLint ? await client.triggerLint({ files, caller }) : undefined;
-        const res = await client.getDiagnostics({
-          files,
-          severities,
-          sources,
-          maxItems,
-          lintFailure: lint ? lint.lintFailure ?? null : undefined,
-          includeCompactText: true,
-          caller,
-        });
-        return { isError: Boolean(res.lintFailure), content: [{ type: 'text', text: res.compactText }] };
+        const grouped = groupFilesByRoot(files);
+        const sections: string[] = [];
+        let hasError = false;
+        for (const [targetRoot, targetFiles] of grouped.entries()) {
+          const targetClient = getClientForRoot(targetRoot);
+          const lint = refreshLint
+            ? await targetClient.triggerLint({ files: targetFiles.length ? targetFiles : undefined, caller })
+            : undefined;
+          const res = await targetClient.getDiagnostics({
+            files: targetFiles.length ? targetFiles : undefined,
+            severities,
+            sources,
+            maxItems,
+            lintFailure: lint ? lint.lintFailure ?? null : undefined,
+            includeCompactText: true,
+            caller,
+          });
+          if (res.lintFailure) hasError = true;
+          if (grouped.size > 1) {
+            sections.push(`[${path.basename(targetRoot)}]\n${res.compactText}`);
+          } else {
+            sections.push(res.compactText);
+          }
+        }
+        return { isError: hasError, content: [{ type: 'text', text: sections.join('\n\n') }] };
       } catch (err) {
         return {
           isError: true,
@@ -74,6 +162,37 @@ export function createShadowMcpServer(
           ],
         };
       }
+    },
+  );
+
+  // 1b. 超快代码格式化 / 格式检查（oxfmt）
+  server.tool(
+    'format_files',
+    'Format or check formatting for specified files (or project) using ultra-fast oxfmt. Set write=true to format in place, or write=false to check formatting.',
+    {
+      files: z.array(z.string()).optional().describe('Optional file paths to format or check.'),
+      write: z.boolean().optional().describe('Write formatted output in place (default: true).'),
+    },
+    async ({ files, write }) => {
+      const grouped = groupFilesByRoot(files);
+      const outputs: string[] = [];
+      let hasError = false;
+      for (const [targetRoot, targetFiles] of grouped.entries()) {
+        const targetClient = getClientForRoot(targetRoot);
+        try {
+          const res = await targetClient.call<{ ok: boolean; write: boolean; unformattedFiles: string[]; durationMs: number; output: string; error?: string }>(
+            'format_files',
+            { files: targetFiles, write: write ?? true, caller },
+          );
+          if (res.error) hasError = true;
+          outputs.push(res.error || res.output);
+        } catch {
+          const res = await runOxfmt(targetRoot, targetFiles, { write: write ?? true });
+          if (res.error) hasError = true;
+          outputs.push(res.error || res.output);
+        }
+      }
+      return { isError: hasError, content: [{ type: 'text', text: outputs.join('\n') }] };
     },
   );
 
@@ -106,7 +225,8 @@ export function createShadowMcpServer(
     'Statically find all files importing the target file and its exported symbols before editing shared components or stores.',
     { file: z.string().describe('Relative or absolute path of the file to inspect.') },
     async ({ file }) => {
-      const res = await client.call<{ compactText: string }>('get_file_impact', { file, caller });
+      const targetClient = getClientForRoot(resolveTargetRootForFile(file));
+      const res = await targetClient.call<{ compactText: string }>('get_file_impact', { file, caller });
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );
@@ -161,7 +281,7 @@ export function createShadowMcpServer(
     'Pull the latest data from a pre-configured external source (e.g. "feishu-bugs", "飞书", "mastergo", "蓝湖") using stored credentials, archive it with deduplicated local screenshots, and return the compact task packet.',
     { query: z.string().describe('Configured source alias or keyword (e.g. feishu-bugs, 飞书, mastergo, 蓝湖).') },
     async ({ query }) => {
-      const res = await client.call<{ compactText: string }>('pull_source', { query, caller });
+      const res = await client.call<{ compactText: string }>('pull_source', { query, caller }, 65_000);
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );
@@ -220,7 +340,8 @@ export function createShadowMcpServer(
       file: z.string().describe('Relative or absolute path to the source file.'),
     },
     async ({ file }) => {
-      const res = await client.call<{ compactText: string }>('read_code_skeleton', {
+      const targetClient = getClientForRoot(resolveTargetRootForFile(file));
+      const res = await targetClient.call<{ compactText: string }>('read_code_skeleton', {
         file,
         caller,
       });

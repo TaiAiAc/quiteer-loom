@@ -698,57 +698,19 @@ pub fn run_workspaces(args: &[String]) -> Result<(), String> {
 /// 10. `shadow-check feishu [status | login | logout]` — 命令行直接扫码登录/查看/退出飞书
 pub fn run_feishu(args: &[String]) -> Result<(), String> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
-    let session_p = home_dir().join(".config/quiteer-loom/secrets/feishu-session.json");
-
-    if sub == "status" {
-        if !session_p.exists() {
-            println!("Feishu OAuth: NOT_LOGGED_IN");
-            return Ok(());
-        }
-        let raw = fs::read_to_string(&session_p).unwrap_or_default();
-        let ok = raw.contains("\"accessToken\"") && !raw.contains("\"accessToken\":\"\"");
-        println!("Feishu OAuth: {}", if ok { "LOGGED_IN (auto-refresh enabled)" } else { "NOT_LOGGED_IN" });
-        return Ok(());
+    let script = resolve_toolchain_script("dist/cli/daemon-cli.js")
+        .ok_or_else(|| "未找到内置 shadow-daemon".to_string())?;
+    let node = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
+    let status = Command::new(node)
+        .arg(script)
+        .args(["feishu", sub])
+        .status()
+        .map_err(|e| format!("启动飞书插件失败: {}", e))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("飞书命令执行失败".to_string())
     }
-    if sub == "logout" {
-        if session_p.exists() {
-            let _ = fs::remove_file(&session_p);
-        }
-        println!("OK: logged out of Feishu session");
-        return Ok(());
-    }
-    if sub == "login" {
-        let mut script_candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(exe) = env::current_exe() {
-            if let Some(d) = exe.parent() {
-                script_candidates.push(d.join("resources/plugins/feishu-tables/src/oauth-login.mjs"));
-                script_candidates.push(d.join("../Resources/resources/plugins/feishu-tables/src/oauth-login.mjs"));
-            }
-        }
-        if let Ok(mut cur) = env::current_dir() {
-            for _ in 0..5 {
-                script_candidates.push(cur.join("modules/plugins/feishu-tables/src/oauth-login.mjs"));
-                if !cur.pop() {
-                    break;
-                }
-            }
-        }
-        let script = script_candidates
-            .into_iter()
-            .find(|p| p.exists())
-            .ok_or_else(|| "未找到内置飞书扫码模块 feishu-tables/src/oauth-login.mjs".to_string())?;
-        let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
-        let st = Command::new(node_bin)
-            .arg(script)
-            .status()
-            .map_err(|e| format!("启动飞书扫码登录失败: {}", e))?;
-        if st.success() {
-            println!("OK: Feishu OAuth QR login succeeded");
-            return Ok(());
-        }
-        return Err("飞书扫码登录未完成".to_string());
-    }
-    Err(format!("未知 feishu 子命令: {}（可选: status | login | logout）", sub))
 }
 
 #[cfg(test)]
@@ -778,7 +740,8 @@ mod tests {
         fs::write(&script, "// bundled fixture").unwrap();
         let (cmd, args) = resolve_mcp_command();
         assert_eq!(Path::new(&cmd).file_stem().unwrap(), "node");
-        assert_eq!(args, vec![script.to_str().unwrap()]);
+        assert_eq!(args.len(), 1);
+        assert_eq!(Path::new(&args[0]), script);
 
         let settings = root.join(".claude/settings.json");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();

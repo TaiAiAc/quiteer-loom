@@ -15,3 +15,4 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-notification = "2"
 shadow-core = { path = "../../../crates/shadow-core" }
+rusqlite = { version = "0.32", features = ["bundled"] }

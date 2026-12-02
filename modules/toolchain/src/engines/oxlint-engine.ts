@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DiagnosticsStore } from '../diagnostics/store.js';
 import type { DiagnosticSeverity, UnifiedDiagnostic } from '@shadow/protocol';
@@ -220,9 +221,12 @@ export class OxlintEngine {
     args.push(...normalizedTargets);
 
     try {
+      const resolved = this.binaryPath
+        ? { cmd: this.binaryPath, prefixArgs: [] as string[] }
+        : resolveOxlintInvocation(this.workspace.paths.projectRoot);
       const { stdout } = await runOxlintAllowingLintErrors(
-        this.binaryPath ?? resolveLocalBinary(this.workspace.paths.projectRoot, 'oxlint'),
-        args,
+        resolved.cmd,
+        [...resolved.prefixArgs, ...args],
         this.workspace.paths.projectRoot,
       );
       const diagnostics = parseOxlintJsonOutput(stdout, this.workspace.paths.projectRoot, true);
@@ -258,13 +262,20 @@ export function isLintableFile(filePath: string): boolean {
   return LINTABLE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
-function resolveLocalBinary(projectRoot: string, binName: string): string {
-  const ext = process.platform === 'win32' ? '.cmd' : '';
-  const localBin = path.join(projectRoot, 'node_modules', '.bin', `${binName}${ext}`);
-  if (fs.existsSync(localBin)) {
-    return localBin;
+function resolveOxlintInvocation(projectRoot: string): { cmd: string; prefixArgs: string[] } {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const scriptCandidates = [
+    path.join(projectRoot, 'node_modules', 'oxlint', 'bin', 'oxlint'),
+    path.resolve(moduleDir, '../../node_modules/oxlint/bin/oxlint'),
+    path.resolve(moduleDir, '../../../../node_modules/oxlint/bin/oxlint'),
+  ];
+  for (const script of scriptCandidates) {
+    if (fs.existsSync(script)) {
+      return { cmd: process.execPath, prefixArgs: [script] };
+    }
   }
-  return `${binName}${ext}`;
+  const ext = process.platform === 'win32' ? '.cmd' : '';
+  return { cmd: `oxlint${ext}`, prefixArgs: [] };
 }
 
 /**
@@ -279,6 +290,8 @@ async function runOxlintAllowingLintErrors(
   try {
     return await execFileAsync(binaryPath, args, {
       cwd,
+      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(binaryPath),
+      windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
       timeout: 30_000,
     });

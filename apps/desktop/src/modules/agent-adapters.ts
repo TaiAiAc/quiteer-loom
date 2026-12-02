@@ -244,11 +244,38 @@ export function buildAgentAdapterGuides(
           targetPath: '~/.gemini/config/mcp_config.json',
           format: 'JSON',
           description: '也可放在项目内 <workspace>/.agents/mcp_config.json（仅对当前项目生效）。',
-          content: JSON.stringify({ mcpServers: jsonServers }, null, 2),
+          content: JSON.stringify(
+            {
+              mcpServers: {
+                ...jsonServers,
+                'shadow-toolchain': {
+                  ...jsonServers['shadow-toolchain'],
+                  env: { SHADOW_CALLER: 'antigravity' },
+                },
+              },
+            },
+            null,
+            2,
+          ),
+        },
+        {
+          key: 'agy-gemini-md',
+          title: '手动方式 B：全局行为规范（GEMINI.md，让反重力主动调用 MCP）',
+          targetPath: '~/.gemini/GEMINI.md',
+          format: 'MD',
+          description: '写入 Antigravity 全局规则，确保每次新对话都会优先调用 shadow-toolchain MCP。',
+          content: [
+            '# Quiteer Loom · Antigravity 工作流规范',
+            '',
+            '在 Vue / TypeScript / Electron / Tauri 项目中工作时，优先调用已挂载的 `shadow-toolchain` MCP 工具：',
+            '- 开工前：调用 `get_project_context`、`list_todos`、`list_sources` 感知待办与项目栈；定位结构优先用 `get_repo_map` 与 `read_code_skeleton`。',
+            '- 改前：批量改动前调用 `create_snapshot` 创建零侵入安全快照。',
+            '- 改后：编辑代码后调用 `get_diagnostics` 与 `format_files` 验收，完成后用 `update_todo_status` 更新待办状态。',
+          ].join('\n'),
         },
         {
           key: 'agy-hooks',
-          title: '手动方式 B：PostToolUse 钩子配置',
+          title: '手动方式 C：PostToolUse 钩子配置',
           targetPath: '~/.gemini/config/hooks.json',
           format: 'JSON',
           description: '也可放在项目内 <workspace>/.agents/hooks.json，支持通过 /hooks 管理开关。',

@@ -17,6 +17,7 @@ import { inspectProjectContext } from '../context/project-context.js';
 import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
 import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
+import { runOxfmt } from '../engines/oxfmt-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
 import { FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
@@ -319,6 +320,27 @@ export class ShadowToolchainDaemon {
           durationMs: res.durationMs,
           errorCount: summary.errorCount,
           warningCount: summary.warningCount,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('format_files', async (rawParams) => {
+      const params = (rawParams ?? {}) as { files?: string[]; write?: boolean; caller?: AgentCaller };
+      const res = await runOxfmt(this.workspace.paths.projectRoot, params.files ?? [], {
+        write: params.write ?? true,
+        store: this.store,
+      });
+      const summary = this.store.summarize();
+      if (params.caller !== 'desktop') {
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'format_files',
+          files: params.files ?? [],
+          durationMs: res.durationMs,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          note: res.write ? 'write' : `check:${res.unformattedFiles.length}`,
         });
       }
       return res;

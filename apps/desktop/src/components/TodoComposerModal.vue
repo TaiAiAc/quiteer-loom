@@ -5,7 +5,9 @@ import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
 import StarterKit from '@tiptap/starter-kit';
 import { EditorContent, useEditor } from '@tiptap/vue-3';
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { SButton, SCard, SDialog, SInput, SSegment, STag, SToggle } from '@vean/ui';
+import { ref, watch } from 'vue';
+import type { ConfirmationRequest } from './ConfirmActionDialog.vue';
 import type { TodoAttachmentUpload, WorkspaceTodoItem } from '../composables/useShadowBridge';
 
 export interface TodoDraftPayload {
@@ -39,6 +41,7 @@ const emit = defineEmits<{
   ];
   draftChange: [hasDraft: boolean];
   previewImage: [src: string];
+  requestConfirm: [request: ConfirmationRequest];
 }>();
 
 const title = ref('');
@@ -47,12 +50,21 @@ const status = ref<'pending' | 'in-progress' | 'done'>('pending');
 const attachments = ref<Array<TodoAttachmentUpload & { previewUrl: string }>>([]);
 const draftSavedText = ref('');
 const fileInputRef = ref<HTMLInputElement | null>(null);
+const priorityItems = [
+  { value: 'high', label: 'P1 高优' },
+  { value: 'normal', label: 'P2 普通' },
+];
+const statusItems = [
+  { value: 'pending', label: '待处理' },
+  { value: 'in-progress', label: '进行中' },
+  { value: 'done', label: '已完成' },
+];
 
 function addImageFiles(files: FileList | File[]): void {
   Array.from(files).forEach((file) => {
     if (!file.type.startsWith('image/')) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.addEventListener('load', () => {
       const dataUrl = String(reader.result || '');
       if (!dataUrl) return;
       attachments.value.push({
@@ -62,7 +74,7 @@ function addImageFiles(files: FileList | File[]): void {
         previewUrl: dataUrl,
       });
       persistDraft();
-    };
+    }, { once: true });
     reader.readAsDataURL(file);
   });
 }
@@ -194,7 +206,7 @@ function hydrateModal(): void {
 }
 
 watch(
-  () => [props.open, props.editingTodo?.id],
+  () => [props.open, props.editingTodo?.id, editor.value] as const,
   ([isOpen]) => {
     if (isOpen) hydrateModal();
   },
@@ -241,196 +253,199 @@ function handleFilePick(ev: Event): void {
   }
 }
 
-function onKeydown(ev: KeyboardEvent): void {
-  if (!props.open) return;
-  if (ev.key === 'Escape') {
-    handleSaveDraftAndClose();
-  } else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
-    ev.preventDefault();
+function handleShortcut(event: KeyboardEvent): void {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    event.preventDefault();
     handleSubmit();
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown));
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown);
-  editor.value?.destroy();
-});
+function requestClearDraft(): void {
+  emit('requestConfirm', {
+    title: '清空待办草稿？',
+    message: '草稿中的标题、说明和附件将被清除。',
+    confirmLabel: '清空草稿',
+    danger: true,
+    onConfirm: clearDraft,
+  });
+}
+
+function requestRemoveAttachment(index: number): void {
+  const attachment = attachments.value[index];
+  emit('requestConfirm', {
+    title: '移除附件？',
+    message: attachment.name || '截图',
+    confirmLabel: '移除附件',
+    danger: true,
+    onConfirm: () => {
+      attachments.value = attachments.value.filter(item => item !== attachment);
+      persistDraft();
+    },
+  });
+}
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="open" class="todo-modal-mask" @click.self="handleSaveDraftAndClose">
-      <div class="todo-modal-dialog" role="dialog" aria-modal="true">
-        <div class="todo-modal-head">
-          <div class="todo-modal-title-tag">
-            <span class="pill pill-green">{{ editingTodo ? `编辑 ${editingTodo.id}` : '新建工作区待办' }}</span>
-            <span v-if="draftSavedText" class="draft-status">{{ draftSavedText }}</span>
+  <SDialog
+    :open="open"
+    :title="editingTodo ? '编辑 ' + editingTodo.id : '新建工作区待办'"
+    :description="draftSavedText || undefined"
+    :popup-props="{ onKeydown: handleShortcut }"
+    class="composer-popup"
+    @update:open="(next) => { if (!next) handleSaveDraftAndClose() }"
+  >
+    <div class="composer-fields">
+      <SInput
+        v-model="title"
+        size="md"
+        placeholder="输入待办标题"
+        :control-props="{ 'aria-label': '待办标题', autofocus: true }"
+      />
+
+      <SCard size="sm" split :scrollable="false">
+        <template #header>
+          <div v-if="editor" class="inline-group" role="group" aria-label="富文本格式">
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('heading', { level: 2 })"
+              aria-label="二级标题"
+              title="二级标题"
+              @update:model-value="editor.chain().focus().toggleHeading({ level: 2 }).run()"
+            >H2</SToggle>
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('bold')"
+              aria-label="加粗"
+              title="加粗"
+              @update:model-value="editor.chain().focus().toggleBold().run()"
+            ><strong>B</strong></SToggle>
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('italic')"
+              aria-label="斜体"
+              title="斜体"
+              @update:model-value="editor.chain().focus().toggleItalic().run()"
+            ><em>I</em></SToggle>
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('strike')"
+              aria-label="删除线"
+              title="删除线"
+              @update:model-value="editor.chain().focus().toggleStrike().run()"
+            ><s>S</s></SToggle>
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('code')"
+              aria-label="行内代码"
+              title="行内代码"
+              @update:model-value="editor.chain().focus().toggleCode().run()"
+            >&lt;/&gt;</SToggle>
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('codeBlock')"
+              aria-label="代码块"
+              title="代码块"
+              @update:model-value="editor.chain().focus().toggleCodeBlock().run()"
+            >代码块</SToggle>
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('bulletList')"
+              aria-label="无序列表"
+              title="无序列表"
+              @update:model-value="editor.chain().focus().toggleBulletList().run()"
+            >• 列表</SToggle>
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('taskList')"
+              aria-label="任务清单"
+              title="任务清单"
+              @update:model-value="editor.chain().focus().toggleTaskList().run()"
+            >☑ 清单</SToggle>
+            <SToggle
+              size="sm"
+              color="primary"
+              :model-value="editor.isActive('blockquote')"
+              aria-label="引用"
+              title="引用"
+              @update:model-value="editor.chain().focus().toggleBlockquote().run()"
+            >❝ 引用</SToggle>
+            <SButton variant="pure" size="sm" @click="fileInputRef?.click()">上传图片</SButton>
+            <input ref="fileInputRef" type="file" accept="image/*" multiple hidden @change="handleFilePick" />
+            <SButton variant="pure" size="sm" aria-label="撤销" @click="editor.chain().focus().undo().run()">↶</SButton>
+            <SButton variant="pure" size="sm" aria-label="重做" @click="editor.chain().focus().redo().run()">↷</SButton>
           </div>
-          <button class="modal-close-btn" type="button" title="关闭 (ESC)" aria-label="关闭" @click="handleSaveDraftAndClose">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+        </template>
+        <EditorContent :editor="editor" />
+      </SCard>
 
-        <input
-          v-model="title"
-          class="todo-modal-title-input"
-          placeholder="输入待办标题（例如：修复设置页低分辨率下弹窗层级遮挡）"
-          autofocus
-        />
-
-        <div v-if="editor" class="tiptap-toolbar">
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('heading', { level: 2 }) }"
-            type="button"
-            title="二级标题"
-            @click="editor.chain().focus().toggleHeading({ level: 2 }).run()"
+      <div v-if="attachments.length" class="attachment-list">
+        <div v-for="(att, idx) in attachments" :key="idx" class="attachment-item">
+          <SButton
+            class="attachment-preview"
+            variant="outline"
+            :aria-label="'预览 ' + (att.name || '截图')"
+            @click="emit('previewImage', att.previewUrl)"
           >
-            H2
-          </button>
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('bold') }"
-            type="button"
-            title="加粗 (Ctrl+B)"
-            @click="editor.chain().focus().toggleBold().run()"
-          >
-            <b>B</b>
-          </button>
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('italic') }"
-            type="button"
-            title="斜体"
-            @click="editor.chain().focus().toggleItalic().run()"
-          >
-            <i>I</i>
-          </button>
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('strike') }"
-            type="button"
-            title="删除线"
-            @click="editor.chain().focus().toggleStrike().run()"
-          >
-            <s>S</s>
-          </button>
-          <span class="tb-sep" />
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('code') }"
-            type="button"
-            title="行内代码"
-            @click="editor.chain().focus().toggleCode().run()"
-          >
-            &lt;/&gt;
-          </button>
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('codeBlock') }"
-            type="button"
-            title="代码块"
-            @click="editor.chain().focus().toggleCodeBlock().run()"
-          >
-            代码块
-          </button>
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('bulletList') }"
-            type="button"
-            title="无序列表"
-            @click="editor.chain().focus().toggleBulletList().run()"
-          >
-            • 列表
-          </button>
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('taskList') }"
-            type="button"
-            title="任务清单"
-            @click="editor.chain().focus().toggleTaskList().run()"
-          >
-            ☑ 清单
-          </button>
-          <button
-            class="tb-btn"
-            :class="{ active: editor.isActive('blockquote') }"
-            type="button"
-            title="引用"
-            @click="editor.chain().focus().toggleBlockquote().run()"
-          >
-            ❝ 引用
-          </button>
-          <span class="tb-sep" />
-          <button class="tb-btn" type="button" title="插入图片" @click="fileInputRef?.click()">
-            🖼 传图
-          </button>
-          <input ref="fileInputRef" type="file" accept="image/*" multiple style="display: none" @change="handleFilePick" />
-          <button class="tb-btn" type="button" title="撤销" @click="editor.chain().focus().undo().run()">↶</button>
-          <button class="tb-btn" type="button" title="重做" @click="editor.chain().focus().redo().run()">↷</button>
-        </div>
-
-        <div class="tiptap-body">
-          <EditorContent :editor="editor" />
-        </div>
-
-        <div v-if="attachments.length > 0" class="att-strip modal-att-strip">
-          <div v-for="(att, idx) in attachments" :key="idx" class="att-thumb">
-            <img :src="att.previewUrl" :alt="att.name" @click="emit('previewImage', att.previewUrl)" />
-            <button class="att-rm" type="button" @click="attachments.splice(idx, 1); persistDraft()">×</button>
-          </div>
-        </div>
-
-        <div class="todo-modal-foot">
-          <div class="modal-meta-controls">
-            <div class="seg-group" aria-label="优先级">
-              <button
-                class="seg-btn"
-                :class="{ active: priority === 'high' }"
-                type="button"
-                @click="priority = 'high'"
-              >
-                P1 高优
-              </button>
-              <button
-                class="seg-btn"
-                :class="{ active: priority === 'normal' }"
-                type="button"
-                @click="priority = 'normal'"
-              >
-                P2 普通
-              </button>
-            </div>
-            <div v-if="editingTodo" class="seg-group" aria-label="状态">
-              <button class="seg-btn" :class="{ active: status === 'pending' }" type="button" @click="status = 'pending'">待处理</button>
-              <button class="seg-btn" :class="{ active: status === 'in-progress' }" type="button" @click="status = 'in-progress'">进行中</button>
-              <button class="seg-btn" :class="{ active: status === 'done' }" type="button" @click="status = 'done'">已完成</button>
-            </div>
-          </div>
-
-          <div class="header-actions">
-            <button v-if="!editingTodo && draftSavedText" class="btn btn-sm" type="button" @click="clearDraft">
-              清空草稿
-            </button>
-            <button v-if="!editingTodo" class="btn btn-sm" type="button" @click="handleSaveDraftAndClose">
-              存为草稿
-            </button>
-            <button
-              class="btn btn-primary"
-              type="button"
-              title="Ctrl+Enter / Cmd+Enter 快速提交"
-              :disabled="!title.trim()"
-              @click="handleSubmit"
-            >
-              {{ editingTodo ? '保存修改' : '创建待办' }}
-            </button>
+            <img :src="att.previewUrl" alt="" />
+          </SButton>
+          <div class="inline-group">
+            <STag variant="soft" size="xs">{{ att.name || '截图' }}</STag>
+            <SButton
+              variant="pure"
+              size="xs"
+              :aria-label="'移除 ' + (att.name || '截图')"
+              @click="requestRemoveAttachment(idx)"
+            >移除</SButton>
           </div>
         </div>
       </div>
     </div>
-  </Teleport>
+
+    <template #footer>
+      <div class="composer-footer">
+        <div class="inline-group">
+          <SSegment
+            :model-value="priority"
+            :items="priorityItems"
+            :list-props="{ 'aria-label': '优先级' }"
+            size="sm"
+            @update:model-value="(value) => { if (value === 'high' || value === 'normal') priority = value }"
+          />
+          <SSegment
+            v-if="editingTodo"
+            :model-value="status"
+            :items="statusItems"
+            :list-props="{ 'aria-label': '状态' }"
+            size="sm"
+            @update:model-value="(value) => { if (value === 'pending' || value === 'in-progress' || value === 'done') status = value }"
+          />
+        </div>
+        <div class="inline-group">
+          <SButton v-if="!editingTodo && draftSavedText" variant="pure" size="sm" @click="requestClearDraft">
+            清空草稿
+          </SButton>
+          <SButton v-if="!editingTodo" variant="pure" size="sm" @click="handleSaveDraftAndClose">
+            存为草稿
+          </SButton>
+          <SButton
+            color="primary"
+            size="sm"
+            title="Ctrl+Enter / Cmd+Enter 快速提交"
+            :disabled="!title.trim()"
+            @click="handleSubmit"
+          >
+            {{ editingTodo ? '保存修改' : '创建待办' }}
+          </SButton>
+        </div>
+      </div>
+    </template>
+  </SDialog>
 </template>

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { execSync, spawn } from 'node:child_process';
+import { spawnSync, execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ShadowToolchainDaemon } from '../daemon/daemon.js';
 import { IpcClient } from '../ipc/client.js';
+import { resolvePluginDir } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 type CliCommand = 'start' | 'stop' | 'status' | 'setup' | 'ui' | 'doctor' | 'feishu';
@@ -182,18 +183,16 @@ async function main(): Promise<void> {
   }
 
   if (args.command === 'feishu') {
-    const sessionFile = path.join(os.homedir(), '.config', 'quiteer-loom', 'secrets', 'feishu-session.json');
-    if (args.subArg === 'logout') {
-      if (fs.existsSync(sessionFile)) fs.unlinkSync(sessionFile);
-      console.log('OK: logged out of Feishu');
-      process.exit(0);
-    }
-    if (args.subArg === 'login') {
-      execSync('node modules/plugins/feishu-tables/src/oauth-login.mjs', { stdio: 'inherit' });
-      process.exit(0);
-    }
-    console.log(fs.existsSync(sessionFile) ? 'Feishu OAuth: LOGGED_IN' : 'Feishu OAuth: NOT_LOGGED_IN');
-    process.exit(0);
+    const commands = new Map([['login', 'login'], ['qr-login', 'qr-login'], ['status', 'auth-status'], ['logout', 'logout']]);
+    const command = commands.get(args.subArg ?? 'status');
+    if (!command) throw new Error('用法: shadow-daemon feishu [status | login | qr-login | logout]');
+    const pluginDir = resolvePluginDir('quiteer-plugin-feishu-tables');
+    if (!pluginDir) throw new Error('未找到内置飞书表格插件');
+    const extraArgs = process.argv.slice(4);
+    const child = spawnSync(process.execPath, [path.join(pluginDir, 'src', 'cli.mjs'), command, ...extraArgs], { stdio: 'inherit' });
+    if (child.error) throw child.error;
+    process.exitCode = child.status ?? 1;
+    return;
   }
 
   const workspace = new ShadowWorkspace(args.projectRoot, args.cacheDir);

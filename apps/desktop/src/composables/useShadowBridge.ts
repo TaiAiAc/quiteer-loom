@@ -838,6 +838,15 @@ export interface WorkspaceSourceItem {
   releaseVersion: string;
 }
 
+export async function pullWorkspaceSource(projectRoot: string, alias: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const raw = await invoke<string>('pull_workspace_source', { projectRoot, alias });
+  const response = JSON.parse(raw);
+  if (response.error || !response.result?.packet) {
+    throw new Error(response.error?.message ?? '拉取完成后未找到任务包');
+  }
+}
+
 export async function queryWorkspaceSources(projectRoot: string): Promise<WorkspaceSourceItem[]> {
   if (isTauriRuntime()) {
     try {
@@ -863,7 +872,8 @@ export async function saveWorkspaceSource(
         sourceJson: JSON.stringify(source),
       }),
     );
-    return parsed?.result ?? null;
+    if (parsed.error) throw new Error(parsed.error.message);
+    return parsed.result;
   }
   return null;
 }
@@ -952,7 +962,9 @@ export async function saveWorkspacesRegistry(list: RegisteredWorkspace[]): Promi
 
 export interface FeishuSessionState {
   loggedIn: boolean;
+  authMode?: 'lark-cli' | 'self-built' | 'oauth-qr';
   userName?: string;
+  appId?: string;
 }
 
 export async function getFeishuSessionStatus(): Promise<FeishuSessionState> {
@@ -960,37 +972,138 @@ export async function getFeishuSessionStatus(): Promise<FeishuSessionState> {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const parsed = JSON.parse(await invoke<string>('get_feishu_session_status'));
-      return { loggedIn: Boolean(parsed.loggedIn), userName: parsed.raw?.userName || 'Quiteer' };
+      return {
+        loggedIn: Boolean(parsed.loggedIn),
+        authMode: parsed.authMode ?? undefined,
+        userName: parsed.userName ?? undefined,
+        appId: parsed.appId ?? undefined,
+      };
     } catch {
       // ignore
     }
   }
-  const saved = localStorage.getItem('quiteer-loom:feishu-user');
-  return saved ? { loggedIn: true, userName: saved } : { loggedIn: false };
+  return { loggedIn: false };
 }
 
-export async function startRealFeishuQrLogin(): Promise<FeishuSessionState> {
+export async function startRealFeishuQrLogin(opts?: {
+  mode?: 'self-built' | 'oauth';
+  appId?: string;
+  appSecret?: string;
+}): Promise<FeishuSessionState> {
   if (!isTauriRuntime()) {
-    throw new Error('真实飞书扫码登录需在桌面端运行时触发本地 127.0.0.1:41928 OAuth 回调');
+    throw new Error('飞书连接配置需在桌面端运行时执行');
   }
   const { invoke } = await import('@tauri-apps/api/core');
-  const raw = await invoke<string>('start_feishu_qr_login');
-  const parsed = JSON.parse(raw) as { loggedIn?: boolean; userName?: string };
+  const raw = await invoke<string>('start_feishu_qr_login', {
+    mode: opts?.mode ?? null,
+    appId: opts?.appId ?? null,
+    appSecret: opts?.appSecret ?? null,
+  });
+  const parsed = JSON.parse(raw) as {
+    loggedIn?: boolean;
+    authMode?: 'lark-cli' | 'self-built' | 'oauth-qr';
+    userName?: string;
+    appId?: string;
+  };
   if (!parsed.loggedIn) {
-    throw new Error('飞书扫码授权未完成');
+    throw new Error('飞书授权或凭证校验未完成');
   }
-  return { loggedIn: true, userName: parsed.userName || '飞书用户' };
+  return {
+    loggedIn: true,
+    authMode: parsed.authMode,
+    userName: parsed.userName || '飞书用户',
+    appId: parsed.appId,
+  };
 }
 
 export async function logoutFeishu(): Promise<void> {
-  localStorage.removeItem('quiteer-loom:feishu-user');
-  if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke<string>('logout_feishu_session');
-    } catch {
-      // ignore
-    }
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke<string>('logout_feishu_session');
+}
+
+export interface DbStats {
+  path: string;
+  sizeBytes: number;
+  settingsCount: number;
+  workspacesCount: number;
+  telemetryCount: number;
+  runtimeLogsCount: number;
+  todosCount: number;
+}
+
+export async function dbGetAllSettings(): Promise<Record<string, string>> {
+  if (!isTauriRuntime()) return {};
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return JSON.parse(await invoke<string>('db_get_all_settings')) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+export async function dbSetSetting(key: string, value: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke<void>('db_set_setting', { key, value });
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbSyncTelemetry(projectRoot: string, events: TelemetryEvent[]): Promise<void> {
+  if (!isTauriRuntime() || !events.length) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke<number>('db_sync_telemetry', { projectRoot, eventsJson: JSON.stringify(events) });
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbQueryTelemetryHistory(projectRoot?: string, limit = 100): Promise<TelemetryEvent[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const parsed = JSON.parse(await invoke<string>('db_query_telemetry_history', { projectRoot: projectRoot || null, limit }));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function dbAppendRuntimeLog(
+  projectRoot: string,
+  level: string,
+  source: string,
+  message: string,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke<void>('db_append_runtime_log', { projectRoot, level, source, message });
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbSyncTodos(projectRoot: string, todos: WorkspaceTodoItem[]): Promise<void> {
+  if (!isTauriRuntime() || !projectRoot.trim()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke<void>('db_sync_todos', { projectRoot, todosJson: JSON.stringify(todos) });
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbGetStats(): Promise<DbStats | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return JSON.parse(await invoke<string>('db_get_stats')) as DbStats;
+  } catch {
+    return null;
   }
 }
 

@@ -6,21 +6,24 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[derive(Clone, Default)]
 pub struct ManagedDaemons {
-    pub children: Mutex<HashMap<String, Child>>,
+    pub children: Arc<Mutex<HashMap<String, Child>>>,
 }
 
-impl Default for ManagedDaemons {
-    fn default() -> Self {
-        Self {
-            children: Mutex::new(HashMap::new()),
-        }
-    }
+#[cfg(windows)]
+fn hide_console_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
 }
+
+#[cfg(not(windows))]
+fn hide_console_window(_cmd: &mut Command) {}
 
 fn home_dir() -> PathBuf {
     env::var("HOME")
@@ -31,7 +34,9 @@ fn home_dir() -> PathBuf {
 
 fn resolve_bin_path(cmd: &str) -> Option<String> {
     let runnable = |p: &Path| -> bool {
-        Command::new(p)
+        let mut command = Command::new(p);
+        hide_console_window(&mut command);
+        command
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -206,7 +211,9 @@ pub fn ensure_daemon_started(
     args.push("--project".to_string());
     args.push(ep.project_root.clone());
 
-    let child = Command::new(&cmd)
+    let mut command = Command::new(&cmd);
+    hide_console_window(&mut command);
+    let child = command
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

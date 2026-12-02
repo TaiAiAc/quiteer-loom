@@ -312,96 +312,74 @@ pub fn pick_workspace_directory() -> Result<String, String> {
     ))
 }
 
-/// 读取用户全局多工作区配置（~/.config/quiteer-loom/workspaces.json）
+/// 读取用户全局多工作区配置（优先 SQLite quiteer.db，首次自动从 workspaces.json 迁移）
 pub fn read_workspaces_registry() -> String {
+    if let Ok(from_db) = crate::db::load_workspaces_json() {
+        if from_db.trim() != "[]" && !from_db.trim().is_empty() {
+            return from_db;
+        }
+    }
     let p = workspaces_registry_path();
-    fs::read_to_string(p).unwrap_or_else(|_| "[]".to_string())
+    let legacy = fs::read_to_string(p).unwrap_or_else(|_| "[]".to_string());
+    if legacy.trim() != "[]" && !legacy.trim().is_empty() {
+        let _ = crate::db::sync_workspaces_json(&legacy);
+    }
+    legacy
 }
 
-/// 保存用户全局多工作区配置（含每个工作区的多条飞书/蓝湖/MasterGo 链接及版本号备注）
+/// 保存用户全局多工作区配置（同步写入 SQLite quiteer.db 与 workspaces.json 供 MCP/CLI 读取）
 pub fn write_workspaces_registry(json_str: &str) -> Result<String, String> {
     let p = workspaces_registry_path();
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {}", e))?;
     }
     fs::write(&p, json_str).map_err(|e| format!("写入工作区配置失败: {}", e))?;
+    let _ = crate::db::sync_workspaces_json(json_str);
     Ok(format!(r#"{{"saved":true,"path":{}}}"#, escape_json_string(&p.to_string_lossy())))
 }
 
-fn feishu_session_path() -> PathBuf {
-    home_dir()
-        .join(".config")
-        .join("quiteer-loom")
-        .join("secrets")
-        .join("feishu-session.json")
-}
-
-/// 读取飞书 OAuth 登录态（不包含敏感 token 明文，仅返回状态与用户名）
-pub fn get_feishu_session_status() -> String {
-    let p = feishu_session_path();
-    let Ok(raw) = fs::read_to_string(&p) else {
-        return r#"{"loggedIn":false}"#.to_string();
-    };
-    let logged_in = raw.contains("\"accessToken\"") && !raw.contains("\"accessToken\":\"\"");
-    if !logged_in {
-        return r#"{"loggedIn":false}"#.to_string();
+fn run_feishu_args(args: &[&str]) -> Result<String, String> {
+    let script = crate::daemon_manager::find_daemon_cli_script()
+        .ok_or_else(|| "未找到内置 shadow-daemon".to_string())?;
+    let node = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
+    let mut command = Command::new(node);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
     }
-    let user_name = raw
-        .split("\"userName\"")
-        .nth(1)
-        .and_then(|s| s.split('"').nth(1))
-        .unwrap_or("飞书用户");
-    format!(
-        r#"{{"loggedIn":true,"userName":{}}}"#,
-        escape_json_string(user_name)
-    )
-}
-
-/// 启动内置飞书 OAuth 扫码登录脚本（本地 127.0.0.1:41928 回调并自动续期）
-pub fn start_feishu_qr_login() -> Result<String, String> {
-    let mut script_candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            script_candidates.push(exe_dir.join("resources/plugins/feishu-tables/src/oauth-login.mjs"));
-            script_candidates.push(exe_dir.join("../Resources/resources/plugins/feishu-tables/src/oauth-login.mjs"));
-            script_candidates.push(exe_dir.join("../Resources/plugins/feishu-tables/src/oauth-login.mjs"));
-        }
-    }
-    if let Ok(mut dir) = env::current_dir() {
-        for _ in 0..5 {
-            script_candidates.push(dir.join("modules/plugins/feishu-tables/src/oauth-login.mjs"));
-            if !dir.pop() {
-                break;
-            }
-        }
-    }
-    let script = script_candidates
-        .into_iter()
-        .find(|p| p.exists())
-        .ok_or_else(|| "未找到内置飞书扫码登录模块（feishu-tables/src/oauth-login.mjs）".to_string())?;
-
-    let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
-    let output = Command::new(node_bin)
-        .arg(&script)
+    let output = command
+        .arg(script)
+        .arg("feishu")
+        .args(args)
         .output()
-        .map_err(|e| format!("启动飞书扫码登录失败: {}", e))?;
-
+        .map_err(|e| format!("启动飞书插件失败: {}", e))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "飞书扫码登录未完成或已超时".to_string()
-        } else {
-            stderr
-        });
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else { "飞书登录/检查失败".to_string() });
     }
-    Ok(get_feishu_session_status())
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// 退出飞书登录并清除本地持久化会话文件
-pub fn logout_feishu_session() -> Result<String, String> {
-    let p = feishu_session_path();
-    if p.exists() {
-        fs::remove_file(&p).map_err(|e| format!("删除飞书会话文件失败: {}", e))?;
+pub fn get_feishu_session_status() -> Result<String, String> {
+    run_feishu_args(&["status"])
+}
+
+pub fn start_feishu_qr_login(
+    mode: Option<String>,
+    app_id: Option<String>,
+    app_secret: Option<String>,
+) -> Result<String, String> {
+    let m = mode.unwrap_or_else(|| "oauth".to_string());
+    let id = app_id.unwrap_or_default();
+    let sec = app_secret.unwrap_or_default();
+    if id.trim().is_empty() || sec.trim().is_empty() {
+        return run_feishu_args(&["qr-login"]);
     }
-    Ok(r#"{"loggedIn":false}"#.to_string())
+    run_feishu_args(&["login", "--mode", &m, "--app-id", id.trim(), "--app-secret", sec.trim()])
+}
+
+pub fn logout_feishu_session() -> Result<String, String> {
+    run_feishu_args(&["logout"])
 }

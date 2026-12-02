@@ -14,7 +14,7 @@
 - `packages/protocol/`：前后端与守护进程共享的 TypeScript IPC / MCP / 插件协议类型。
 - `modules/toolchain/`：常驻后台守护进程（`shadow-daemon`）、Oxlint/TS 热通道引擎、MCP Server（`dist/mcp/server.js`）、跨会话文件锁与分支重叠雷达。
 - `modules/plugins/feishu-tables/`：随包内置的飞书表格与 OAuth 扫码登录模块（`127.0.0.1:41928` 本地回调与自动续期）。
-- `apps/desktop/`：Tauri 2（`src-tauri/`）+ Vue 3（`src/`）桌面工作台。
+- `apps/desktop/`：Tauri 2（`src-tauri/`）+ Vue 3 + VeanUI（`@vean/ui`）桌面工作台。
 - `apps/docs/`：VitePress 官方文档站。
 - `scripts/`：`prepare-sidecars.mjs`（Tauri 资源与 Sidecar 打包）、`doctor.mjs`、`install-cli.sh` / `.ps1`。
 
@@ -24,7 +24,7 @@
 - **启动自检绝不造假**：`apps/desktop/src-tauri/src/setup_tools.rs` 中 `all_core_ok` 必须同时校验 `sidecar_ok && bundled_tc_ok && cache_ok && npx_ok`。
 - **三端打包路径兼容**：修改 `daemon_manager.rs`、`setup_tools.rs` 或 `admin_ops.rs` 的资源寻址时，必须同时兼容 Windows（`resources/toolchain/...`）、macOS `.app`（`../Resources/...`）与 Linux AppImage/deb/rpm（`../lib/<entry>/...`）。
 - **内置 MCP 防断链**：生成 AI 工具 MCP 配置时优先解析随包内置的 `node + dist/mcp/server.js` 绝对路径，找不到再回退 `shadow-mcp`。
-- **界面审美约定**：保持黑白灰多层次渐变 + 克制淡绿主色，支持浅色/夜间模式切换，首页标题使用「总览」。
+- **界面审美与组件库约定**：桌面端统一使用 **VeanUI（`@vean/ui`）** 构建界面（`SConfigProvider`、`SAppShell`、`SButton`、`STag`、`SAlert`、`SEmpty`、`SSwitch`、`SInput`、`SSegment`、`SPopover`、`SThemeCustomizer`、`SAvatar` 等，禁止退回手写 `.btn` / `.pill` / `.tip-banner` / `.empty-hint`）；保持黑白灰多层次渐变 + 低饱和雾感淡绿主色（`#6f9e86` / 夜间 `#73a38b`），支持浅色/夜间模式切换，首页标题使用「工作台」。
 
 ## 4. 提交 PR 前必跑验证
 ```bash

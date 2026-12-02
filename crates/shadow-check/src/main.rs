@@ -15,6 +15,7 @@ enum Subcommand {
     Build,
     Dev,
     Check,
+    Fmt,
     Context,
     Status,
     Impact,
@@ -67,6 +68,7 @@ fn print_agent_help() {
         "shadow-check (Quiteer Loom Agent CLI)
 Usage:
   shadow-check [check] [files...] [--fresh] [--strict] [--agent <name>] [--project <dir>] [--json]
+  shadow-check fmt [--check] [files...] [--agent <name>] [--project <dir>]
   shadow-check context [--agent <name>] [--project <dir>] [--json]
   shadow-check status  [--project <dir>] [--json]
   shadow-check impact <file> [--agent <name>] [--project <dir>]
@@ -246,6 +248,10 @@ fn parse_cli_args() -> CliOptions {
             }
             "plugins" => {
                 subcommand = Subcommand::Plugins;
+                i = 1;
+            }
+            "fmt" => {
+                subcommand = Subcommand::Fmt;
                 i = 1;
             }
             "--help" | "-h" | "help" => {
@@ -480,7 +486,11 @@ fn run_context_cmd(socket_path: &str, caller: &str, json_output: bool, strict: b
 }
 
 fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, strict: bool) -> ExitCode {
-    let raw = match send_ndjson_request(socket_path, req) {
+    run_compact_response(send_ndjson_request(socket_path, req), json_output, strict)
+}
+
+fn run_compact_response(response: Result<String, String>, json_output: bool, strict: bool) -> ExitCode {
+    let raw = match response {
         Ok(r) => r,
         Err(e) => return handle_unreachable(strict, &e),
     };
@@ -1010,6 +1020,27 @@ fn main() -> ExitCode {
             r#"{{"id":{},"method":"pull_source","params":{{"query":{},"caller":{}}}}}"#,
             escape_json_string(&make_request_id("pull")),
             escape_json_string(query),
+            escape_json_string(&opts.caller)
+        );
+        return run_compact_response(
+            send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 65_000),
+            opts.json_output,
+            true,
+        );
+    }
+    if opts.subcommand == Subcommand::Fmt {
+        let check_only = opts.files.iter().any(|f| f == "--check" || f == "-c");
+        let targets: Vec<String> = opts
+            .files
+            .iter()
+            .filter(|f| *f != "--check" && *f != "-c")
+            .cloned()
+            .collect();
+        let req = format!(
+            r#"{{"id":{},"method":"format_files","params":{{"files":{},"write":{},"caller":{}}}}}"#,
+            escape_json_string(&make_request_id("fmt")),
+            encode_string_array(&targets),
+            if check_only { "false" } else { "true" },
             escape_json_string(&opts.caller)
         );
         return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);

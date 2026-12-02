@@ -27,7 +27,7 @@ export interface ConfiguredDataSource {
   taskId?: string;
 }
 
-function resolvePluginDir(pluginId: string): string | null {
+export function resolvePluginDir(pluginId: string): string | null {
   const shortAlias = pluginId.replace(/^quiteer-plugin-/, '');
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
@@ -157,7 +157,7 @@ export async function pullConfiguredSource(
       '--title',
       matched.label,
     ],
-    { timeout: 60_000 },
+    { timeout: 60_000, env: { ...process.env, SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } },
   );
 
   const packet = getTaskPacket(workspace, taskId);
@@ -205,11 +205,9 @@ export async function reportBackConfiguredSource(
     throw new Error(`未找到匹配 "${input.query}" 的预配置数据源`);
   }
 
-  const pluginDir = path.join(os.homedir(), '.config', 'quiteer-loom', 'plugins', matched.pluginId);
+  const pluginDir = resolvePluginDir(matched.pluginId);
+  if (!pluginDir) throw new Error(`未找到外部插件 ${matched.pluginId}`);
   const manifestPath = path.join(pluginDir, 'plugin.json');
-  if (!fs.existsSync(manifestPath)) {
-    throw new Error(`外部插件 ${matched.pluginId} 未安装在 ~/.config/quiteer-loom/plugins/`);
-  }
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { entry?: string };
   const entryPath = path.resolve(pluginDir, manifest.entry || './src/cli.mjs');

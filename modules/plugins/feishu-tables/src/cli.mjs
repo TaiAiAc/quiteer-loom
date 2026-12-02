@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {
   clearSecrets,
+  getTenantAccessToken,
   readSecrets,
   resolveAccessToken,
   runInteractiveOAuthLogin,
@@ -14,6 +15,16 @@ import {
   parseFeishuTableUrl,
   updateBitableRecord,
 } from './feishu-client.mjs';
+import {
+  downloadMediaViaLarkCli,
+  fetchBitableRecordsViaLarkCli,
+  fetchSpreadsheetRowsViaLarkCli,
+  getLarkCliStatus,
+  isLarkCliAvailable,
+  loginWithLarkCli,
+  logoutLarkCli,
+  updateBitableRecordViaLarkCli,
+} from './lark-cli-adapter.mjs';
 import { materializeTableArchive } from './materializer.mjs';
 
 function parseArgs(argv) {
@@ -69,6 +80,11 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
   if (opts.cmd === 'qr-login') {
+    if (await isLarkCliAvailable()) {
+      const res = await loginWithLarkCli();
+      console.log(JSON.stringify(res));
+      return;
+    }
     const res = await runInteractiveOAuthLogin({
       appId: opts.appId,
       appSecret: opts.appSecret,
@@ -79,29 +95,49 @@ async function main() {
   }
 
   if (opts.cmd === 'auth-status') {
+    const larkStatus = await getLarkCliStatus();
+    if (larkStatus?.loggedIn) {
+      console.log(JSON.stringify(larkStatus));
+      return;
+    }
     const s = readSecrets();
-    const loggedIn = Boolean(s.accessToken && (!s.expiresAt || Date.now() < Number(s.expiresAt) || s.refreshToken));
-    console.log(JSON.stringify({ loggedIn, userName: s.userName || null, expiresAt: s.expiresAt || null }));
+    const oauthValid = Boolean(s.accessToken && (!s.expiresAt || Date.now() < Number(s.expiresAt) || s.refreshToken));
+    const selfBuiltValid = Boolean(s.authMode === 'self-built' && s.appId && s.appSecret);
+    const loggedIn = oauthValid || selfBuiltValid;
+    console.log(
+      JSON.stringify({
+        loggedIn,
+        authMode: loggedIn ? (selfBuiltValid ? 'self-built' : 'oauth-qr') : null,
+        userName: loggedIn ? (selfBuiltValid ? '飞书自建应用' : s.userName || '飞书用户') : null,
+        appId: s.appId || null,
+        expiresAt: s.expiresAt || null,
+      }),
+    );
     return;
   }
 
   if (opts.cmd === 'logout') {
+    await logoutLarkCli();
     clearSecrets();
     console.log(JSON.stringify({ loggedIn: false }));
     return;
   }
 
   if (opts.cmd === 'login') {
-    if (!opts.appId || !opts.appSecret) {
-      console.error('用法: quiteer-feishu-tables login [--mode self-built|oauth] --app-id <ID> --app-secret <SECRET>');
+    const saved = readSecrets();
+    const appId = opts.appId || saved.appId || process.env.QUITEER_FEISHU_APP_ID || '';
+    const appSecret = opts.appSecret || saved.appSecret || process.env.QUITEER_FEISHU_APP_SECRET || '';
+    if (!appId || !appSecret) {
+      console.error('请填写飞书应用的 App ID 与 App Secret');
       process.exit(1);
     }
     if (opts.mode === 'oauth') {
-      await runInteractiveOAuthLogin({ appId: opts.appId, appSecret: opts.appSecret });
-      console.log(`已完成飞书个人 OAuth 授权，凭据已安全保存至 ${SECRETS_PATH}`);
+      const res = await runInteractiveOAuthLogin({ appId, appSecret, openBrowser: true });
+      console.log(JSON.stringify({ ...res, authMode: 'oauth-qr' }));
     } else {
-      writeSecrets({ authMode: 'self-built', appId: opts.appId, appSecret: opts.appSecret });
-      console.log(`已保存飞书自建应用凭据（默认模式）至 ${SECRETS_PATH}`);
+      const nextSecrets = { authMode: 'self-built', appId, appSecret, savedAt: new Date().toISOString() };
+      await getTenantAccessToken(nextSecrets, SECRETS_PATH);
+      console.log(JSON.stringify({ loggedIn: true, authMode: 'self-built', userName: '飞书自建应用', appId }));
     }
     return;
   }
@@ -112,13 +148,17 @@ async function main() {
       process.exit(1);
     }
 
-    const token = await resolveAccessToken();
+    const larkStatus = await getLarkCliStatus();
+    const useLarkCli = Boolean(larkStatus?.loggedIn);
+    const token = useLarkCli ? null : await resolveAccessToken();
     const parsed = parseFeishuTableUrl(opts.url);
     const rows = [];
     const pendingAttachments = [];
 
     if (parsed.kind === 'bitable') {
-      const { tableId, records } = await fetchBitableRecords(token, parsed);
+      const { tableId, records } = useLarkCli
+        ? await fetchBitableRecordsViaLarkCli(parsed)
+        : await fetchBitableRecords(token, parsed);
       records.forEach((rec, idx) => {
         const flat = rec.record_id ? { record_id: rec.record_id } : {};
         for (const [k, v] of Object.entries(rec.fields || {})) {
@@ -128,7 +168,9 @@ async function main() {
       });
       opts.taskId = opts.taskId || `FEISHU-${tableId.slice(0, 8)}`;
     } else {
-      const { sheetTitle, headers, rows: rawRows } = await fetchSpreadsheetRows(token, parsed);
+      const { sheetTitle, headers, rows: rawRows } = useLarkCli
+        ? await fetchSpreadsheetRowsViaLarkCli(parsed)
+        : await fetchSpreadsheetRows(token, parsed);
       for (const r of rawRows) {
         const obj = {};
         headers.forEach((h, idx) => {
@@ -143,7 +185,9 @@ async function main() {
     const attachments = [];
     for (const att of pendingAttachments) {
       try {
-        const buffer = await downloadFeishuMedia(token, att.fileToken);
+        const buffer = useLarkCli
+          ? await downloadMediaViaLarkCli(att.fileToken)
+          : await downloadFeishuMedia(token, att.fileToken);
         attachments.push({ filename: att.filename, rowRef: att.rowRef, buffer });
       } catch (err) {
         console.warn(`跳过下载失败附件 ${att.filename}: ${err.message}`);
@@ -174,7 +218,9 @@ async function main() {
       );
       process.exit(1);
     }
-    const token = await resolveAccessToken();
+    const larkStatus = await getLarkCliStatus();
+    const useLarkCli = Boolean(larkStatus?.loggedIn);
+    const token = useLarkCli ? null : await resolveAccessToken();
     const parsed = parseFeishuTableUrl(opts.url);
     if (parsed.kind !== 'bitable') {
       throw new Error('目前回填状态仅支持飞书多维表格（/base/ URL）');
@@ -182,12 +228,21 @@ async function main() {
     const fields = {};
     if (opts.status) fields[opts.statusField || '状态'] = opts.status;
     if (opts.note) fields[opts.noteField || '备注'] = opts.note;
-    await updateBitableRecord(token, {
-      appToken: parsed.appToken,
-      tableId: parsed.tableId,
-      recordId: opts.recordId,
-      fields,
-    });
+    if (useLarkCli) {
+      await updateBitableRecordViaLarkCli({
+        appToken: parsed.appToken,
+        tableId: parsed.tableId,
+        recordId: opts.recordId,
+        fields,
+      });
+    } else {
+      await updateBitableRecord(token, {
+        appToken: parsed.appToken,
+        tableId: parsed.tableId,
+        recordId: opts.recordId,
+        fields,
+      });
+    }
     console.log(`OK: 已回填 ${opts.recordId} (${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(', ')})`);
     return;
   }
