@@ -223,7 +223,6 @@ pub fn detect_runtime_prereqs() -> String {
     )
 }
 
-/// 每次启动桌面端自动执行的轻量自检（全部 4 项均通过才返回 ok: true，杜绝 3/4 误报通过）
 pub fn configure_harness(action: &str, project: &str, disabled: &str) -> Result<String, String> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let binary = exe.with_file_name(if cfg!(windows) { "shadow-check.exe" } else { "shadow-check" });
@@ -231,6 +230,7 @@ pub fn configure_harness(action: &str, project: &str, disabled: &str) -> Result<
     run_toolchain_args("harness", &[action, "--project", project, "--sidecar", &binary, &format!("--disable={}", disabled)], None, None)
 }
 
+/// 每次启动桌面端自动执行的轻量自检（全部 4 项均通过才返回 ok: true，杜绝 3/4 误报通过）
 pub fn run_startup_self_check() -> String {
     let exe_dir = env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let sidecar_ok = exe_dir
