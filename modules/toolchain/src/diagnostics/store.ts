@@ -22,7 +22,7 @@ const SEVERITY_RANK: Record<DiagnosticSeverity, number> = {
 
 /**
  * 内存统一诊断池：
- * - 按引擎来源（oxlint / oxfmt / ts7 / vue-tsc）与文件路径分桶存储
+ * - 按引擎来源（oxlint / ts7 / vue-tsc）与文件路径分桶存储
  * - 任一引擎增量刷新某文件时，不影响其他引擎在该文件上的诊断
  * - 查询时跨引擎去重、稳定排序并支持按文件/级别/来源过滤
  */
@@ -153,7 +153,6 @@ export class DiagnosticsStore {
     const files = new Set<string>();
     const bySource: Record<DiagnosticSource, number> = {
       oxlint: 0,
-      oxfmt: 0,
       ts7: 0,
       'vue-tsc': 0,
     };

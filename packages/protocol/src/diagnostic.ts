@@ -1,9 +1,9 @@
 /**
  * 统一诊断数据模型
- * 聚合来自 oxlint / oxfmt / ts7(tsgo) / vue-tsc 等多路引擎的报错
+ * 聚合来自 oxlint / ts7(tsgo) / vue-tsc 等多路引擎的报错
  */
 
-export type DiagnosticSource = 'oxlint' | 'oxfmt' | 'ts7' | 'vue-tsc';
+export type DiagnosticSource = 'oxlint' | 'ts7' | 'vue-tsc';
 
 export type DiagnosticSeverity = 'error' | 'warning' | 'info';
 

@@ -16,7 +16,7 @@
 ### 响应格式
 
 ```json
-{"id":"550e8400-e29b-41d4-a716-446655440000","ok":true,"result":{"summary":{"totalFiles":1,"errorCount":1,"warningCount":0,"infoCount":0,"bySource":{"oxlint":0,"oxfmt":0,"ts7":1,"vue-tsc":0}},"diagnostics":[...],"compactText":"# src/App.vue (1E)\n12:5 [TS2322] Type 'string' is not assignable to type 'number'."}}
+{"id":"550e8400-e29b-41d4-a716-446655440000","ok":true,"result":{"summary":{"totalFiles":1,"errorCount":1,"warningCount":0,"infoCount":0,"bySource":{"oxlint":0,"ts7":1,"vue-tsc":0}},"diagnostics":[...],"compactText":"# src/App.vue (1E)\n12:5 [TS2322] Type 'string' is not assignable to type 'number'."}}
 ```
 
 ### 支持的方法列表

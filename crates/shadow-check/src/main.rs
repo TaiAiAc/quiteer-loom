@@ -15,7 +15,6 @@ enum Subcommand {
     Build,
     Dev,
     Check,
-    Fmt,
     Context,
     Status,
     Impact,
@@ -69,7 +68,6 @@ fn print_agent_help() {
         "shadow-check (Quiteer Loom Agent CLI)
 Usage:
   shadow-check [check] [files...] [--fresh] [--strict] [--agent <name>] [--project <dir>] [--json]
-  shadow-check fmt [--check] [files...] [--agent <name>] [--project <dir>]
   shadow-check context [--agent <name>] [--project <dir>] [--json]
   shadow-check status  [--project <dir>] [--json]
   shadow-check impact <file> [--agent <name>] [--project <dir>]
@@ -254,10 +252,6 @@ fn parse_cli_args() -> CliOptions {
             }
             "plugins" => {
                 subcommand = Subcommand::Plugins;
-                i = 1;
-            }
-            "fmt" => {
-                subcommand = Subcommand::Fmt;
                 i = 1;
             }
             "--help" | "-h" | "help" => {
@@ -584,6 +578,10 @@ fn run_status_cmd(socket_path: &str, json_output: bool) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if env::args().nth(1).as_deref() == Some("fmt") {
+        eprintln!("shadow-check fmt has been removed.");
+        return ExitCode::from(1);
+    }
     let opts = parse_cli_args();
     if opts.subcommand == Subcommand::Map {
         let out = repo_map::generate_repo_map(
@@ -1058,23 +1056,6 @@ fn main() -> ExitCode {
             opts.json_output,
             true,
         );
-    }
-    if opts.subcommand == Subcommand::Fmt {
-        let check_only = opts.files.iter().any(|f| f == "--check" || f == "-c");
-        let targets: Vec<String> = opts
-            .files
-            .iter()
-            .filter(|f| *f != "--check" && *f != "-c")
-            .cloned()
-            .collect();
-        let req = format!(
-            r#"{{"id":{},"method":"format_files","params":{{"files":{},"write":{},"caller":{}}}}}"#,
-            escape_json_string(&make_request_id("fmt")),
-            encode_string_array(&targets),
-            if check_only { "false" } else { "true" },
-            escape_json_string(&opts.caller)
-        );
-        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
     }
     if opts.subcommand == Subcommand::Todo {
         let first = opts.files.first().map(|s| s.as_str());

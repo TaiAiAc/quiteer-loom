@@ -17,7 +17,6 @@ import { inspectProjectContext } from '../context/project-context.js';
 import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
 import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
-import { runOxfmt } from '../engines/oxfmt-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
 import { FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
@@ -99,7 +98,7 @@ export class ShadowToolchainDaemon {
     this.workspace = new ShadowWorkspace(options.projectRoot, options.cacheBaseDir);
     this.store = new DiagnosticsStore(this.workspace.paths.projectRoot);
     this.telemetry = new TelemetryTracker();
-    const actions: Record<string, string> = { create_snapshot: '创建 Git 快照', format_files: '格式化文件',
+    const actions: Record<string, string> = { create_snapshot: '创建 Git 快照',
       trigger_lint: '执行增量检查', manage_task_version: '管理任务包版本', acquire_file_locks: '申请文件锁',
       release_file_locks: '释放文件锁', run_shadow_build: '运行构建', start_shadow_dev: '启动开发服务',
       stop_shadow_dev: '停止开发服务' };
@@ -246,7 +245,7 @@ export class ShadowToolchainDaemon {
         ? {
             ...checked,
             lintErrorCount: allMatched.filter((d) =>
-              d.severity === 'error' && (d.source === 'oxlint' || d.source === 'oxfmt'),
+              d.severity === 'error' && d.source === 'oxlint',
             ).length,
           }
         : checked;
@@ -335,27 +334,6 @@ export class ShadowToolchainDaemon {
           durationMs: res.durationMs,
           errorCount: summary.errorCount,
           warningCount: summary.warningCount,
-        });
-      }
-      return res;
-    });
-
-    this.ipcServer.register('format_files', async (rawParams) => {
-      const params = (rawParams ?? {}) as { files?: string[]; write?: boolean; caller?: AgentCaller };
-      const res = await runOxfmt(this.workspace.paths.projectRoot, params.files ?? [], {
-        write: params.write ?? true,
-        store: this.store,
-      });
-      const summary = this.store.summarize();
-      if (params.caller !== 'desktop') {
-        this.telemetry.record({
-          caller: params.caller ?? 'hook-cli',
-          tool: 'format_files',
-          files: params.files ?? [],
-          durationMs: res.durationMs,
-          errorCount: summary.errorCount,
-          warningCount: summary.warningCount,
-          note: res.write ? 'write' : `check:${res.unformattedFiles.length}`,
         });
       }
       return res;

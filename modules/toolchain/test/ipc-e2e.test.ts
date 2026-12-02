@@ -105,6 +105,9 @@ test('MCP stdio returns complete multiline todo records on request', async t => 
     args: ['--import', 'tsx', fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url)), '--project', host],
     env: { SHADOW_TOOLCHAIN_CACHE_DIR: cache },
   }));
+  const listed = await client.listTools();
+  assert.ok(listed.tools.some(tool => tool.name === 'get_diagnostics'));
+  assert.ok(!listed.tools.some(tool => tool.name === 'format_files'));
   const note = '中文 😀 "A" \\first\n\n' + 'second '.repeat(30).trim();
   const html = '<p>one</p><p>two</p>';
   const ipc = new IpcClient(daemon.workspace.paths.socketPath);
