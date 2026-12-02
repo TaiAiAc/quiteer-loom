@@ -127,7 +127,7 @@ jobs:
               - macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh | bash`
               - Windows PowerShell: `irm https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.ps1 | iex`
             - **官方文档**：https://taiaiac.github.io/quiteer-loom/
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
 
   attach-cli-to-release:
