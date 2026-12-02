@@ -6,6 +6,7 @@ import type { DiagnosticSeverity, DiagnosticSource, DiagnosticSummary, UnifiedDi
  */
 
 export type AgentCaller =
+  | 'deepseek'
   | 'codex'
   | 'antigravity'
   | 'claude-code'

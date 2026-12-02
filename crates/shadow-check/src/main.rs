@@ -92,7 +92,7 @@ Usage:
   shadow-check todo [done <T-01> | add <title> | rm <T-01>] [--agent <name>] [--project <dir>]
   shadow-check locks [unlock [file]] [--project <dir>]
   shadow-check overlaps [--project <dir>]
-  shadow-check setup [all|claude-code|antigravity|codex|cursor] [--disable=...] [--project <dir>]
+  shadow-check setup [all|claude-code|antigravity|codex|cursor|deepseek] [--disable=...] [--project <dir>]
   shadow-check rules [show|sync]
   shadow-check daemon [start|stop|status] [--project <dir>]
   shadow-check ui [--module <id>] [--project <dir>]
@@ -850,7 +850,7 @@ fn main() -> ExitCode {
 
     if opts.subcommand == Subcommand::Setup {
         return match shadow_core::history::tracked("cli", "配置 AI 工具", &opts.project_root, "", ||
-            admin_ops::run_setup(&opts.project_root, &opts.files, opts.json_output)) {
+            admin_ops::run_setup(&opts.project_root, &opts.files, opts.json_output, opts.cache_dir.as_deref())) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check setup] {}", e);

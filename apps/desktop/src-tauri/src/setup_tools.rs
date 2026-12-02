@@ -93,17 +93,18 @@ fn toolchain_node() -> Option<PathBuf> {
         .or_else(|| resolve_executable("node"))
 }
 
-/// 自动探测本机已安装的 4 端 AI Coding 工具
+/// 自动探测本机已安装的 AI Coding 工具
 pub fn detect_installed_agents() -> String {
     let home = home_dir();
     let claude = home.join(".claude").exists();
     let antigravity = home.join(".gemini").exists();
     let codex = home.join(".codex").exists();
     let cursor = home.join(".cursor").exists();
+    let deepseek = env::var_os("DSH_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".dsh")).is_dir();
 
     format!(
-        r#"{{"claude-code":{},"antigravity":{},"codex":{},"cursor":{}}}"#,
-        claude, antigravity, codex, cursor
+        r#"{{"claude-code":{},"antigravity":{},"codex":{},"cursor":{},"deepseek":{}}}"#,
+        claude, antigravity, codex, cursor, deepseek
     )
 }
 
@@ -345,6 +346,14 @@ pub fn write_workspaces_registry(json_str: &str, before: Option<&str>) -> Result
     let before = before.filter(|value| !value.is_empty() && *value != "null")
         .ok_or("请先读取工作区，再保存修改。")?;
     history_request(&format!(r#"{{"action":"registry-write","after":{},"before":{}}}"#, json_str, before))
+}
+
+pub fn configure_deepseek(project: &str, disabled: &str) -> Result<String, String> {
+    validate_workspace_directory(project)?;
+    let mut args = vec!["deepseek", "--project", project, "--json"];
+    let flag = format!("--disable={}", disabled);
+    if !disabled.is_empty() { args.push(&flag); }
+    run_toolchain_args("setup", &args, None, None)
 }
 
 pub fn history_request(request: &str) -> Result<String, String> {
