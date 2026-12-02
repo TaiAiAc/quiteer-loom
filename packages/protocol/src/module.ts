@@ -7,7 +7,7 @@
 export type ModuleLifecycleStatus = 'idle' | 'starting' | 'running' | 'degraded' | 'error' | 'stopped';
 
 export interface ShadowModuleManifest {
-  /** 模块唯一 ID，例如 "toolchain"、"shadow-dev"、"port-manager" */
+  /** 模块唯一 ID，例如 "toolchain" */
   id: string;
   /** 桌面端显示名称 */
   name: string;
