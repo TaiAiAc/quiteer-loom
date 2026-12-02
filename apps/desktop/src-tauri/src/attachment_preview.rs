@@ -25,11 +25,14 @@ pub fn with_preview_paths(
     mut allow: impl FnMut(&Path) -> bool,
 ) -> Result<String, String> {
     let mut data: Value = serde_json::from_str(reply).map_err(|e| e.to_string())?;
+    let hash = data.pointer("/result/todoProjectHash").and_then(Value::as_str)
+        .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or(project_hash).to_owned();
     let Some(todos) = data.pointer_mut("/result/todos").and_then(Value::as_array_mut) else {
         return Ok(reply.to_owned());
     };
     let pool = cache.canonicalize().ok()
-        .map(|p| p.join(project_hash).join("assets-pool"));
+        .map(|p| p.join(hash).join("assets-pool"));
     for todo in todos {
         if let Some(attachments) = todo.get_mut("attachments").and_then(Value::as_array_mut) {
             for att in attachments {

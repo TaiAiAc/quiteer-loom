@@ -17,6 +17,7 @@ import { inspectProjectContext } from '../context/project-context.js';
 import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
 import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
+import { runOxfmt } from '../engines/oxfmt-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
 import { FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
@@ -25,12 +26,13 @@ import { analyzeFileImpact } from '../tools/file-impact.js';
 import { checkIpcBridge } from '../tools/ipc-bridge.js';
 import { createGitSafetySnapshot } from '../tools/snapshot.js';
 import { getTaskPacket, listTaskPackets, manageTaskVersion } from '../tools/task-packet.js';
-import { addWorkspaceTodo, deleteWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos, updateWorkspaceTodoStatus, type TodoAttachmentInput, type TodoPriority, type TodoStatus } from '../tools/todos.js';
+import { addWorkspaceTodo, deleteWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos, resolveTodoWorkspace, updateWorkspaceTodoStatus, type TodoAttachmentInput, type TodoPriority, type TodoStatus } from '../tools/todos.js';
 import { generateRepoMap, readCodeSkeleton } from '../tools/repo-map.js';
 import { generateReleaseNotes } from '../tools/release-notes.js';
 import { acquireFileLocks, checkFileLockConflicts, formatLocksCompact, listActiveFileLocks, releaseFileLocks, scanBranchFileOverlaps } from '../tools/file-locks.js';
 import { deleteConfiguredSource, formatSourcesCompact, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
 
 export interface DaemonOptions {
   projectRoot: string;
@@ -97,7 +99,17 @@ export class ShadowToolchainDaemon {
     this.workspace = new ShadowWorkspace(options.projectRoot, options.cacheBaseDir);
     this.store = new DiagnosticsStore(this.workspace.paths.projectRoot);
     this.telemetry = new TelemetryTracker();
-    this.ipcServer = new IpcServer(this.workspace.paths.socketPath);
+    const actions: Record<string, string> = { create_snapshot: '创建 Git 快照', format_files: '格式化文件',
+      trigger_lint: '执行增量检查', manage_task_version: '管理任务包版本', acquire_file_locks: '申请文件锁',
+      release_file_locks: '释放文件锁', run_shadow_build: '运行构建', start_shadow_dev: '启动开发服务',
+      stop_shadow_dev: '停止开发服务' };
+    const ctx = projectContext(this.workspace.paths.projectRoot, options.cacheBaseDir);
+    this.ipcServer = new IpcServer(this.workspace.paths.socketPath, (method, raw, run) => {
+      if (!actions[method]) return run();
+      const params = (raw || {}) as { taskId?: string; action?: string; version?: number; label?: string };
+      const target = [params.taskId, params.action, params.version, params.label].filter(Boolean).join(' ');
+      return traceOperation(ctx, actions[method], target, run);
+    });
     this.oxlintEngine = new OxlintEngine(this.workspace, this.store, {
       binaryPath: options.oxlintBinary,
     });
@@ -323,6 +335,27 @@ export class ShadowToolchainDaemon {
           durationMs: res.durationMs,
           errorCount: summary.errorCount,
           warningCount: summary.warningCount,
+        });
+      }
+      return res;
+    });
+
+    this.ipcServer.register('format_files', async (rawParams) => {
+      const params = (rawParams ?? {}) as { files?: string[]; write?: boolean; caller?: AgentCaller };
+      const res = await runOxfmt(this.workspace.paths.projectRoot, params.files ?? [], {
+        write: params.write ?? true,
+        store: this.store,
+      });
+      const summary = this.store.summarize();
+      if (params.caller !== 'desktop') {
+        this.telemetry.record({
+          caller: params.caller ?? 'hook-cli',
+          tool: 'format_files',
+          files: params.files ?? [],
+          durationMs: res.durationMs,
+          errorCount: summary.errorCount,
+          warningCount: summary.warningCount,
+          note: res.write ? 'write' : `check:${res.unformattedFiles.length}`,
         });
       }
       return res;
@@ -559,7 +592,7 @@ export class ShadowToolchainDaemon {
           note: `${todos.filter((t) => t.status !== 'done').length} pending`,
         });
       }
-      return { todos, compactText };
+      return { todos, compactText, todoProjectHash: resolveTodoWorkspace(this.workspace).paths.projectHash };
     });
 
     for (const method of ['add_todo', 'add_todo_once'] as const) {

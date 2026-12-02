@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Quiteer Loom main window, popout module windows, and native notifications",
-  "windows": ["main", "popout-*"],
+  "description": "Quiteer Loom main window and native notifications",
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "notification:default"

@@ -1,0 +1,162 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { applyRemoteRestore, atomicJson, listHistory, lookupHistory, previewRestore, projectContext, readDocument, removeHistory, restoreHistory, saveDocument, traceOperation } from '../../runtime/operation-history.mjs';
+import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { resolvePluginDir } from '../tools/sources-registry.js';
+
+interface WorkspaceItem { id: string; path: string; name: string; folders?: string[]; sources?: unknown[] }
+interface Request {
+  action: string; id?: string; project?: string; search?: string; status?: string;
+  confirmed?: boolean; token?: string; page?: number; key?: string; value?: string;
+  before?: WorkspaceItem[]; after?: WorkspaceItem[];
+  settings?: Record<string, string>;
+}
+function hydratedRegistry(data: WorkspaceItem[]) {
+  return data.map(ws => {
+    const ctx = projectContext(ws.path);
+    if (fs.existsSync(path.join(new ShadowWorkspace(ws.path).paths.rootDir, 'sources.json'))) {
+      return { ...ws, sources: readDocument(ctx, 'sources') as unknown[] };
+    }
+    if (ws.sources?.length) saveDocument(ctx, 'sources', [], ws.sources, '迁移旧版工作区链接');
+    return ws;
+  });
+}
+export async function historyRequest(request: Request) {
+  const ctx = projectContext();
+  const id = request.id || '';
+  const filter = { project: request.project ? projectContext(request.project).project : '', search: request.search, status: request.status };
+  switch (request.action) {
+    case 'list': {
+      const all = listHistory(ctx, filter);
+      const page = Math.min(Math.max(0, Math.floor(request.page || 0)), Math.max(0, Math.ceil(all.length / 30) - 1));
+      return { items: all.slice(page * 30, page * 30 + 30), total: all.length, page };
+    }
+    case 'export': return listHistory(ctx, filter);
+    case 'export-file': {
+      const file = path.join(os.homedir(), '.config', 'quiteer-loom', 'exports', '操作记录-' + randomUUID() + '.json');
+      const data = listHistory(ctx, filter);
+      return traceOperation(ctx, '导出操作记录', '', () => {
+        atomicJson(file, data);
+        return { path: file, count: data.length };
+      });
+    }
+    case 'preview':
+    case 'restore': {
+      const entry = lookupHistory(ctx, id);
+      if (!entry.remote) return request.action === 'preview' ? previewRestore(ctx, id)
+        : restoreHistory(ctx, id, request.confirmed === true, request.token);
+      const plugin = resolvePluginDir('quiteer-plugin-feishu-tables');
+      if (!plugin) throw new Error('找不到飞书表格插件。');
+      const { createTableRequest } = await import(pathToFileURL(path.join(plugin, 'src', 'feishu-client.mjs')).href);
+      const { previewRecord, writeTrackedRecord } = await import(pathToFileURL(path.join(plugin, 'src', 'record-history.mjs')).href);
+      const api = await createTableRequest();
+      if (request.action === 'preview') return previewRecord(entry, api);
+      if (request.confirmed !== true) throw new Error('写回飞书原表需要确认。');
+      return applyRemoteRestore(ctx, id, async item => {
+        const record = item.remote!;
+        try {
+          const preview = await previewRecord({ ...item, restoring: false }, api);
+          if (request.token && request.token !== preview.token) throw new Error('预览后记录已变化。');
+        } catch (error) { throw Object.assign(new Error(String(error)), { beforeWrite: true }); }
+        await writeTrackedRecord(projectContext(item.project), record.url, record.undo, {
+          id: record.undo === 'create' ? undefined : record.recordId, tableId: record.tableId,
+          fields: record.previous, stamp: record.after?.stamp, confirm: true,
+        }, { request: api, expected: record, label: '恢复飞书记录', parent: id });
+      });
+    }
+    case 'remove': return removeHistory(ctx, id, request.confirmed === true);
+    case 'registry-read': return hydratedRegistry(readDocument(ctx, 'workspaces') as WorkspaceItem[]);
+    case 'registry-write': {
+      const current = readDocument(ctx, 'workspaces') as WorkspaceItem[];
+      const before = request.before ?? current;
+      const after = request.after;
+      if (!Array.isArray(after) || !Array.isArray(before) || !after.every(ws => ws?.id && typeof ws.name === 'string' && ws.path && path.isAbsolute(ws.path))) {
+        throw new Error('工作区数据无效。');
+      }
+      // Sources have a project-level store. Preserve the legacy copy while editing registry metadata.
+      const stripMirror = (list: WorkspaceItem[]) => list.map(ws => {
+        const old = current.find(item => item.path === ws.path);
+        if (!old || !fs.existsSync(path.join(new ShadowWorkspace(ws.path).paths.rootDir, 'sources.json'))) return ws;
+        const { sources: _sources, ...metadata } = ws;
+        return Object.hasOwn(old, 'sources') ? { ...metadata, sources: old.sources } : metadata;
+      });
+      const result = saveDocument(ctx, 'workspaces', stripMirror(before), stripMirror(after), '修改工作区');
+      return hydratedRegistry(result);
+    }
+    case 'preferences-read': return readDocument(ctx, 'preferences');
+    case 'preferences-import': {
+      const current = readDocument(ctx, 'preferences') as Record<string,string>;
+      const legacy = Object.fromEntries(Object.entries(request.settings || {}).filter(([key, val]) =>
+        ['last_project', 'notify', 'theme'].includes(key) && typeof val === 'string' && !Object.hasOwn(current, key)));
+      return saveDocument(ctx, 'preferences', current, { ...current, ...legacy }, '迁移旧版工作台设置');
+    }
+    case 'preferences-set': {
+      if (!request.key || !/^[A-Za-z][a-zA-Z0-9_.-]{0,80}$/.test(request.key) || typeof request.value !== 'string') throw new Error('工作台设置无效。');
+      const current = readDocument(ctx, 'preferences') as Record<string,string>;
+      saveDocument(ctx, 'preferences', current, { ...current, [request.key]: request.value }, '更改工作台设置', request.key);
+      return { saved: true };
+    }
+    default: throw new Error('未知的操作记录命令。');
+  }
+}
+export async function runHistoryCli(args: string[]) {
+  const arg = (name: string) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
+  if (args[0] === '--input') {
+    console.log(JSON.stringify(await historyRequest(JSON.parse(fs.readFileSync(0, 'utf8')))));
+    return;
+  }
+  const [action = 'list', id] = args;
+  const result = await historyRequest({ action, id, project: arg('--project'), search: arg('--search'), status: arg('--status'),
+    page: Number(arg('--page') || 0), token: arg('--token'), confirmed: args.includes('--yes'), key: arg('--key'), value: arg('--value') });
+  console.log(JSON.stringify(result, null, 2));
+}
+async function readCliRegistry() {
+  const ctx = projectContext();
+  const dir = path.join(os.homedir(), '.config', 'quiteer-loom');
+  const database = path.join(dir, 'quiteer.db');
+  if (!fs.existsSync(path.join(dir, 'workspaces.json')) && fs.existsSync(database)) {
+    const { DatabaseSync } = await import('node:sqlite').catch(() => {
+      throw new Error('请先在桌面工作台打开一次旧版工作区，或使用随安装包提供的 CLI 完成迁移。');
+    });
+    const db = new DatabaseSync(database, { readOnly: true });
+    try {
+      if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='workspaces'").get()) {
+        const rows = db.prepare('SELECT id, name, primary_path, folders_json, sources_json FROM workspaces ORDER BY sort_order').all();
+        const legacy = rows.map(row => ({ id: String(row.id), name: String(row.name), path: String(row.primary_path),
+          folders: JSON.parse(String(row.folders_json)), sources: JSON.parse(String(row.sources_json)) }));
+        if (legacy.length) saveDocument(ctx, 'workspaces', [], legacy, '迁移旧版工作区');
+      }
+    } finally { db.close(); }
+  }
+  return readDocument(ctx, 'workspaces') as WorkspaceItem[];
+}
+
+export async function cliWorkspaces(args: string[]) {
+  const ctx = projectContext();
+  const data = await readCliRegistry();
+  const [action = 'list', target, name] = args;
+  if (action === 'list') return console.log(JSON.stringify(hydratedRegistry(data)));
+  if (!target) throw new Error('请指定工作区编号或目录。');
+  const root = projectContext(target).project;
+  const matches = data.filter(item => item.id === target);
+  const byPath = data.find(item => path.relative(item.path, root) === '');
+  if (!byPath && matches.length > 1) throw new Error('多个工作区具有相同编号，请使用完整目录路径。');
+  const existing = byPath ?? matches[0];
+  if (action === 'add') {
+    if (!existing) {
+      const ws = { id: 'ws-' + randomUUID(), name: name || path.basename(root), path: root, folders: [root], sources: [] };
+      saveDocument(ctx, 'workspaces', data, [ws, ...data], '新增工作区', ws.id);
+    }
+  } else {
+    if (!existing) throw new Error('工作区不存在。');
+    if (action === 'rename' && name?.trim()) {
+      saveDocument(ctx, 'workspaces', data, data.map(item => item === existing ? { ...item, name: name.trim() } : item), '修改工作区名称', existing.id);
+    } else if (action === 'remove' && args.includes('--yes')) {
+      saveDocument(ctx, 'workspaces', data, data.filter(item => item !== existing), '移除工作区', existing.id);
+    } else throw new Error('用法 shadow-check workspaces rename <工作区> <名称> 或 remove <工作区> --yes');
+  }
+  console.log('OK: ' + action + ' ' + (existing?.path || root));
+}

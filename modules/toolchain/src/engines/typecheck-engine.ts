@@ -412,9 +412,13 @@ export class TypecheckEngine {
     this.failure = null;
     const parser = new TscWatchStreamParser(this.workspace.paths.projectRoot, source);
 
-    const proc = spawn(bin, args, {
+    // Spawn a supplied Node entry directly so stopping the watcher terminates the compiler itself.
+    const isNodeEntry = /\.[cm]?js$/i.test(bin);
+    const proc = spawn(isNodeEntry ? process.execPath : bin, isNodeEntry ? [bin, ...args] : args, {
       cwd: this.workspace.paths.projectRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
+      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin),
+      windowsHide: true,
       env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' },
     });
     this.child = proc;

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import type { IpcMethod, IpcRequest, IpcResponse } from '@shadow/protocol';
+import { asHistoryCaller } from '../../runtime/operation-history.mjs';
 
 export type IpcHandler = (params: unknown) => Promise<unknown> | unknown;
 
@@ -14,7 +15,7 @@ export class IpcServer {
   private readonly handlers = new Map<IpcMethod, IpcHandler>();
   private server: net.Server | null = null;
 
-  constructor(socketPath: string) {
+  constructor(socketPath: string, private readonly around?: (method: IpcMethod, params: unknown, run: () => unknown) => unknown) {
     this.socketPath = socketPath;
   }
 
@@ -106,7 +107,9 @@ export class IpcServer {
     }
 
     try {
-      const result = await handler(req.params);
+      const params = req.params as { caller?: string } | undefined;
+      const run = () => handler(req.params);
+      const result = await asHistoryCaller(params?.caller || 'cli', () => this.around ? this.around(req.method, req.params, run) : run());
       this.writeResponse(socket, { id: req.id, ok: true, result });
     } catch (err) {
       this.writeResponse(socket, {

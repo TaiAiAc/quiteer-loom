@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
+import { createShadowMcpServer } from '../src/mcp/server.js';
+import { getTaskPacket, manageTaskVersion } from '../src/tools/task-packet.js';
+import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
+import { getLarkCliStatus, larkRequest, loginWithLarkCli, logoutLarkCli, verificationLink } from '../../plugins/feishu-tables/src/lark-cli-adapter.mjs';
+import { tableOperation } from '../../plugins/feishu-tables/src/feishu-client.mjs';
+import { materializeTableArchive } from '../../plugins/feishu-tables/src/materializer.mjs';
+
+const baseUrl = 'https://team.feishu.cn/base/appA?table=tblA';
+const sheetUrl = 'https://team.feishu.cn/sheets/book?sheet=sheetA';
+
+test('the official CLI uses the personal identity, reads JSON from stdin and unwraps API results', async () => {
+  const body = { fields: { 名称: '空格 " 换行\n' } };
+  const result = await larkRequest('POST', '/open-apis/bitable/v1/apps/appA/tables/tblA/records', { body },
+    async (args: string[], options: { input: string }) => {
+      assert.deepEqual(args.slice(-4), ['--as', 'user', '--data', '-']);
+      assert.deepEqual(JSON.parse(options.input), body);
+      return '{"ok":true,"data":{"record":{"record_id":"recA"}}}';
+    });
+  assert.equal(result.record.record_id, 'recA');
+});
+
+test('bot availability never counts as a personal login, and status never installs anything', async () => {
+  const state = await getLarkCliStatus(async (args: string[]) => {
+    assert.deepEqual(args, ['whoami', '--as', 'user']);
+    return JSON.stringify({ identity: 'bot', available: true, appId: 'appA' });
+  });
+  assert.equal(state.loggedIn, false);
+  assert.equal(state.configured, true);
+  assert.equal(state.userName, null);
+  const absent = await getLarkCliStatus(async () => { throw Object.assign(new Error(), { code: 'cli_missing' }); });
+  assert.deepEqual(absent, { loggedIn: false, configured: false, cliInstalled: false });
+});
+
+test('fresh binding installs once, streams application and personal QR events before approval, then verifies the user', async () => {
+  let installed = false, configured = false, approved = false, installs = 0;
+  const events: { stage: string; url?: string; qr?: string }[] = [];
+  const run = async (args: string[], options: { cwd?: string; onStderr?: (s: string) => void } = {}) => {
+    if (args[0] === 'whoami') {
+      assert.deepEqual(args, ['whoami', '--as', 'user']);
+      if (!installed || !configured) throw Object.assign(new Error(), { code: installed ? 'not_configured' : 'cli_missing' });
+      return JSON.stringify({ identity: 'user', available: approved, appId: 'abc', onBehalfOf: { userName: '测试成员' } });
+    }
+    if (args[0] === 'config') {
+      options.onStderr?.('  https://open.feishu.cn/setup');
+      assert.equal(events.at(-1)?.url, 'https://open.feishu.cn/setup');
+      configured = true;
+      return '';
+    }
+    if (args[1] === 'qrcode') {
+      fs.writeFileSync(path.join(options.cwd!, 'login.png'), 'test image');
+      return '';
+    }
+    if (args.includes('--no-wait')) {
+      assert.ok(args.includes('--scope'));
+      return JSON.stringify({ verification_url: 'https://accounts.feishu.cn/authorize', device_code: 'private-device-code', expires_in: 600 });
+    }
+    assert.deepEqual(args, ['auth', 'login', '--device-code', 'private-device-code', '--json']);
+    assert.ok(events.some(e => e.stage === 'authorize' && e.qr));
+    approved = true;
+    return '{}';
+  };
+  const login = () => loginWithLarkCli({ run, openBrowser: false,
+    install: async () => { installed = true; installs++; }, progress: (event: typeof events[number]) => events.push(event) });
+  assert.equal((await login()).userName, '测试成员');
+  assert.ok(events.some(e => e.stage === 'setup' && e.qr));
+  assert.ok(!JSON.stringify(events).includes('private-device-code'));
+  await login();
+  assert.equal(installs, 1);
+  assert.equal(verificationLink('https://open.feishu.cn.example.org/fake'), null);
+});
+
+test('failed personal grants remain unbound and expired profiles can be logged out', async () => {
+  const run = async (args: string[]) => {
+    if (args[0] === 'whoami') return '{"identity":"user","available":false,"appId":"appA","tokenStatus":"expired"}';
+    if (args.includes('--no-wait')) return '{"verification_url":"https://open.feishu.cn/grant","device_code":"device"}';
+    if (args.includes('qrcode')) throw new Error('image unavailable');
+    if (args.includes('--device-code')) throw new Error('授权过期');
+    assert.deepEqual(args, ['auth', 'logout', '--json']);
+    return '{}';
+  };
+  await assert.rejects(loginWithLarkCli({ run, openBrowser: false }), /授权过期/);
+  assert.equal((await getLarkCliStatus(run)).loggedIn, false);
+  await logoutLarkCli(run);
+});
+
+test('Bitable resolves wiki links, follows field and record pagination, and sends only confirmed mutations', async () => {
+  const calls: { method: string; api: string; body?: unknown }[] = [];
+  const request = async (method: string, api: string, args: { params?: Record<string, string>; body?: unknown } = {}) => {
+    if (api.endsWith('/get_node')) return { node: { obj_type: 'bitable', obj_token: 'appA' } };
+    if (method === 'GET') {
+      const fields = api.endsWith('/fields');
+      if (!fields) assert.equal(args.params?.view_id, 'viewA');
+      const page = Boolean(args.params?.page_token);
+      return { items: fields ? [{ field_name: page ? '金额' : '标题', type: page ? 2 : 1 }]
+        : [{ record_id: page ? 'recB' : 'recA', fields: { 标题: '条目' } }], has_more: !page, page_token: page ? undefined : 'next' };
+    }
+    calls.push({ method, api, body: args.body });
+    return {};
+  };
+  const list = await tableOperation(request, 'https://team.feishu.cn/wiki/node?table=tblA&view=viewA', 'list');
+  assert.deepEqual(list.fields.map((f: { key: string }) => f.key), ['标题', '金额']);
+  assert.deepEqual(list.rows.map((r: { id: string }) => r.id), ['recA', 'recB']);
+  const fields = { 标题: '新任务' };
+  await tableOperation(request, baseUrl, 'create', { fields });
+  await tableOperation(request, baseUrl, 'update', { id: 'recA', fields });
+  await assert.rejects(tableOperation(request, baseUrl, 'delete', { id: 'recA' }), /确认/);
+  await tableOperation(request, baseUrl, 'delete', { id: 'recA', confirm: true });
+  assert.deepEqual(calls.map(c => c.method), ['POST', 'PUT', 'DELETE']);
+  assert.deepEqual(calls[1], { method: 'PUT', api: '/open-apis/bitable/v1/apps/appA/tables/tblA/records/recA', body: { fields } });
+});
+
+test('Sheets preserves physical row numbers, duplicate headers and unaffected cells, and rejects a moved row', async () => {
+  let values: unknown[][] = [['列', '列'], [], ['旧值', 42]];
+  const writes: { method: string; api: string; body: any }[] = [];
+  const request = async (method: string, api: string, options?: { body: unknown }) => {
+    if (api.endsWith('/query')) return { sheets: [{ sheet_id: 'sheetA', title: '工作表', grid_properties: { row_count: 20, column_count: 2 } }] };
+    if (method === 'GET') return { valueRange: { values } };
+    writes.push({ method, api, body: options?.body });
+    return {};
+  };
+  const list = await tableOperation(request, sheetUrl);
+  assert.equal(list.rows[0].id, '3');
+  assert.equal(list.rows[0].values.B, 42);
+  const sel = { id: '3', stamp: list.rows[0].stamp, tableId: 'sheetA' };
+  await tableOperation(request, sheetUrl, 'update', { ...sel, fields: { A: '改' } });
+  assert.deepEqual(writes[0].body.valueRanges, [{ range: 'sheetA!A3:A3', values: [['改']] }]);
+  await tableOperation(request, sheetUrl, 'delete', { ...sel, confirm: true });
+  assert.deepEqual(writes[1].body.dimension, { sheetId: 'sheetA', majorDimension: 'ROWS', startIndex: 3, endIndex: 3 });
+  values.unshift([]);
+  await assert.rejects(tableOperation(request, sheetUrl, 'delete', { ...sel, confirm: true }), /刷新/);
+  assert.equal(writes.length, 2);
+  values = [];
+  await tableOperation(request, sheetUrl, 'create', { fields: { A: '首条数据' } });
+  assert.equal(writes[2].api.split('/').at(-1), 'values_append');
+  assert.deepEqual(writes[2].body.valueRange, { range: 'sheetA!A2:A2', values: [['首条数据']] });
+});
+
+test('archived revisions retain historical summaries and pinned versions, with stable record IDs and MCP prompt selection', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quiteer-feishu-history-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const cache = path.join(root, 'cache');
+  fs.mkdirSync(project);
+  const workspace = new ShadowWorkspace(project, cache);
+  const archive = (names: string[]) => materializeTableArchive({ projectRoot: project, cacheBaseDir: cache, taskId: 'SPRINT',
+    sourceUrl: baseUrl, kind: 'bitable', sourceKey: 'table', recordKeys: names.map((_, i) => 'key' + i),
+    rows: names.map(name => ({ 标题: name, 状态: '待办', record_id: '同名业务字段' })), columns: ['标题', '状态'], maxVersions: 2 });
+  archive(['条目一']);
+  manageTaskVersion(workspace, { taskId: 'SPRINT', action: 'pin', version: 1 });
+  archive(['更新的条目', '条目二']);
+  assert.match(getTaskPacket(workspace, 'SPRINT', 2)!.tableSummary!, /新增 1 条、更新 1 条、移除 0 条/);
+  archive(['第三次拉取']);
+  archive(['第四次拉取']);
+  assert.equal(getTaskPacket(workspace, 'SPRINT', 2), null);
+  assert.equal(getTaskPacket(workspace, 'SPRINT', 1)!.versions.find(v => v.version === 1)?.pinned, true);
+  assert.deepEqual(fs.readdirSync(project), []);
+
+  const daemon = new ShadowToolchainDaemon({ projectRoot: project, cacheBaseDir: cache, enableLint: false, enableTypecheck: false, enableWatcher: false });
+  await daemon.start();
+  const server = createShadowMcpServer(project, 'unknown', cache);
+  const client = new Client({ name: 'summary-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const prompt = await client.getPrompt({ name: 'summarize_feishu_table', arguments: { taskId: 'SPRINT', version: '1' } });
+    assert.match(JSON.stringify(prompt.messages), /条目一/);
+    assert.doesNotMatch(JSON.stringify(prompt.messages), /第四次拉取/);
+    const refused = await client.callTool({ name: 'manage_task_version', arguments: { taskId: 'SPRINT', action: 'delete', version: 1 } });
+    assert.equal(refused.isError, true);
+    assert.ok(getTaskPacket(workspace, 'SPRINT', 1));
+  } finally {
+    await client.close();
+    await server.close();
+    await daemon.stop();
+  }
+});
+
+test('pruning a flat legacy revision and retrying a busy archive preserve the new revision', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quiteer-feishu-legacy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const cache = path.join(root, 'cache');
+  const workspace = new ShadowWorkspace(project, cache);
+  const task = path.join(workspace.paths.rootDir, 'tasks', 'OLD');
+  fs.mkdirSync(task, { recursive: true });
+  fs.writeFileSync(path.join(task, 'task.md'), '历史扁平版本');
+  const pull = () => materializeTableArchive({ projectRoot: project, cacheBaseDir: cache,
+    taskId: 'OLD', sourceUrl: baseUrl, rows: [], kind: 'bitable', maxVersions: 2 });
+  assert.equal(pull().version, 2);
+  const index = path.join(task, 'index.json');
+  const before = fs.readFileSync(index, 'utf8');
+  fs.mkdirSync(task + '.lock');
+  assert.throws(pull, /稍后重新拉取/);
+  assert.equal(fs.readFileSync(index, 'utf8'), before);
+  fs.rmdirSync(task + '.lock');
+  assert.deepEqual(manageTaskVersion(workspace, { taskId: 'OLD', action: 'prune', maxVersions: 1 }).removedVersions, [1]);
+  assert.equal(fs.existsSync(path.join(task, 'task.md')), false);
+  assert.equal(getTaskPacket(workspace, 'OLD')?.version, 2);
+  assert.equal(pull().version, 3);
+});

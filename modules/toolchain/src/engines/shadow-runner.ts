@@ -27,7 +27,7 @@ function isolatedCommand(run: string, root: string, cli: string, args: string[],
     fs.writeFileSync(path.join(run, 'launch.json'), JSON.stringify({ node: process.execPath, commandLine, cwd: root, dependencies }));
     const script = fileURLToPath(new URL('../../runtime/restricted-run.ps1', import.meta.url));
     const powershell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-    return [powershell, '-NoProfile', '-NonInteractive', '-File', script, run];
+    return [powershell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, run];
   }
   if (process.platform === 'linux') return ['bwrap', '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev',
     '--tmpfs', '/dev/shm', '--bind', run, run, '--unshare-pid', '--die-with-parent', '--', process.execPath, cli, ...args];
@@ -42,6 +42,8 @@ function launch(paths: ShadowWorkspacePaths, dev: boolean, port: number, mode?: 
   const { cli, args, dependencies, probe, windowMarker } = prepareShadowCommand(paths.projectRoot, run, dev, port, mode);
   const [cmd, ...argv] = isolatedCommand(run, paths.projectRoot, cli, args, dependencies);
   const child = spawn(cmd, argv, { cwd: paths.projectRoot, detached: process.platform !== 'win32',
+    shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd),
+    windowsHide: true,
     stdio: ['ignore','pipe','pipe'], env: { ...process.env, HOME: run, TMPDIR: run,
       XDG_CACHE_HOME: path.join(run,'cache'), XDG_CONFIG_HOME: path.join(run,'config'),
       XDG_DATA_HOME: path.join(run,'data'), XDG_STATE_HOME: path.join(run,'state') } });

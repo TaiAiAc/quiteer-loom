@@ -38,10 +38,8 @@
 - `normal` → 连续 3 次以上出现同一文件/同规则错误 → `loop_alert`（驾驶舱红标提示）。
 - 任意高风险重构前，Agent 调 `create_snapshot`（或 `shadow-check snapshot`）写入 `refs/quiteer-snapshots/<timestamp>-<label>`，不污染宿主分支与工作区 `git status`。
 
-## 5. 桌面端多窗口弹出与回归状态机
+## 5. 主窗口与系统托盘
 
-对应源码：`apps/desktop/src-tauri/src/lib.rs`（`open_module_popout` / `dock_back_to_main`）与 `useShadowBridge.ts`。
+关闭主窗口会隐藏到托盘。再次启动应用或点击「打开主工作台」会显示并聚焦原窗口。托盘里的「端口与进程」和「接入 AI 工具」会在主窗口切换页面。
 
-1. 主窗口停留在某功能详情页（如「托管驾驶舱」）→ 点击右上角「↗ 弹出独立窗口」。
-2. 弹出独立 Tauri 子窗口展示该模块，**主窗口自动切回「工作台总览」**，避免双窗重复显示。
-3. 在独立窗口点击「↙ 回归主窗口」或直接关闭独立窗 → 通过 `window://dock-back` 事件通知主窗口**无缝切回该模块详情页**。
+使用 `shadow-check ui --module plugins-hub` 可以直接进入「插件与任务包」。从托盘选择「退出 Quiteer Loom」会结束桌面进程。

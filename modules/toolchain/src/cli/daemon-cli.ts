@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execSync, spawn } from 'node:child_process';
+import { spawnSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +8,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ShadowToolchainDaemon } from '../daemon/daemon.js';
 import { IpcClient } from '../ipc/client.js';
+import { resolvePluginDir } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
+import { cliWorkspaces, runHistoryCli } from './history.js';
 
 type CliCommand = 'start' | 'stop' | 'status' | 'setup' | 'ui' | 'doctor' | 'feishu';
 
@@ -20,20 +23,22 @@ interface ParsedCliArgs {
   noLint: boolean;
   noTypecheck: boolean;
   disableFlag?: string;
-  popoutModule?: string;
 }
 
 function parseArgs(argv: string[]): ParsedCliArgs {
-  const command = ((argv[0] as CliCommand) || 'start');
+  const implicitStart = !argv[0] || ['--project', '--cache-dir', '--no-lint', '--no-typecheck'].includes(argv[0]);
+  const command = implicitStart ? 'start' : argv[0];
+  if (!['start', 'stop', 'status', 'setup', 'ui', 'doctor', 'feishu'].includes(command)) {
+    throw new Error(`未知的工作台命令：${command}`);
+  }
   let subArg: string | undefined;
   let projectRoot = process.cwd();
   let cacheDir: string | undefined;
   let noLint = false;
   let noTypecheck = false;
   let disableFlag: string | undefined;
-  let popoutModule: string | undefined;
 
-  for (let i = 1; i < argv.length; i += 1) {
+  for (let i = implicitStart ? 0 : 1; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--project' && argv[i + 1]) {
       projectRoot = argv[++i];
@@ -45,14 +50,12 @@ function parseArgs(argv: string[]): ParsedCliArgs {
       noTypecheck = true;
     } else if (arg.startsWith('--disable=')) {
       disableFlag = arg;
-    } else if (arg === '--popout' && argv[i + 1]) {
-      popoutModule = argv[++i];
     } else if (!arg.startsWith('-') && !subArg) {
       subArg = arg;
     }
   }
 
-  return { command, subArg, projectRoot, cacheDir, noLint, noTypecheck, disableFlag, popoutModule };
+  return { command: command as CliCommand, subArg, projectRoot, cacheDir, noLint, noTypecheck, disableFlag };
 }
 
 function writeWithBackup(filePath: string, content: string): void {
@@ -161,21 +164,25 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === 'history') return runHistoryCli(process.argv.slice(3));
+  if (process.argv[2] === 'workspaces') return cliWorkspaces(process.argv.slice(3));
   const args = parseArgs(process.argv.slice(2));
 
   if (args.command === 'setup') {
-    runHeadlessSetup(args.projectRoot, args.subArg ?? 'all', args.disableFlag);
+    await traceOperation(projectContext(args.projectRoot), '配置 AI 工具', args.subArg ?? 'all', () =>
+      runHeadlessSetup(args.projectRoot, args.subArg ?? 'all', args.disableFlag));
     process.exit(0);
   }
 
   if (args.command === 'ui') {
-    if (process.platform === 'darwin' && fs.existsSync('/Applications/Quiteer Loom.app')) {
-      spawn('open', ['-a', 'Quiteer Loom'], { detached: true, stdio: 'ignore' }).unref();
-      console.log('OK: launched /Applications/Quiteer Loom.app');
-      process.exit(0);
-    }
-    console.log('提示: 若在源码目录可运行 `npm run dev:desktop` 启动桌面工作台，或执行 `shadow-check ui`。');
-    process.exit(0);
+    const executable = process.platform === 'win32' ? 'shadow-check.exe' : 'shadow-check';
+    const install = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+    const candidates = [path.join(install, executable), path.resolve(install, '../MacOS', executable),
+      path.resolve(install, 'target/release', executable)];
+    const child = spawnSync(candidates.find(file => fs.existsSync(file)) || executable, ['ui', ...process.argv.slice(3)], { stdio: 'inherit' });
+    if (child.error) throw child.error;
+    process.exitCode = child.status ?? 1;
+    return;
   }
 
   if (args.command === 'doctor') {
@@ -184,18 +191,18 @@ async function main(): Promise<void> {
   }
 
   if (args.command === 'feishu') {
-    const sessionFile = path.join(os.homedir(), '.config', 'quiteer-loom', 'secrets', 'feishu-session.json');
-    if (args.subArg === 'logout') {
-      if (fs.existsSync(sessionFile)) fs.unlinkSync(sessionFile);
-      console.log('OK: logged out of Feishu');
-      process.exit(0);
-    }
-    if (args.subArg === 'login') {
-      execSync('node modules/plugins/feishu-tables/src/oauth-login.mjs', { stdio: 'inherit' });
-      process.exit(0);
-    }
-    console.log(fs.existsSync(sessionFile) ? 'Feishu OAuth: LOGGED_IN' : 'Feishu OAuth: NOT_LOGGED_IN');
-    process.exit(0);
+    const extraArgs = process.argv.slice(4);
+    const sub = args.subArg ?? 'status';
+    const commands = new Set(['status', 'login', 'qr-login', 'logout', 'install', 'uninstall', 'list', 'create', 'update', 'delete', 'pull', 'report-back']);
+    if (!commands.has(sub)) throw new Error(`未知飞书操作：${sub}`);
+    let command = sub === 'status' ? 'auth-status' : sub;
+    if (sub === 'login' && !extraArgs.includes('--mode') && !extraArgs.includes('--app-id')) command = 'qr-login';
+    const pluginDir = resolvePluginDir('quiteer-plugin-feishu-tables');
+    if (!pluginDir) throw new Error('未找到内置飞书表格插件');
+    const child = spawnSync(process.execPath, [path.join(pluginDir, 'src', 'cli.mjs'), command, ...extraArgs], { stdio: 'inherit' });
+    if (child.error) throw child.error;
+    process.exitCode = child.status ?? 1;
+    return;
   }
 
   const workspace = new ShadowWorkspace(args.projectRoot, args.cacheDir);

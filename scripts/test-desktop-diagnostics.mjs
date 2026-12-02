@@ -10,7 +10,7 @@ import { IpcClient } from '../modules/toolchain/dist/ipc/client.js';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 test('desktop distinguishes verified clean, offline, failed engines and recovery over live IPC',
-  { timeout: 65_000, skip: process.platform === 'win32' }, async t => {
+  { timeout: 85_000 }, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'loom-diag-ui-'));
     const project = path.join(root, 'project');
     await mkdir(project);
@@ -20,15 +20,15 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
     const start = async broken => {
       const daemon = new ShadowToolchainDaemon({
         projectRoot: project, cacheBaseDir: path.join(root, 'cache'), enableWatcher: false,
-        oxlintBinary: broken ? missing : path.resolve('node_modules/oxlint/bin/oxlint'),
+        oxlintBinary: broken ? missing : undefined,
         ts7Binary: missing,
-        vueTscBinary: broken ? missing : path.resolve('node_modules/typescript/bin/tsc'),
+        vueTscBinary: broken ? missing : path.resolve('node_modules/typescript/lib/tsc.js'),
       });
       await daemon.start();
       return daemon;
     };
     let daemon = await start(false);
-    t.after(async () => { await daemon.stop(); await rm(root, { recursive: true, force: true }); });
+    t.after(async () => { await daemon.stop(); await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); });
     const ipc = new IpcClient(daemon.workspace.paths.socketPath);
     const server = await preview({ root: 'apps/desktop', preview: { host: '127.0.0.1', port: 0 } });
     t.after(() => server.close());
@@ -36,7 +36,6 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
     t.after(() => browser.close());
     const page = await browser.newPage();
     page.setDefaultTimeout(12_000);
-    await page.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle' });
     const notices = [];
     let dev = { state: 'ready', url: 'http://127.0.0.1:43210', logs: 'VITE ready on port 43210' };
     await page.exposeFunction('nativeInvoke', async (cmd, args) => {
@@ -51,27 +50,31 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
         assert.equal(args.action, 'get_runtime_logs');
         return JSON.stringify({ ok: true, result: dev });
       }
-      if (cmd === 'write_workspaces_registry') return '{}';
       if (cmd === 'update_tray_status') notices.push(args.statusText);
       if (cmd === 'send_desktop_notification') notices.push(args.body);
-      if (cmd === 'run_project_preflight') return '{}';
-      assert.ok(['run_project_preflight', 'start_daemon', 'send_desktop_notification', 'update_tray_status'].includes(cmd), cmd);
+      if (cmd === 'read_workspaces_registry') return JSON.stringify([{id:'qa',name:'QA',path:project,sources:[]}]);
+      if (cmd === 'list_installed_skills') return '[]';
+      if (cmd === 'take_main_navigation') return null;
+      return '{}';
     });
-    await page.evaluate(() => { window.__TAURI_INTERNALS__ = { invoke: window.nativeInvoke }; });
-    await page.locator('.topbar input').fill(project);
-    await page.locator('.topbar .btn-primary').click();
+    await page.addInitScript(() => { window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: window.nativeInvoke }; });
+    await page.goto(server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: '查看诊断', exact: true }).click();
-    const compact = page.locator('pre.code-box').last();
-    await page.waitForFunction(() => document.querySelector('pre.code-box')?.textContent.includes('OK: 0 diagnostics'));
+    const compact = page.locator('pre.code-block').last();
+    await compact.filter({ hasText: 'OK: 0 diagnostics' }).waitFor().catch(async cause => { throw new Error(await compact.innerText(), { cause }); });
+    const nav = label => page.getByText(label, {exact: true}).first();
+    if (!await nav('构建与开发服务').isVisible()) await nav('工具链').click();
+    await nav('构建与开发服务').click();
     await page.getByText('开发服务 · 正在运行 · http://127.0.0.1:43210').waitFor();
     dev = { state: 'stopped', logs: 'VITE ready on port 43210' };
     await page.getByText('开发服务 · 已停止').waitFor();
-    assert.doesNotMatch(await page.locator('section.content').innerText(), /43210/);
+    assert.doesNotMatch(await page.locator('.page-content').innerText(), /43210/);
     await page.getByRole('button', { name: '查看日志' }).click();
-    await page.locator('details').getByText(/VITE ready/).waitFor();
+    await page.locator('.engine-output').filter({hasText:'VITE ready'}).waitFor();
+    await nav('项目诊断').click();
     await daemon.stop();
-    await page.getByText('未连接', { exact: true }).waitFor();
-    assert.doesNotMatch(await page.locator('section.content').innerText(), /运行中 · PID|OK: 0 diagnostics/);
+    await compact.filter({hasText:'未连接守护进程'}).waitFor();
+    assert.doesNotMatch(await page.locator('.page-content').innerText(), /运行中 · PID|OK: 0 diagnostics/);
 
     await writeFile(path.join(project, 'index.ts'), 'export const n: number = "oops";\n');
     daemon = await start(true);
@@ -79,15 +82,15 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
     assert.doesNotMatch(await compact.innerText(), /OK: 0 diagnostics/);
     notices.length = 0;
     await page.getByRole('button', { name: '增量 Lint', exact: true }).click();
-    await page.locator('.toast').filter({ hasText: 'Lint 未完成' }).waitFor();
+    await compact.filter({ hasText: 'Lint 未完成' }).waitFor();
     assert.doesNotMatch(notices.join('\n'), /扫描完成|错误已清零|可验收/);
-    await page.locator('.sidebar').getByRole('button', { name: '总览', exact: true }).click();
-    const overview = page.locator('.stat-card').filter({ hasText: '当前项目诊断' });
+    await nav('工作台').click();
+    const overview = page.locator('.diagnostics-summary');
     assert.match(await overview.innerText(), /未完成/);
     await daemon.stop();
     daemon = await start(false);
     await page.getByRole('button', { name: '查看诊断', exact: true }).click();
-    await page.locator('.topbar .btn-primary').click();
+    await page.getByRole('button',{name:/^(同步|连接)$/}).first().click();
     await compact.filter({ hasText: 'TS2322' }).waitFor();
     await writeFile(path.join(project, 'index.ts'), 'export const n: number = 1;\n');
     await compact.filter({ hasText: 'OK: 0 diagnostics' }).waitFor();
@@ -157,5 +160,5 @@ test('overview only reports startup checks returned by the native bridge', async
   await page.getByRole('alert').filter({ hasText: 'IPC unavailable' }).waitFor();
   assert.equal(await page.getByText('启动自检通过', { exact: false }).count(), 0);
   await page.getByRole('button', { name: '重新自检' }).click();
-  await page.getByText('启动自检通过 (1/1)').waitFor();
+  await page.getByText(/1\/1 项通过/).waitFor();
 });

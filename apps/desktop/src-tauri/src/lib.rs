@@ -1,5 +1,6 @@
 mod attachment_preview;
 mod daemon_manager;
+mod db;
 mod modules_ops;
 mod setup_tools;
 
@@ -10,10 +11,11 @@ use shadow_core::ipc::send_ndjson_request;
 use shadow_core::json::escape_json_string;
 use shadow_core::workspace::resolve_workspace_endpoint;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
 const TRAY_ID: &str = "quiteer-main-tray";
@@ -56,55 +58,36 @@ fn show_and_focus_main(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn open_module_popout(
-    app: AppHandle,
-    module_id: String,
-    title: String,
-    project_root: String,
-) -> Result<String, String> {
-    let label = format!("popout-{}", module_id);
-    if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(label);
+fn open_source_url(url: tauri::Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err("来源链接须以 http:// 或 https:// 开头".to_string());
     }
+    tauri_plugin_opener::open_url(url.as_str(), None::<&str>)
+        .map_err(|error| error.to_string())
+}
 
-    let encoded_root = project_root
-        .replace('%', "%25")
-        .replace('&', "%26")
-        .replace('=', "%3D")
-        .replace(' ', "%20");
-    let url = format!("index.html?popout={}&project={}", module_id, encoded_root);
-    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
-        .title(format!("Quiteer Loom · {}", title))
-        .inner_size(940.0, 680.0)
-        .min_inner_size(720.0, 500.0)
-        .resizable(true)
-        .build()
-        .map_err(|e| format!("弹出独立窗口失败: {}", e))?;
+type LaunchTarget = (Option<String>, Option<String>);
+struct MainNavigation(Mutex<Option<LaunchTarget>>);
 
-    let app_handle = app.clone();
-    let mod_id_clone = module_id.clone();
-    win.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
-            show_and_focus_main(&app_handle);
-            let _ = app_handle.emit("window://dock-back", mod_id_clone.clone());
-        }
-    });
+fn launch_target(args: &[String]) -> Option<LaunchTarget> {
+    let value = |flag| args.windows(2).find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone()).filter(|value| !value.is_empty() && !value.starts_with("--"));
+    let target = (value("--module"), value("--project"));
+    (target.0.is_some() || target.1.is_some()).then_some(target)
+}
 
-    Ok(label)
+fn navigate_main(app: &AppHandle, target: Option<LaunchTarget>) {
+    if let Some(target) = target {
+        let state = app.state::<MainNavigation>();
+        *state.0.lock().unwrap_or_else(|err| err.into_inner()) = Some(target);
+        let _ = app.emit_to("main", "tray://navigate", ());
+    }
+    show_and_focus_main(app);
 }
 
 #[tauri::command]
-fn dock_back_to_main(app: AppHandle, module_id: String) -> Result<(), String> {
-    let label = format!("popout-{}", module_id);
-    show_and_focus_main(&app);
-    let _ = app.emit("window://dock-back", module_id);
-    if let Some(win) = app.get_webview_window(&label) {
-        let _ = win.close();
-    }
-    Ok(())
+fn take_main_navigation(state: State<'_, MainNavigation>) -> Option<LaunchTarget> {
+    state.0.lock().unwrap_or_else(|err| err.into_inner()).take()
 }
 
 #[tauri::command]
@@ -127,13 +110,34 @@ fn update_tray_status(app: AppHandle, status_text: String) {
     }
 }
 
+async fn ipc_call(project_root: String, req: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ep = resolve_workspace_endpoint(&project_root, None);
+        send_ndjson_request(&ep.socket_path, &req)
+    })
+    .await
+    .map_err(|e| format!("IPC 异步任务失败: {}", e))?
+}
+
+async fn workspace_archive_call(state: &ManagedDaemons, project_root: String, req: String) -> Result<String, String> {
+    let daemons = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_daemon_started(&daemons, &project_root)?;
+        let ep = resolve_workspace_endpoint(&project_root, None);
+        send_ndjson_request(&ep.socket_path, &req)
+    }).await.map_err(|e| format!("IPC 异步任务失败: {}", e))?
+}
+
 #[tauri::command]
-fn start_daemon(
+async fn start_daemon(
     app: AppHandle,
     state: State<'_, ManagedDaemons>,
     project_root: String,
 ) -> Result<String, String> {
-    let res = ensure_daemon_started(&state, &project_root)?;
+    let daemons = state.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || shadow_core::history::tracked("desktop", "启动守护进程", &project_root, "", || ensure_daemon_started(&daemons, &project_root)))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))??;
     if res.contains("\"started\":true") {
         push_os_notification(
             &app,
@@ -145,12 +149,15 @@ fn start_daemon(
 }
 
 #[tauri::command]
-fn stop_daemon(
+async fn stop_daemon(
     app: AppHandle,
     state: State<'_, ManagedDaemons>,
     project_root: String,
 ) -> Result<String, String> {
-    let res = stop_managed_daemon(&state, &project_root)?;
+    let daemons = state.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || shadow_core::history::tracked("desktop", "停止守护进程", &project_root, "", || stop_managed_daemon(&daemons, &project_root)))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))??;
     push_os_notification(&app, "守护进程已停止", "后台影子监听已安全关闭。");
     Ok(res)
 }
@@ -168,18 +175,16 @@ async fn run_shadow_engine(project_root: String, action: String) -> Result<Strin
 }
 
 #[tauri::command]
-fn query_daemon_health(project_root: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn query_daemon_health(project_root: String) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"health"}}"#,
         escape_json_string(&next_id("health"))
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn query_diagnostics(project_root: String, files: Vec<String>) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn query_diagnostics(project_root: String, files: Vec<String>) -> Result<String, String> {
     let id = escape_json_string(&next_id("diag"));
     let req = if files.is_empty() {
         format!(
@@ -193,12 +198,11 @@ fn query_diagnostics(project_root: String, files: Vec<String>) -> Result<String,
             encode_string_array(&files)
         )
     };
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn trigger_lint(project_root: String, files: Vec<String>) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn trigger_lint(project_root: String, files: Vec<String>) -> Result<String, String> {
     let id = escape_json_string(&next_id("lint"));
     let req = if files.is_empty() {
         format!(r#"{{"id":{},"method":"trigger_lint","params":{{"caller":"desktop"}}}}"#, id)
@@ -209,39 +213,49 @@ fn trigger_lint(project_root: String, files: Vec<String>) -> Result<String, Stri
             encode_string_array(&files)
         )
     };
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn query_telemetry(project_root: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn query_telemetry(project_root: String) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"get_telemetry"}}"#,
         escape_json_string(&next_id("telemetry"))
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn get_feishu_session_status() -> String {
-    setup_tools::get_feishu_session_status()
+async fn get_feishu_session_status() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_tools::get_feishu_session_status)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn manage_feishu_cli(action: String, confirmed: bool, expected: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::manage_feishu_cli(&action, confirmed, expected.as_deref()))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn start_feishu_qr_login(
+    webview: tauri::Webview,
+    mode: Option<String>,
     app_id: Option<String>,
     app_secret: Option<String>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        setup_tools::start_feishu_qr_login(app_id, app_secret)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let progress = progress.map(|id| id.channel_on(webview));
+    tauri::async_runtime::spawn_blocking(move || setup_tools::start_feishu_qr_login(mode, app_id, app_secret, progress))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn logout_feishu_session() -> Result<String, String> {
-    setup_tools::logout_feishu_session()
+async fn feishu_table(action: String, url: String, payload: String, confirmed: bool, project_root: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::feishu_table(action, url, payload, confirmed, project_root))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -256,106 +270,170 @@ fn validate_workspace_directory(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn read_workspaces_registry() -> String {
-    setup_tools::read_workspaces_registry()
+async fn logout_feishu_session() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_tools::logout_feishu_session)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+
+#[tauri::command]
+async fn read_workspaces_registry() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_tools::read_workspaces_registry)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn write_workspaces_registry(json_str: String) -> Result<String, String> {
-    setup_tools::write_workspaces_registry(&json_str)
+async fn write_workspaces_registry(json_str: String, before: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::write_workspaces_registry(&json_str, before.as_deref()))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn run_startup_self_check() -> String {
-    setup_tools::run_startup_self_check()
+async fn manage_operation_history(request: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::history_request(&request)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn detect_runtime_prereqs() -> String {
-    setup_tools::detect_runtime_prereqs()
+fn reveal_history_export(path: String) -> Result<(), String> {
+    let dir = db::db_file_path().with_file_name("exports").canonicalize().map_err(|e| e.to_string())?;
+    let file = std::path::Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+    if file.parent() != Some(dir.as_path()) || !file.is_file() { return Err("找不到导出的记录文件。".into()); }
+    tauri_plugin_opener::reveal_item_in_dir(file).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn detect_installed_agents() -> String {
-    setup_tools::detect_installed_agents()
+async fn run_startup_self_check() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_tools::run_startup_self_check)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
 }
 
 #[tauri::command]
-fn write_agent_config(
+async fn detect_runtime_prereqs() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_tools::detect_runtime_prereqs)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
+}
+
+#[tauri::command]
+async fn detect_installed_agents() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(setup_tools::detect_installed_agents)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
+}
+
+#[tauri::command]
+async fn write_agent_config(
     target_path: String,
     content: String,
     project_root: String,
 ) -> Result<String, String> {
-    setup_tools::write_agent_config_with_backup(&target_path, &content, &project_root)
+    tauri::async_runtime::spawn_blocking(move || {
+        shadow_core::history::tracked("desktop", "写入 AI 工具配置", &project_root, &target_path, || setup_tools::write_agent_config_with_backup(&target_path, &content, &project_root))
+    })
+    .await
+    .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn run_project_preflight(project_root: String) -> String {
-    setup_tools::run_project_preflight(&project_root)
+async fn run_project_preflight(project_root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::run_project_preflight(&project_root))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
 }
 
 #[tauri::command]
-fn scan_listening_ports() -> Result<String, String> {
-    modules_ops::scan_listening_ports()
+async fn scan_listening_ports() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(modules_ops::scan_listening_ports)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn kill_process(pid: u32) -> Result<String, String> {
-    modules_ops::kill_process_by_pid(pid)
+async fn kill_process(pid: u32) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || shadow_core::history::tracked("desktop", "结束进程", "", &pid.to_string(), || modules_ops::kill_process_by_pid(pid)))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn read_project_rules(project_root: String) -> String {
-    modules_ops::read_project_rules(&project_root)
+async fn read_project_rules(project_root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules_ops::read_project_rules(&project_root))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
 }
 
 #[tauri::command]
-fn sync_project_rules(
+async fn sync_project_rules(
     project_root: String,
     content: String,
     targets: Vec<String>,
 ) -> Result<String, String> {
-    modules_ops::sync_project_rules(&project_root, &content, targets)
+    tauri::async_runtime::spawn_blocking(move || {
+        shadow_core::history::tracked("desktop", "同步项目规则", &project_root, "", || modules_ops::sync_project_rules(&project_root, &content, targets))
+    })
+    .await
+    .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn list_git_worktrees(project_root: String) -> Result<String, String> {
-    modules_ops::list_git_worktrees(&project_root)
+async fn list_git_worktrees(project_root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules_ops::list_git_worktrees(&project_root))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn create_safety_snapshot(project_root: String, label: String) -> Result<String, String> {
-    modules_ops::create_safety_snapshot(&project_root, &label)
+async fn create_safety_snapshot(project_root: String, label: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || shadow_core::history::tracked("desktop", "创建 Git 快照", &project_root, &label, || modules_ops::create_safety_snapshot(&project_root, &label)))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn install_curated_skill(
+async fn install_curated_skill(
     project_root: String,
     source: String,
     skill_flag: Option<String>,
     global_scope: bool,
 ) -> Result<String, String> {
-    modules_ops::install_curated_skill(&project_root, &source, skill_flag, global_scope)
+    tauri::async_runtime::spawn_blocking(move || {
+        shadow_core::history::tracked("desktop", "安装 Skill", &project_root, "", || modules_ops::install_curated_skill(&project_root, &source, skill_flag, global_scope))
+    })
+    .await
+    .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn discover_external_plugins() -> String {
-    modules_ops::discover_external_plugins()
+async fn uninstall_skill(project_root: String, skill_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        shadow_core::history::tracked("desktop", "卸载 Skill", &project_root, &skill_name, || modules_ops::uninstall_installed_skill(&project_root, &skill_name))
+    })
+    .await
+    .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[tauri::command]
-fn query_tasks(project_root: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn discover_external_plugins() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(modules_ops::discover_external_plugins)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
+}
+
+#[tauri::command]
+async fn query_tasks(state: State<'_, ManagedDaemons>, project_root: String) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"list_tasks","params":{{"caller":"desktop"}}}}"#,
         escape_json_string(&next_id("tasks"))
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    workspace_archive_call(state.inner(), project_root, req).await
 }
 
 #[tauri::command]
-fn query_task_packet(project_root: String, task_id: String, version: Option<u32>) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn query_task_packet(state: State<'_, ManagedDaemons>, project_root: String, task_id: String, version: Option<u32>) -> Result<String, String> {
     let ver_part = match version {
         Some(v) => format!(r#","version":{}"#, v),
         None => String::new(),
@@ -366,22 +444,20 @@ fn query_task_packet(project_root: String, task_id: String, version: Option<u32>
         escape_json_string(&task_id),
         ver_part
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    workspace_archive_call(state.inner(), project_root, req).await
 }
 
 #[tauri::command]
-fn query_file_locks(project_root: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn query_file_locks(project_root: String) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"list_file_locks","params":{{}}}}"#,
         escape_json_string(&next_id("locks"))
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn unlock_file_lock(project_root: String, file: Option<String>, all: Option<bool>) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn unlock_file_lock(project_root: String, file: Option<String>, all: Option<bool>) -> Result<String, String> {
     let params = if all.unwrap_or(false) {
         r#"{"all":true}"#.to_string()
     } else if let Some(f) = file {
@@ -394,59 +470,80 @@ fn unlock_file_lock(project_root: String, file: Option<String>, all: Option<bool
         escape_json_string(&next_id("unlock")),
         params
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn query_branch_overlaps(project_root: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn query_branch_overlaps(project_root: String) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"scan_branch_overlaps","params":{{}}}}"#,
         escape_json_string(&next_id("overlaps"))
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn query_sources(project_root: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn query_sources(project_root: String) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"list_sources","params":{{"caller":"desktop"}}}}"#,
         escape_json_string(&next_id("sources"))
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn save_workspace_source(project_root: String, source_json: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn pull_workspace_source(
+    state: State<'_, ManagedDaemons>,
+    project_root: String,
+    alias: String,
+) -> Result<String, String> {
+    let daemons = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_daemon_started(&daemons, &project_root)?;
+        let ep = resolve_workspace_endpoint(&project_root, None);
+        let req = format!(
+            r#"{{"id":{},"method":"pull_source","params":{{"query":{},"caller":"desktop"}}}}"#,
+            escape_json_string(&next_id("source-pull")),
+            escape_json_string(&alias)
+        );
+        shadow_core::ipc::send_ndjson_request_with_timeout(&ep.socket_path, &req, 305_000)
+    })
+    .await
+    .map_err(|e| format!("IPC 异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn save_workspace_source(
+    state: State<'_, ManagedDaemons>,
+    project_root: String,
+    source_json: String,
+) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"save_source","params":{}}}"#,
         escape_json_string(&next_id("source-save")),
         source_json
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    workspace_archive_call(state.inner(), project_root, req).await
 }
 
 #[tauri::command]
-fn remove_workspace_source(project_root: String, alias: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn remove_workspace_source(state: State<'_, ManagedDaemons>, project_root: String, alias: String) -> Result<String, String> {
     let req = format!(
-        r#"{{"id":{},"method":"delete_source","params":{{"alias":{}}}}}"#,
+        r#"{{"id":{},"method":"delete_source","params":{{"caller":"desktop","alias":{}}}}}"#,
         escape_json_string(&next_id("source-del")),
         escape_json_string(&alias)
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    workspace_archive_call(state.inner(), project_root, req).await
 }
 
 #[tauri::command]
-fn query_todos(app: AppHandle, project_root: String) -> Result<String, String> {
+async fn query_todos(app: AppHandle, state: State<'_, ManagedDaemons>, project_root: String) -> Result<String, String> {
     let ep = resolve_workspace_endpoint(&project_root, None);
     let req = format!(
         r#"{{"id":{},"method":"list_todos","params":{{"status":"all","caller":"desktop"}}}}"#,
         escape_json_string(&next_id("todos"))
     );
-    let reply = send_ndjson_request(&ep.socket_path, &req)?;
+    let reply = workspace_archive_call(state.inner(), project_root, req).await?;
     let base = shadow_core::workspace::resolve_cache_base_dir(None);
     let scope = app.asset_protocol_scope();
     attachment_preview::with_preview_paths(&reply, &base, &ep.project_hash, |file| {
@@ -455,7 +552,8 @@ fn query_todos(app: AppHandle, project_root: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn create_todo(
+async fn create_todo(
+    state: State<'_, ManagedDaemons>,
     project_root: String,
     creation_key: String,
     title: String,
@@ -464,7 +562,6 @@ fn create_todo(
     attachments_json: Option<String>,
     priority: Option<String>,
 ) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
     let note_part = note.map(|n| format!(r#","note":{}"#, escape_json_string(&n))).unwrap_or_default();
     let html_part = content_html.map(|h| format!(r#","contentHtml":{}"#, escape_json_string(&h))).unwrap_or_default();
     let att_part = attachments_json
@@ -473,7 +570,7 @@ fn create_todo(
         .unwrap_or_default();
     let prio_part = priority.map(|p| format!(r#","priority":{}"#, escape_json_string(&p))).unwrap_or_default();
     let req = format!(
-        r#"{{"id":{},"method":"add_todo_once","params":{{"creationKey":{},"title":{}{}{}{}{}}}}}"#,
+        r#"{{"id":{},"method":"add_todo_once","params":{{"caller":"desktop","creationKey":{},"title":{}{}{}{}{}}}}}"#,
         escape_json_string(&next_id("todo-add")),
         escape_json_string(&creation_key),
         escape_json_string(&title),
@@ -482,11 +579,12 @@ fn create_todo(
         att_part,
         prio_part
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    workspace_archive_call(state.inner(), project_root, req).await
 }
 
 #[tauri::command]
-fn edit_todo(
+async fn edit_todo(
+    state: State<'_, ManagedDaemons>,
     project_root: String,
     id: String,
     title: Option<String>,
@@ -498,7 +596,6 @@ fn edit_todo(
     priority: Option<String>,
     status: Option<String>,
 ) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
     let mut extra = String::new();
     if let Some(revision) = expected_revision {
         extra.push_str(&format!(r#","expectedRevision":{}"#, revision));
@@ -516,55 +613,130 @@ fn edit_todo(
         escape_json_string(&id),
         extra
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    workspace_archive_call(state.inner(), project_root, req).await
 }
 
 #[tauri::command]
-fn remove_todo(project_root: String, id: String) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
+async fn remove_todo(state: State<'_, ManagedDaemons>, project_root: String, id: String) -> Result<String, String> {
     let req = format!(
-        r#"{{"id":{},"method":"delete_todo","params":{{"id":{}}}}}"#,
+        r#"{{"id":{},"method":"delete_todo","params":{{"caller":"desktop","id":{}}}}}"#,
         escape_json_string(&next_id("todo-del")),
         escape_json_string(&id)
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    workspace_archive_call(state.inner(), project_root, req).await
 }
 
 #[tauri::command]
-fn manage_task_version(
+async fn manage_task_version(
     project_root: String,
     task_id: String,
     action: String,
     version: Option<u32>,
     max_versions: Option<u32>,
 ) -> Result<String, String> {
-    let ep = resolve_workspace_endpoint(&project_root, None);
     let ver_part = version.map(|v| format!(r#","version":{}"#, v)).unwrap_or_default();
     let max_part = max_versions.map(|m| format!(r#","maxVersions":{}"#, m)).unwrap_or_default();
     let req = format!(
-        r#"{{"id":{},"method":"manage_task_version","params":{{"taskId":{},"action":{}{}{}}}}}"#,
+        r#"{{"id":{},"method":"manage_task_version","params":{{"caller":"desktop","taskId":{},"action":{}{}{}}}}}"#,
         escape_json_string(&next_id("ver")),
         escape_json_string(&task_id),
         escape_json_string(&action),
         ver_part,
         max_part
     );
-    send_ndjson_request(&ep.socket_path, &req)
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-fn list_installed_skills(project_root: String) -> String {
-    modules_ops::list_installed_skills(&project_root)
+async fn list_installed_skills(project_root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules_ops::list_installed_skills(&project_root))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))
 }
 
 #[tauri::command]
-fn list_safety_snapshots(project_root: String) -> Result<String, String> {
-    modules_ops::list_safety_snapshots(&project_root)
+async fn list_safety_snapshots(project_root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules_ops::list_safety_snapshots(&project_root))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn db_get_all_settings() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        if !db::db_file_path().with_file_name("preferences.json").exists() {
+            let old = db::get_all_settings_json()?;
+            if old != "{}" {
+                setup_tools::history_request(&format!(r#"{{"action":"preferences-import","settings":{}}}"#, old))?;
+            }
+        }
+        setup_tools::history_request(r#"{"action":"preferences-read"}"#)
+    })
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn db_set_setting(key: String, value: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_tools::history_request(&format!(r#"{{"action":"preferences-set","key":{},"value":{}}}"#,
+            escape_json_string(&key), escape_json_string(&value))).map(|_| ())
+    })
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn db_sync_telemetry(project_root: String, events_json: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || db::upsert_telemetry_events_json(&project_root, &events_json))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn db_query_telemetry_history(project_root: Option<String>, limit: Option<usize>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        db::query_telemetry_history_json(project_root.as_deref(), limit.unwrap_or(100))
+    })
+    .await
+    .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn db_append_runtime_log(
+    project_root: String,
+    level: String,
+    source: String,
+    message: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || db::append_runtime_log(&project_root, &level, &source, &message))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn db_sync_todos(project_root: String, todos_json: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || db::sync_todos_json(&project_root, &todos_json))
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
+}
+
+#[tauri::command]
+async fn db_get_stats() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(db::get_db_stats_json)
+        .await
+        .map_err(|e| format!("异步任务失败: {}", e))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let context = tauri::generate_context!();
     tauri::Builder::default()
+        .manage(MainNavigation(Mutex::new(launch_target(&args))))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            navigate_main(app, launch_target(&args));
+        }))
         .plugin(tauri_plugin_notification::init())
         .manage(ManagedDaemons::default())
         .manage(TrayNotifyState::default())
@@ -613,14 +785,8 @@ pub fn run() {
                     "quick-snapshot" => {
                         let _ = app.emit("tray://quick-snapshot", ());
                     }
-                    "open-ports" => {
-                        show_and_focus_main(app);
-                        let _ = app.emit("tray://navigate", "port-radar");
-                    }
-                    "open-setup" => {
-                        show_and_focus_main(app);
-                        let _ = app.emit("tray://navigate", "setup");
-                    }
+                    "open-ports" => navigate_main(app, Some((Some("port-radar".into()), None))),
+                    "open-setup" => navigate_main(app, Some((Some("setup".into()), None))),
                     "quit" => {
                         let state = app.state::<ManagedDaemons>();
                         stop_all_managed_daemons(&state);
@@ -634,10 +800,10 @@ pub fn run() {
             }
 
             let _tray = tray_builder.build(app)?;
+            show_and_focus_main(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 仅主窗口关闭时缩进托盘；独立弹出子窗口正常关闭并触发回归主窗详情页
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
@@ -650,8 +816,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            open_module_popout,
-            dock_back_to_main,
+            open_source_url,
+            take_main_navigation,
             send_desktop_notification,
             update_tray_status,
             hide_main_to_tray,
@@ -666,12 +832,16 @@ pub fn run() {
             detect_runtime_prereqs,
             run_startup_self_check,
             get_feishu_session_status,
+            manage_feishu_cli,
             start_feishu_qr_login,
             logout_feishu_session,
+            feishu_table,
             pick_workspace_directory,
             validate_workspace_directory,
             read_workspaces_registry,
             write_workspaces_registry,
+            manage_operation_history,
+            reveal_history_export,
             write_agent_config,
             run_project_preflight,
             scan_listening_ports,
@@ -682,6 +852,7 @@ pub fn run() {
             create_safety_snapshot,
             list_safety_snapshots,
             install_curated_skill,
+            uninstall_skill,
             list_installed_skills,
             discover_external_plugins,
             query_tasks,
@@ -691,13 +862,21 @@ pub fn run() {
             unlock_file_lock,
             query_branch_overlaps,
             query_sources,
+            pull_workspace_source,
             save_workspace_source,
             remove_workspace_source,
             query_todos,
             create_todo,
             edit_todo,
-            remove_todo
+            remove_todo,
+            db_get_all_settings,
+            db_set_setting,
+            db_sync_telemetry,
+            db_query_telemetry_history,
+            db_append_runtime_log,
+            db_sync_todos,
+            db_get_stats
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Quiteer Loom");
 }

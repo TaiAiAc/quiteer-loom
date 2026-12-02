@@ -15,6 +15,7 @@ enum Subcommand {
     Build,
     Dev,
     Check,
+    Fmt,
     Context,
     Status,
     Impact,
@@ -40,6 +41,7 @@ enum Subcommand {
     Skills,
     Worktrees,
     Workspaces,
+    History,
     Feishu,
     Telemetry,
     Plugins,
@@ -67,6 +69,7 @@ fn print_agent_help() {
         "shadow-check (Quiteer Loom Agent CLI)
 Usage:
   shadow-check [check] [files...] [--fresh] [--strict] [--agent <name>] [--project <dir>] [--json]
+  shadow-check fmt [--check] [files...] [--agent <name>] [--project <dir>]
   shadow-check context [--agent <name>] [--project <dir>] [--json]
   shadow-check status  [--project <dir>] [--json]
   shadow-check impact <file> [--agent <name>] [--project <dir>]
@@ -86,13 +89,14 @@ Usage:
   shadow-check setup [all|claude-code|antigravity|codex|cursor] [--disable=...] [--project <dir>]
   shadow-check rules [show|sync]
   shadow-check daemon [start|stop|status] [--project <dir>]
-  shadow-check ui [--popout <module>] [--project <dir>]
+  shadow-check ui [--module <id>] [--project <dir>]
   shadow-check doctor [--project <dir>] [--json]
   shadow-check ports [list|kill <pid>] [--json]
   shadow-check skills [list|install <id-or-source>] [--project <dir>]
   shadow-check worktrees [--project <dir>]
-  shadow-check workspaces [list|add <path> [name]]
-  shadow-check feishu [status|login|logout]
+  shadow-check workspaces [list|add <path> [name]|rename <id> <name>|remove <id> --yes]
+  shadow-check history [list|export|export-file|preview <id>|restore <id> [--token <token>] --yes|remove <id> --yes] [--project <dir>] [--search <text>]
+  shadow-check feishu [install|uninstall --yes|login|status|logout|list|create|update|delete|pull] [options]
   shadow-check plugins [--project <dir>]
   shadow-check telemetry [--project <dir>] [--json]
 
@@ -240,12 +244,20 @@ fn parse_cli_args() -> CliOptions {
                 subcommand = Subcommand::Feishu;
                 i = 1;
             }
+            "history" => {
+                subcommand = Subcommand::History;
+                i = 1;
+            }
             "telemetry" => {
                 subcommand = Subcommand::Telemetry;
                 i = 1;
             }
             "plugins" => {
                 subcommand = Subcommand::Plugins;
+                i = 1;
+            }
+            "fmt" => {
+                subcommand = Subcommand::Fmt;
                 i = 1;
             }
             "--help" | "-h" | "help" => {
@@ -296,7 +308,7 @@ fn parse_cli_args() -> CliOptions {
                     error_exit_code = code;
                 }
             }
-            other if !other.starts_with('-') || other.starts_with("--disable=") || other == "--no-rules" || other == "--popout" => {
+            other if !other.starts_with('-') || other.starts_with("--disable=") || other == "--no-rules" || matches!(other, "--module" | "--popout") => {
                 files.push(other.to_string());
             }
             _ => {}
@@ -480,7 +492,11 @@ fn run_context_cmd(socket_path: &str, caller: &str, json_output: bool, strict: b
 }
 
 fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, strict: bool) -> ExitCode {
-    let raw = match send_ndjson_request(socket_path, req) {
+    run_compact_response(send_ndjson_request(socket_path, req), json_output, strict)
+}
+
+fn run_compact_response(response: Result<String, String>, json_output: bool, strict: bool) -> ExitCode {
+    let raw = match response {
         Ok(r) => r,
         Err(e) => return handle_unreachable(strict, &e),
     };
@@ -758,7 +774,8 @@ fn main() -> ExitCode {
     }
 
     if opts.subcommand == Subcommand::Setup {
-        return match admin_ops::run_setup(&opts.project_root, &opts.files, opts.json_output) {
+        return match shadow_core::history::tracked("cli", "配置 AI 工具", &opts.project_root, "", ||
+            admin_ops::run_setup(&opts.project_root, &opts.files, opts.json_output)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check setup] {}", e);
@@ -767,7 +784,12 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Rules {
-        return match admin_ops::run_rules(&opts.files, opts.json_output) {
+        let action = opts.files.first().map(String::as_str).unwrap_or("");
+        let run = || admin_ops::run_rules(&opts.files, opts.json_output);
+        let result = if action == "sync" {
+            shadow_core::history::tracked("cli", "同步项目规则", &opts.project_root, "", run)
+        } else { run() };
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check rules] {}", e);
@@ -776,7 +798,12 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Daemon {
-        return match admin_ops::run_daemon(&opts.project_root, &opts.files) {
+        let action = opts.files.first().map(String::as_str).unwrap_or("");
+        let run = || admin_ops::run_daemon(&opts.project_root, &opts.files);
+        let result = if matches!(action, "start" | "stop") {
+            shadow_core::history::tracked("cli", if action == "start" { "启动守护进程" } else { "停止守护进程" }, &opts.project_root, "", run)
+        } else { run() };
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check daemon] {}", e);
@@ -785,7 +812,7 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Ui {
-        return match admin_ops::run_ui(&opts.project_root, &opts.files) {
+        return match admin_ops::run_ui(env::args().any(|arg| arg == "--project").then_some(opts.project_root.as_str()), &opts.files) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check ui] {}", e);
@@ -812,7 +839,12 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Skills {
-        return match admin_ops::run_skills(&opts.project_root, &opts.files) {
+        let action = opts.files.first().map(String::as_str).unwrap_or("");
+        let run = || admin_ops::run_skills(&opts.project_root, &opts.files);
+        let result = if action == "install" {
+            shadow_core::history::tracked("cli", "安装 Skill", &opts.project_root, "", run)
+        } else { run() };
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check skills] {}", e);
@@ -830,7 +862,7 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Workspaces {
-        return match admin_ops::run_workspaces(&opts.files) {
+        return match admin_ops::run_toolchain_command("workspaces", &env::args().skip(2).collect::<Vec<_>>()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check workspaces] {}", e);
@@ -838,11 +870,12 @@ fn main() -> ExitCode {
             }
         };
     }
-    if opts.subcommand == Subcommand::Feishu {
-        return match admin_ops::run_feishu(&opts.files) {
+    if opts.subcommand == Subcommand::Feishu || opts.subcommand == Subcommand::History {
+        let command = if opts.subcommand == Subcommand::Feishu { "feishu" } else { "history" };
+        return match admin_ops::run_toolchain_command(command, &env::args().skip(2).collect::<Vec<_>>()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("[shadow-check feishu] {}", e);
+                eprintln!("[shadow-check {}] {}", command, e);
                 ExitCode::from(1)
             }
         };
@@ -1018,6 +1051,27 @@ fn main() -> ExitCode {
             r#"{{"id":{},"method":"pull_source","params":{{"query":{},"caller":{}}}}}"#,
             escape_json_string(&make_request_id("pull")),
             escape_json_string(query),
+            escape_json_string(&opts.caller)
+        );
+        return run_compact_response(
+            send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 305_000),
+            opts.json_output,
+            true,
+        );
+    }
+    if opts.subcommand == Subcommand::Fmt {
+        let check_only = opts.files.iter().any(|f| f == "--check" || f == "-c");
+        let targets: Vec<String> = opts
+            .files
+            .iter()
+            .filter(|f| *f != "--check" && *f != "-c")
+            .cloned()
+            .collect();
+        let req = format!(
+            r#"{{"id":{},"method":"format_files","params":{{"files":{},"write":{},"caller":{}}}}}"#,
+            escape_json_string(&make_request_id("fmt")),
+            encode_string_array(&targets),
+            if check_only { "false" } else { "true" },
             escape_json_string(&opts.caller)
         );
         return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);

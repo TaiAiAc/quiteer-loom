@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
+import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -27,16 +28,17 @@ export interface ConfiguredDataSource {
   taskId?: string;
 }
 
-function resolvePluginDir(pluginId: string): string | null {
+export function resolvePluginDir(pluginId: string): string | null {
   const shortAlias = pluginId.replace(/^quiteer-plugin-/, '');
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.join(os.homedir(), '.config', 'quiteer-loom', 'plugins', pluginId),
+  const builtin = [
     path.resolve(thisDir, '../../../../plugins', pluginId),
     path.resolve(thisDir, '../../../../plugins', shortAlias),
     path.resolve(thisDir, '../../../plugins', pluginId),
     path.resolve(thisDir, '../../../plugins', shortAlias),
   ];
+  const external = path.join(os.homedir(), '.config', 'quiteer-loom', 'plugins', pluginId);
+  const candidates = pluginId === 'quiteer-plugin-feishu-tables' ? [...builtin, external] : [external, ...builtin];
   for (const dir of candidates) {
     if (fs.existsSync(path.join(dir, 'plugin.json'))) {
       return dir;
@@ -54,18 +56,22 @@ export function listConfiguredSources(workspace: ShadowWorkspace): ConfiguredDat
   if (!fs.existsSync(file)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return Array.isArray(parsed) ? (parsed as ConfiguredDataSource[]) : [];
-  } catch {
-    return [];
+    if (!Array.isArray(parsed)) throw new Error('来源列表格式无效。');
+    return parsed as ConfiguredDataSource[];
+  } catch (error) {
+    throw new Error('读取工作区来源失败，请检查本地存储。', { cause: error });
   }
 }
 
 export function saveConfiguredSource(
   workspace: ShadowWorkspace,
-  source: ConfiguredDataSource,
+  input: ConfiguredDataSource & { previousAlias?: string; caller?: string },
 ): ConfiguredDataSource[] {
+  const { previousAlias, caller: _caller, ...source } = input;
   workspace.ensureInitialized();
-  const list = listConfiguredSources(workspace).filter((s) => s.alias !== source.alias);
+  const before = listConfiguredSources(workspace);
+  if (previousAlias && previousAlias !== source.alias.trim() && before.some(s => s.alias === source.alias.trim())) throw new Error('此链接别名已被使用。');
+  const list = before.filter((s) => s.alias !== (previousAlias || source.alias.trim()));
   list.push({
     ...source,
     alias: source.alias.trim(),
@@ -74,17 +80,16 @@ export function saveConfiguredSource(
     releaseVersion: source.releaseVersion.trim() || 'unassigned',
     taskId: (source.taskId || source.alias).toUpperCase().replace(/[^A-Z0-9_-]/g, '-'),
   });
-  fs.writeFileSync(sourcesFilePath(workspace), JSON.stringify(list, null, 2) + '\n', 'utf8');
-  return list;
+  return saveDocument(projectContext(workspace.paths.projectRoot, path.dirname(workspace.paths.rootDir)), 'sources', before, list, '保存工作区链接', source.alias);
 }
 
 export function deleteConfiguredSource(
   workspace: ShadowWorkspace,
   alias: string,
 ): ConfiguredDataSource[] {
-  const list = listConfiguredSources(workspace).filter((s) => s.alias !== alias);
-  fs.writeFileSync(sourcesFilePath(workspace), JSON.stringify(list, null, 2) + '\n', 'utf8');
-  return list;
+  const before = listConfiguredSources(workspace);
+  const list = before.filter((s) => s.alias !== alias);
+  return saveDocument(projectContext(workspace.paths.projectRoot, path.dirname(workspace.paths.rootDir)), 'sources', before, list, '删除工作区链接', alias);
 }
 
 export function formatSourcesCompact(sources: ConfiguredDataSource[]): string {
@@ -157,7 +162,7 @@ export async function pullConfiguredSource(
       '--title',
       matched.label,
     ],
-    { timeout: 60_000 },
+    { timeout: 300_000, windowsHide: true, env: { ...process.env, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } },
   );
 
   const packet = getTaskPacket(workspace, taskId);
@@ -205,22 +210,21 @@ export async function reportBackConfiguredSource(
     throw new Error(`未找到匹配 "${input.query}" 的预配置数据源`);
   }
 
-  const pluginDir = path.join(os.homedir(), '.config', 'quiteer-loom', 'plugins', matched.pluginId);
+  const pluginDir = resolvePluginDir(matched.pluginId);
+  if (!pluginDir) throw new Error(`未找到外部插件 ${matched.pluginId}`);
   const manifestPath = path.join(pluginDir, 'plugin.json');
-  if (!fs.existsSync(manifestPath)) {
-    throw new Error(`外部插件 ${matched.pluginId} 未安装在 ~/.config/quiteer-loom/plugins/`);
-  }
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { entry?: string };
   const entryPath = path.resolve(pluginDir, manifest.entry || './src/cli.mjs');
 
-  const args = [entryPath, 'report-back', '--url', matched.url, '--record-id', input.recordId];
+  const args = [entryPath, 'report-back', '--project', workspace.paths.projectRoot, '--url', matched.url, '--record-id', input.recordId];
   if (input.status) args.push('--status', input.status);
   if (input.note) args.push('--note', input.note);
   if (input.statusField) args.push('--status-field', input.statusField);
   if (input.noteField) args.push('--note-field', input.noteField);
 
-  const { stdout } = await execFileAsync(process.execPath, args, { timeout: 30_000 });
+  const { stdout } = await execFileAsync(process.execPath, args, { timeout: 300_000, windowsHide: true,
+    env: { ...process.env, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } });
   return {
     source: matched,
     compactText: stdout.trim() || `OK: reported back ${input.recordId} on ${matched.alias}`,

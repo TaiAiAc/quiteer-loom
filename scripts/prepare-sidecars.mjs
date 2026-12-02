@@ -106,9 +106,39 @@ const builtinPluginsSrc = path.join(rootDir, 'modules', 'plugins');
 const builtinPluginsDst = path.join(tauriDir, 'resources', 'plugins');
 if (fs.existsSync(builtinPluginsSrc)) {
   fs.rmSync(builtinPluginsDst, { recursive: true, force: true });
-  copyDir(builtinPluginsSrc, builtinPluginsDst);
+  for (const plugin of fs.readdirSync(builtinPluginsSrc, { withFileTypes: true })) {
+    if (!plugin.isDirectory()) continue;
+    const from = path.join(builtinPluginsSrc, plugin.name);
+    const to = path.join(builtinPluginsDst, plugin.name);
+    if (plugin.name !== 'feishu-tables') {
+      copyDir(from, to);
+      continue;
+    }
+    // Distribute the integration and installer scripts only. The user's CLI is installed on demand.
+    fs.mkdirSync(path.join(to, 'src'), { recursive: true });
+    for (const name of ['plugin.json', 'package.json', 'README.md']) fs.copyFileSync(path.join(from, name), path.join(to, name));
+    for (const entry of fs.readdirSync(path.join(from, 'src'), { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.mjs')) fs.copyFileSync(path.join(from, 'src', entry.name), path.join(to, 'src', entry.name));
+    }
+  }
   console.log('[prepare-sidecars] Bundled built-in plugins -> resources/plugins');
 }
+
+// Release jobs run on a native runner for each installer architecture.
+const runtimeArch = process.arch === 'x64' ? 'x86_64' : process.arch === 'arm64' ? 'aarch64' : process.arch;
+const runtimeOs = { win32: 'windows', darwin: 'darwin', linux: 'linux' }[process.platform];
+if (!triple.startsWith(`${runtimeArch}-`) || !triple.includes(runtimeOs)) {
+  throw new Error(`Prepare the Node runtime on a ${triple} runner.`);
+}
+const runtimeDir = path.join(resDir, 'bin');
+fs.mkdirSync(runtimeDir, { recursive: true });
+fs.copyFileSync(process.execPath, path.join(runtimeDir, `node${ext}`));
+if (!isWin) fs.chmodSync(path.join(runtimeDir, 'node'), 0o755);
+const nodeDir = path.dirname(process.execPath);
+const license = [path.join(nodeDir, 'LICENSE'), path.resolve(nodeDir, '../LICENSE'), '/usr/share/doc/nodejs/copyright'].find(p => fs.existsSync(p));
+if (!license) throw new Error(`Cannot find the Node license for ${process.execPath}`);
+fs.copyFileSync(license, path.join(runtimeDir, 'LICENSE-node'));
+console.log(`[prepare-sidecars] Bundled Node ${process.versions.node} for desktop plugins`);
 
 if (strictCi && missingCritical) {
   console.error('[prepare-sidecars] Fatal: critical sidecar or daemon-cli.js missing in CI/strict mode.');

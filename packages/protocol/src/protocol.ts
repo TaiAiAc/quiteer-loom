@@ -18,6 +18,7 @@ export type IpcMethod =
   | 'health'
   | 'get_diagnostics'
   | 'trigger_lint'
+  | 'format_files'
   | 'get_telemetry'
   | 'get_project_context'
   | 'get_file_impact'

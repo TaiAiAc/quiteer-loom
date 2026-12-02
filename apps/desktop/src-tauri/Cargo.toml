@@ -1,12 +1,12 @@
 [package]
 name = "quiteer-desktop"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "Quiteer Loom — Modular AI Shadow Toolchain Desktop Workbench (Tauri 2)"
 
 [lib]
 name = "quiteer_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -14,5 +14,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
 serde_json = "1"
 shadow-core = { path = "../../../crates/shadow-core" }
+rusqlite = { version = "0.32", features = ["bundled"] }

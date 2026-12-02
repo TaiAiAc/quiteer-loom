@@ -115,7 +115,7 @@ pub fn resolve_toolchain_script(rel_path: &str) -> Option<PathBuf> {
 /// 优先解析为随包内置的 `node + <abs>/dist/mcp/server.js`，杜绝用户未全局装 shadow-mcp 时 MCP 断链
 pub fn resolve_mcp_command() -> (String, Vec<String>) {
     if let Some(script) = resolve_toolchain_script("dist/mcp/server.js") {
-        let node_bin = resolve_executable("node")
+        let node_bin = shadow_core::bundled_node(&script).or_else(|| resolve_executable("node"))
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| "node".to_string());
         return (node_bin, vec![script.to_string_lossy().to_string()]);
@@ -135,10 +135,10 @@ pub fn ensure_daemon_with_cache(project_root: &str, cache: Option<&str>) -> bool
                     == Some(ep.project_hash.as_str()))
     };
     if healthy() { return true; }
-    let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
     let mut cmd = match resolve_toolchain_script("dist/cli/daemon-cli.js") {
         Some(script) => {
-            let mut cmd = Command::new(&node_bin);
+            let node = shadow_core::bundled_node(&script).or_else(|| resolve_executable("node")).unwrap_or_else(|| PathBuf::from("node"));
+            let mut cmd = Command::new(node);
             cmd.arg(script);
             cmd
         }
@@ -420,9 +420,9 @@ pub fn run_rules(args: &[String], json_output: bool) -> Result<(), String> {
 /// 3. `shadow-check daemon [start|stop|status]` — 纯命令行启停或查看后台守护进程
 pub fn run_daemon(project_root: &str, args: &[String]) -> Result<(), String> {
     let action = args.first().map(|s| s.as_str()).unwrap_or("status");
-    let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
-
     let daemon_script = resolve_toolchain_script("dist/cli/daemon-cli.js");
+    let node_bin = daemon_script.as_deref().and_then(shadow_core::bundled_node)
+        .or_else(|| resolve_executable("node")).unwrap_or_else(|| PathBuf::from("node"));
 
     if action == "start" {
         let mut cmd = if let Some(script) = daemon_script {
@@ -458,46 +458,35 @@ pub fn run_daemon(project_root: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
-/// 4. `shadow-check ui [--popout <module>]` — 从命令行直接拉起 Quiteer Loom 桌面端界面
-pub fn run_ui(project_root: &str, args: &[String]) -> Result<(), String> {
-    let popout = args
-        .windows(2)
-        .find(|w| w[0] == "--popout")
-        .map(|w| w[1].clone());
-
-    let mut bin_candidates: Vec<PathBuf> = Vec::new();
+/// Open the requested page in the desktop's main window.
+pub fn run_ui(project: Option<&str>, args: &[String]) -> Result<(), String> {
+    let module = args.iter().position(|s| s == "--module" || s == "--popout")
+        .map(|i| args.get(i + 1).filter(|value| !value.starts_with('-'))
+            .ok_or("请在 --module 后指定页面，例如 plugins-hub。")).transpose()?;
+    let mut dirs = Vec::new();
     if let Ok(exe) = env::current_exe() {
-        if let Some(d) = exe.parent() {
-            bin_candidates.push(d.join("quiteer-loom"));
-            bin_candidates.push(d.join("Quiteer Loom"));
-            bin_candidates.push(d.join("quiteer-loom.exe"));
-        }
+        if let Some(dir) = exe.parent() { dirs.push(dir.to_path_buf()); }
+    }
+    #[cfg(windows)]
+    for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(dir) = env::var_os(var) { dirs.push(PathBuf::from(dir).join("Quiteer Loom")); }
     }
     #[cfg(target_os = "macos")]
-    bin_candidates.push(PathBuf::from("/Applications/Quiteer Loom.app/Contents/MacOS/quiteer-loom"));
+    dirs.push(PathBuf::from("/Applications/Quiteer Loom.app/Contents/MacOS"));
+    if let Some(path) = env::var_os("PATH") { dirs.extend(env::split_paths(&path)); }
 
-    if let Some(bin) = bin_candidates.into_iter().find(|p| p.exists()) {
-        let mut cmd = Command::new(&bin);
-        cmd.env("SHADOW_TOOLCHAIN_PROJECT", project_root);
-        if let Some(ref m) = popout {
-            cmd.env("QUITEER_POPOUT_MODULE", m);
-        }
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        cmd.spawn().map_err(|e| format!("拉起桌面端失败: {}", e))?;
-        println!("OK: launched Quiteer Loom desktop UI ({})", bin.display());
-        return Ok(());
+    let names = ["quiteer-desktop", "quiteer-loom", "Quiteer Loom"];
+    let bin = dirs.iter().flat_map(|dir| names.iter().map(move |name|
+        dir.join(format!("{}{}", name, env::consts::EXE_SUFFIX))))
+        .find(|p| p.is_file()).ok_or("未找到 Quiteer Loom 桌面程序，请先安装桌面工作台。")?;
+    let mut cmd = Command::new(&bin);
+    if let Some(module) = module { cmd.args(["--module", module]); }
+    if let Some(dir) = project {
+        cmd.args(["--project", &shadow_core::workspace::resolve_canonical_path(Path::new(dir))]);
     }
-
-    #[cfg(target_os = "macos")]
-    {
-        if Path::new("/Applications/Quiteer Loom.app").exists() {
-            let _ = Command::new("open").args(["-a", "Quiteer Loom"]).spawn();
-            println!("OK: opened /Applications/Quiteer Loom.app");
-            return Ok(());
-        }
-    }
-
-    println!("提示: 未在标准安装路径检测到 Quiteer Loom 桌面端二进制；若在源码仓库中可运行 `npm run dev:desktop`，或从 https://github.com/TaiAiAc/quiteer-loom/releases 下载安装包。");
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|err| format!("打开主工作台失败: {}", err))?;
+    println!("OK: opened Quiteer Loom ({})", bin.display());
     Ok(())
 }
 
@@ -646,111 +635,14 @@ pub fn run_list_snapshots(project_root: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 9. `shadow-check workspaces [list | add <path> [name] | rm <path-or-id> | use <path-or-id>]`
-pub fn run_workspaces(args: &[String]) -> Result<(), String> {
-    let reg_path = home_dir().join(".config/quiteer-loom/workspaces.json");
-    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
-    let raw = match fs::read_to_string(&reg_path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "[]".into(),
-        Err(e) => return Err(format!("无法读取工作区列表：{e}")),
-    };
-
-    if sub == "list" {
-        println!("{}", raw);
-        return Ok(());
-    }
-    if sub == "add" {
-        let p = args.get(1).ok_or_else(|| "Usage: shadow-check workspaces add <path> [name]".to_string())?;
-        let abs = fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
-        let name = args
-            .get(2)
-            .cloned()
-            .or_else(|| abs.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
-            .unwrap_or_else(|| "workspace".to_string());
-        let entries = parse_json(&raw).map_err(|e| format!("工作区列表无法读取：{e}"))?;
-        let list = entries.as_array().ok_or("工作区列表格式有误")?;
-        if list.iter().any(|ws| ws.get("path").and_then(|p| p.as_str()) == abs.to_str()) {
-            println!("OK: already registered {}", abs.display());
-            return Ok(());
-        }
-        let id = format!("ws-{}", abs.display());
-        let entry = format!(
-            r#"{{"id":{},"name":{},"path":{},"sources":[]}}"#,
-            escape_json_string(&id),
-            escape_json_string(&name),
-            escape_json_string(&abs.to_string_lossy())
-        );
-        let trimmed = raw.trim();
-        let updated = if list.is_empty() {
-            format!("[{}]", entry)
-        } else {
-            format!("[{},{}", entry, &trimmed[1..])
-        };
-        if let Some(parent) = reg_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        fs::write(&reg_path, updated).map_err(|e| format!("保存 workspaces.json 失败: {}", e))?;
-        println!("OK: registered workspace {} ({})", name, abs.display());
-        return Ok(());
-    }
-    Ok(())
-}
-
-/// 10. `shadow-check feishu [status | login | logout]` — 命令行直接扫码登录/查看/退出飞书
-pub fn run_feishu(args: &[String]) -> Result<(), String> {
-    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
-    let session_p = home_dir().join(".config/quiteer-loom/secrets/feishu-session.json");
-
-    if sub == "status" {
-        if !session_p.exists() {
-            println!("Feishu OAuth: NOT_LOGGED_IN");
-            return Ok(());
-        }
-        let raw = fs::read_to_string(&session_p).unwrap_or_default();
-        let ok = raw.contains("\"accessToken\"") && !raw.contains("\"accessToken\":\"\"");
-        println!("Feishu OAuth: {}", if ok { "LOGGED_IN (auto-refresh enabled)" } else { "NOT_LOGGED_IN" });
-        return Ok(());
-    }
-    if sub == "logout" {
-        if session_p.exists() {
-            let _ = fs::remove_file(&session_p);
-        }
-        println!("OK: logged out of Feishu session");
-        return Ok(());
-    }
-    if sub == "login" {
-        let mut script_candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(exe) = env::current_exe() {
-            if let Some(d) = exe.parent() {
-                script_candidates.push(d.join("resources/plugins/feishu-tables/src/oauth-login.mjs"));
-                script_candidates.push(d.join("../Resources/resources/plugins/feishu-tables/src/oauth-login.mjs"));
-            }
-        }
-        if let Ok(mut cur) = env::current_dir() {
-            for _ in 0..5 {
-                script_candidates.push(cur.join("modules/plugins/feishu-tables/src/oauth-login.mjs"));
-                if !cur.pop() {
-                    break;
-                }
-            }
-        }
-        let script = script_candidates
-            .into_iter()
-            .find(|p| p.exists())
-            .ok_or_else(|| "未找到内置飞书扫码模块 feishu-tables/src/oauth-login.mjs".to_string())?;
-        let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
-        let st = Command::new(node_bin)
-            .arg(script)
-            .status()
-            .map_err(|e| format!("启动飞书扫码登录失败: {}", e))?;
-        if st.success() {
-            println!("OK: Feishu OAuth QR login succeeded");
-            return Ok(());
-        }
-        return Err("飞书扫码登录未完成".to_string());
-    }
-    Err(format!("未知 feishu 子命令: {}（可选: status | login | logout）", sub))
+/// Forward administrative commands to the same runtime used by the desktop application.
+pub fn run_toolchain_command(command: &str, args: &[String]) -> Result<(), String> {
+    let script = resolve_toolchain_script("dist/cli/daemon-cli.js")
+        .ok_or_else(|| "未找到内置 shadow-daemon".to_string())?;
+    let node = shadow_core::bundled_node(&script).or_else(|| resolve_executable("node")).unwrap_or_else(|| PathBuf::from("node"));
+    let status = Command::new(node).arg(script).arg(command).args(args).status()
+        .map_err(|e| format!("启动 {} 失败: {}", command, e))?;
+    if status.success() { Ok(()) } else { Err(format!("{} 命令执行失败", command)) }
 }
 
 #[cfg(test)]
@@ -783,7 +675,8 @@ mod tests {
         fs::write(&script, "// bundled fixture").unwrap();
         let (cmd, args) = resolve_mcp_command();
         assert_eq!(Path::new(&cmd).file_stem().unwrap(), "node");
-        assert_eq!(args, vec![script.to_str().unwrap()]);
+        assert_eq!(args.len(), 1);
+        assert_eq!(Path::new(&args[0]), script);
 
         let settings = root.join(".claude/settings.json");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();

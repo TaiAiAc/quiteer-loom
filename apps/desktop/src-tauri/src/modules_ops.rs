@@ -39,11 +39,41 @@ pub fn scan_listening_ports() -> Result<String, String> {
 
     #[cfg(windows)]
     {
+        use std::collections::{HashMap, HashSet};
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let mut pid_names: HashMap<u32, String> = HashMap::new();
+        if let Ok(tl) = Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let tl_text = String::from_utf8_lossy(&tl.stdout);
+            for line in tl_text.lines() {
+                // CSV format: "image.exe","1234","Console","1","12,345 K"
+                let parts: Vec<&str> = line.split("\",\"").collect();
+                if parts.len() >= 2 {
+                    let name = parts[0].trim_start_matches('"').trim();
+                    let pid_str = parts[1].trim_matches('"').trim();
+                    if let Ok(pid_num) = pid_str.parse::<u32>() {
+                        if !name.is_empty() {
+                            pid_names.insert(pid_num, name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
         let output = Command::new("netstat")
             .args(["-ano", "-p", "TCP"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("执行 netstat 失败: {}", e))?;
         let text = String::from_utf8_lossy(&output.stdout);
+        let mut seen: HashSet<(u32, u32)> = HashSet::new();
+        let mut parsed_rows: Vec<(u32, u32, String, String)> = Vec::new();
+
         for line in text.lines() {
             if !line.contains("LISTENING") {
                 continue;
@@ -53,16 +83,33 @@ pub fn scan_listening_ports() -> Result<String, String> {
                 continue;
             }
             let addr = cols[1];
-            let pid = cols[4];
-            let port = addr.rsplit(':').next().unwrap_or("");
-            if port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty() {
-                entries.push(format!(
-                    r#"{{"command":"process","pid":{},"port":{},"address":{}}}"#,
-                    pid,
-                    port,
-                    escape_json_string(addr)
-                ));
+            let pid_num = match cols[4].parse::<u32>() {
+                Ok(n) => n,
+                Err(_) => continue,
+            };
+            let port_num = match addr.rsplit(':').next().and_then(|p| p.parse::<u32>().ok()) {
+                Some(n) => n,
+                None => continue,
+            };
+            if !seen.insert((port_num, pid_num)) {
+                continue;
             }
+            let cmd_name = pid_names
+                .get(&pid_num)
+                .cloned()
+                .unwrap_or_else(|| if pid_num == 4 { "System".to_string() } else { "unknown".to_string() });
+            parsed_rows.push((port_num, pid_num, cmd_name, addr.to_string()));
+        }
+
+        parsed_rows.sort_by_key(|(port, pid, _, _)| (*port, *pid));
+        for (port_num, pid_num, cmd_name, addr) in parsed_rows {
+            entries.push(format!(
+                r#"{{"command":{},"pid":{},"port":{},"address":{}}}"#,
+                escape_json_string(&cmd_name),
+                pid_num,
+                port_num,
+                escape_json_string(&addr)
+            ));
         }
     }
 
@@ -153,7 +200,27 @@ pub fn sync_project_rules(
             fs::create_dir_all(parent).map_err(|e| format!("创建全局规则目录失败: {}", e))?;
         }
         shadow_core::backup::backup_existing(&dest).map_err(|e| format!("创建备份失败: {e}"))?;
-        fs::write(&dest, content).map_err(|e| format!("写入 {} 失败: {}", target, e))?;
+        let begin_marker = "<!-- quiteer-loom:begin -->";
+        let end_marker = "<!-- quiteer-loom:end -->";
+        let block = format!("{}\n{}\n{}", begin_marker, content.trim(), end_marker);
+        let merged = if dest.exists() {
+            let existing = fs::read_to_string(&dest).map_err(|e| format!("读取 {target} 失败: {e}"))?;
+            if let (Some(start), Some(end_rel)) = (existing.find(begin_marker), existing.find(end_marker)) {
+                let end = end_rel + end_marker.len();
+                if start <= end_rel {
+                    format!("{}{}{}", &existing[..start], block, &existing[end..])
+                } else {
+                    format!("{}\n\n{}\n", existing.trim_end(), block)
+                }
+            } else if existing.trim().is_empty() {
+                format!("{}\n", block)
+            } else {
+                format!("{}\n\n{}\n", existing.trim_end(), block)
+            }
+        } else {
+            format!("{}\n", block)
+        };
+        fs::write(&dest, merged).map_err(|e| format!("写入 {} 失败: {}", target, e))?;
         synced.push(escape_json_string(&target));
     }
     Ok(format!(r#"{{"synced":[{}]}}"#, synced.join(",")))
@@ -368,6 +435,11 @@ pub fn install_curated_skill(
     args.push("-y".to_string());
 
     let mut command = Command::new(npx);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
     command.args(&args);
     let work = skill_workspace(project_root);
     let parent = work.ancestors().find(|p| p.exists())
@@ -449,21 +521,57 @@ pub fn list_installed_skills(project_root: &str) -> String {
     format!("[{}]", json_items.join(","))
 }
 
+pub fn uninstall_installed_skill(project_root: &str, skill_name: &str) -> Result<String, String> {
+    let trimmed = skill_name.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return Err("无效的 Skill 名称".to_string());
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
+
+    let shadow = skill_workspace(project_root);
+    let mut dirs = vec![
+        shadow.join(".agents/skills"),
+        shadow.join(".claude/skills"),
+        Path::new(&home).join(".agents/skills"),
+        Path::new(&home).join(".codex/skills"),
+        Path::new(&home).join(".gemini/config/skills"),
+        Path::new(&home).join(".claude/skills"),
+    ];
+    if !project_root.trim().is_empty() {
+        dirs.push(Path::new(project_root).join(".agents/skills"));
+        dirs.push(Path::new(project_root).join(".claude/skills"));
+    }
+
+    let mut removed = 0usize;
+    for dir in dirs {
+        let target = dir.join(trimmed);
+        if target.is_dir() {
+            fs::remove_dir_all(&target).map_err(|e| format!("卸载 {} 失败: {}", target.display(), e))?;
+            removed += 1;
+        }
+    }
+    Ok(format!(r#"{{"removed":{}}}"#, removed))
+}
+
 
 /// 5. 发现用户全局外部插件（~/.config/quiteer-loom/plugins/*/plugin.json），零预置第三方业务厂商
 pub fn discover_external_plugins() -> String {
-    let dir = expand_home_path("~/.config/quiteer-loom/plugins");
+    let mut dirs = Vec::new();
+    if let Some(cli) = crate::daemon_manager::find_daemon_cli_script() {
+        if let Some(root) = cli.ancestors().nth(4) { dirs.push(root.join("plugins")); }
+    }
+    dirs.push(expand_home_path("~/.config/quiteer-loom/plugins"));
+    let mut seen = std::collections::HashSet::new();
     let mut manifests = Vec::new();
-    if let Ok(entries) = fs::read_dir(&dir) {
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
         for entry in entries.flatten() {
-            let manifest_path = entry.path().join("plugin.json");
-            if entry.path().is_dir() && manifest_path.exists() {
-                if let Ok(raw) = fs::read_to_string(&manifest_path) {
-                    let trimmed = raw.trim();
-                    if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                        manifests.push(trimmed.to_string());
-                    }
-                }
+            let Ok(raw) = fs::read_to_string(entry.path().join("plugin.json")) else { continue };
+            let Ok(manifest) = shadow_core::json::parse_json(&raw) else { continue };
+            if let Some(id) = manifest.get("id").and_then(|v| v.as_str()) {
+                if seen.insert(id.to_owned()) { manifests.push(raw); }
             }
         }
     }

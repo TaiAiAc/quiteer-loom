@@ -1,6 +1,7 @@
 use shadow_core::json::escape_json_string;
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -86,8 +87,10 @@ fn resolve_executable(cmd: &str) -> Option<PathBuf> {
 }
 
 /// 探测随包内置或开发态的 daemon-cli.js 是否存在（与 Start Daemon 共用同一查找逻辑）
-fn has_bundled_toolchain() -> bool {
-    crate::daemon_manager::find_daemon_cli_script().is_some()
+fn toolchain_node() -> Option<PathBuf> {
+    crate::daemon_manager::find_daemon_cli_script()
+        .and_then(|script| shadow_core::bundled_node(&script))
+        .or_else(|| resolve_executable("node"))
 }
 
 /// 自动探测本机已安装的 4 端 AI Coding 工具
@@ -193,16 +196,30 @@ pub fn run_project_preflight(project_root: &str) -> String {
 
 /// 探测本机外部生态运行前提（npx / uvx）与内置 sidecar 状态
 pub fn detect_runtime_prereqs() -> String {
-    let has_node = resolve_executable("node").is_some();
+    let node_path = toolchain_node();
+    let has_node = node_path.is_some();
     let has_npx = resolve_executable("npx").is_some();
     let has_uvx = resolve_executable("uvx").is_some();
     let has_bundled_sidecar = env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("shadow-check").exists() || d.join("shadow-check.exe").exists()))
         .unwrap_or(false);
+    let mcp_server_path = crate::daemon_manager::find_daemon_cli_script().and_then(|cli_path| {
+        let candidate = cli_path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|dist| dist.join("mcp").join("server.js"));
+        candidate.filter(|p| p.is_file()).map(|p| p.to_string_lossy().to_string())
+    });
+    let mcp_cmd_json = node_path
+        .map(|p| escape_json_string(&p.to_string_lossy()))
+        .unwrap_or_else(|| "null".to_string());
+    let mcp_srv_json = mcp_server_path
+        .map(|p| escape_json_string(&p))
+        .unwrap_or_else(|| "null".to_string());
     format!(
-        r#"{{"node":{},"npx":{},"uvx":{},"bundledSidecar":{}}}"#,
-        has_node, has_npx, has_uvx, has_bundled_sidecar
+        r#"{{"node":{},"npx":{},"uvx":{},"bundledSidecar":{},"mcpCommand":{},"mcpServerPath":{}}}"#,
+        has_node, has_npx, has_uvx, has_bundled_sidecar, mcp_cmd_json, mcp_srv_json
     )
 }
 
@@ -214,8 +231,8 @@ pub fn run_startup_self_check() -> String {
         .map(|d| d.join("shadow-check").exists() || d.join("shadow-check.exe").exists())
         .unwrap_or(false)
         || resolve_executable("shadow-check").is_some();
-    let node_ok = resolve_executable("node").is_some();
-    let bundled_tc_ok = has_bundled_toolchain() && node_ok;
+    let node_ok = toolchain_node().is_some();
+    let bundled_tc_ok = crate::daemon_manager::find_daemon_cli_script().is_some() && node_ok;
     let cache_dir = home_dir().join(".cache").join("shadow-toolchain");
     let cache_ok = fs::create_dir_all(&cache_dir).is_ok();
     let npx_ok = resolve_executable("npx").is_some();
@@ -309,151 +326,122 @@ pub fn validate_workspace_directory(raw: &str) -> Result<String, String> {
     ))
 }
 
-/// 读取用户全局多工作区配置（~/.config/quiteer-loom/workspaces.json）
-pub fn read_workspaces_registry() -> String {
-    let p = workspaces_registry_path();
-    fs::read_to_string(p).unwrap_or_else(|_| "[]".to_string())
-}
-
-/// 保存用户全局多工作区配置（含每个工作区的多条飞书/蓝湖/MasterGo 链接及版本号备注）
-pub fn write_workspaces_registry(json_str: &str) -> Result<String, String> {
-    let p = workspaces_registry_path();
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {}", e))?;
+pub fn read_workspaces_registry() -> Result<String, String> {
+    if !workspaces_registry_path().exists() {
+        let legacy = crate::db::load_workspaces_json()?;
+        if legacy.trim() != "[]" { write_workspaces_registry(&legacy, Some("[]"))?; }
     }
-    fs::write(&p, json_str).map_err(|e| format!("写入工作区配置失败: {}", e))?;
-    Ok(format!(r#"{{"saved":true,"path":{}}}"#, escape_json_string(&p.to_string_lossy())))
+    history_request(r#"{"action":"registry-read"}"#)
 }
 
-fn feishu_session_path() -> PathBuf {
-    home_dir()
-        .join(".config")
-        .join("quiteer-loom")
-        .join("secrets")
-        .join("feishu-session.json")
+pub fn write_workspaces_registry(json_str: &str, before: Option<&str>) -> Result<String, String> {
+    let before = before.filter(|value| !value.is_empty() && *value != "null")
+        .ok_or("请先读取工作区，再保存修改。")?;
+    history_request(&format!(r#"{{"action":"registry-write","after":{},"before":{}}}"#, json_str, before))
 }
 
-/// 读取飞书 OAuth 登录态（不包含敏感 token 明文，仅返回状态与用户名）
-pub fn get_feishu_session_status() -> String {
-    let p = feishu_session_path();
-    let Ok(raw) = fs::read_to_string(&p) else {
-        return r#"{"loggedIn":false}"#.to_string();
-    };
-    let logged_in = raw.contains("\"accessToken\"") && !raw.contains("\"accessToken\":\"\"");
-    if !logged_in {
-        return r#"{"loggedIn":false}"#.to_string();
+pub fn history_request(request: &str) -> Result<String, String> {
+    run_toolchain_args("history", &["--input", "-"], Some(request), None)
+}
+
+fn run_feishu_args(
+    args: &[&str],
+    input: Option<&str>,
+    progress: Option<tauri::ipc::Channel<String>>,
+) -> Result<String, String> {
+    run_toolchain_args("feishu", args, input, progress)
+}
+
+fn run_toolchain_args(
+    command: &str, args: &[&str], input: Option<&str>, progress: Option<tauri::ipc::Channel<String>>,
+) -> Result<String, String> {
+    let script = crate::daemon_manager::find_daemon_cli_script()
+        .ok_or_else(|| "未找到内置工作台运行时".to_string())?;
+    let node = shadow_core::bundled_node(&script).or_else(|| resolve_executable("node"))
+        .unwrap_or_else(|| PathBuf::from("node"));
+    let mut cmd = Command::new(node);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
     }
-    let user_name = raw
-        .split("\"userName\"")
-        .nth(1)
-        .and_then(|s| s.split('"').nth(1))
-        .unwrap_or("飞书用户");
-    format!(
-        r#"{{"loggedIn":true,"userName":{}}}"#,
-        escape_json_string(user_name)
-    )
-}
-
-const FEISHU_CLI_REL: &str = "plugins/feishu-tables/src/cli.mjs";
-
-fn find_feishu_cli_in_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
-    let mut candidates = vec![
-        exe_dir.join("resources").join(FEISHU_CLI_REL),
-        exe_dir.join("../Resources/resources").join(FEISHU_CLI_REL),
-        exe_dir.join("../Resources").join(FEISHU_CLI_REL),
-    ];
-    if let Some(install_prefix) = exe_dir.parent() {
-        let lib_dir = install_prefix.join("lib");
-        candidates.push(lib_dir.join("resources").join(FEISHU_CLI_REL));
-        if let Ok(entries) = fs::read_dir(&lib_dir) {
-            for entry in entries.flatten() {
-                let base = entry.path();
-                candidates.push(base.join("resources").join(FEISHU_CLI_REL));
-                candidates.push(base.join(FEISHU_CLI_REL));
+    let mut child = cmd.arg(script).arg(command).args(args).env("QUITEER_HISTORY_CALLER", "desktop")
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("启动工作台命令失败: {}", e))?;
+    if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
+        pipe.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let reader = progress.map(|channel| {
+        let stdout = child.stdout.take().expect("piped stdout");
+        std::thread::spawn(move || -> Result<String, String> {
+            let mut result = String::new();
+            for line in BufReader::new(stdout).lines() {
+                let line = line.map_err(|e| e.to_string())?;
+                if shadow_core::json::parse_json(&line).ok().is_some_and(|v| v.get("stage").is_some()) {
+                    let _ = channel.send(line);
+                } else {
+                    result = line;
+                }
             }
-        }
+            Ok(result)
+        })
+    });
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if message.is_empty() { "操作未完成，请重试。".to_owned() } else { message });
     }
-    candidates.into_iter().find(|p| p.is_file())
+    if let Some(reader) = reader {
+        return reader.join().map_err(|_| "无法读取飞书授权结果".to_string())?;
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn find_feishu_cli_script() -> Option<PathBuf> {
-    if let Ok(exe) = env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            if let Some(found) = find_feishu_cli_in_exe_dir(exe_dir) {
-                return Some(found);
-            }
-        }
+pub fn feishu_table(action: String, url: String, payload: String, confirmed: bool, project: Option<String>) -> Result<String, String> {
+    if !matches!(action.as_str(), "list" | "create" | "update" | "delete") {
+        return Err("未知的飞书表格操作".to_string());
     }
-    if let Ok(appdir) = env::var("APPDIR") {
-        let usr_bin = PathBuf::from(appdir).join("usr").join("bin");
-        if let Some(found) = find_feishu_cli_in_exe_dir(&usr_bin) {
-            return Some(found);
-        }
-    }
-    if let Ok(mut dir) = env::current_dir() {
-        for _ in 0..5 {
-            let dev_candidate = dir.join("modules").join(FEISHU_CLI_REL);
-            if dev_candidate.is_file() {
-                return Some(dev_candidate);
-            }
-            if !dir.pop() {
-                break;
-            }
-        }
-    }
-    None
+    let mut args = vec![action.as_str(), "--url", &url, "--input", "-"];
+    if let Some(root) = project.as_deref() { args.extend(["--project", root]); }
+    if confirmed { args.push("--yes"); }
+    run_feishu_args(&args, Some(&payload), None)
 }
 
-/// 启动内置飞书 OAuth 扫码登录脚本（本地 127.0.0.1:41928 回调并自动续期）
+pub fn get_feishu_session_status() -> Result<String, String> {
+    run_feishu_args(&["status"], None, None)
+}
+
+pub fn manage_feishu_cli(action: &str, confirmed: bool, expected: Option<&str>) -> Result<String, String> {
+    match action {
+        "install" => run_feishu_args(&["install"], None, None),
+        "uninstall" if confirmed => {
+            let target = expected.filter(|path| !path.is_empty()).ok_or("请刷新飞书 CLI 状态后再卸载。")?;
+            run_feishu_args(&["uninstall", "--yes", "--expected-cli", target], None, None)
+        }
+        "uninstall" => Err("请先确认卸载飞书 CLI。".into()),
+        _ => Err("未知的飞书 CLI 操作。".into()),
+    }
+}
+
 pub fn start_feishu_qr_login(
+    mode: Option<String>,
     app_id: Option<String>,
     app_secret: Option<String>,
+    progress: Option<tauri::ipc::Channel<String>>,
 ) -> Result<String, String> {
-    let script = find_feishu_cli_script()
-        .ok_or_else(|| "未找到内置飞书扫码登录模块（feishu-tables/src/cli.mjs）".to_string())?;
-
-    let node_bin = resolve_executable("node").unwrap_or_else(|| PathBuf::from("node"));
-    let mut cmd = Command::new(node_bin);
-    cmd.arg(&script).arg("qr-login");
-    if let Some(id) = app_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        cmd.arg("--app-id").arg(id);
+    let m = mode.unwrap_or_else(|| "oauth".to_string());
+    let id = app_id.unwrap_or_default();
+    let sec = app_secret.unwrap_or_default();
+    if id.trim().is_empty() || sec.trim().is_empty() {
+        let args = if progress.is_some() { vec!["qr-login", "--progress"] } else { vec!["qr-login"] };
+        return run_feishu_args(&args, None, progress);
     }
-    if let Some(secret) = app_secret.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        cmd.arg("--app-secret").arg(secret);
-    }
-    if env::var("QUITEER_FEISHU_APP_ID").map(|v| v.is_empty()).unwrap_or(true) {
-        if let Some(bundled_id) = option_env!("QUITEER_FEISHU_APP_ID").filter(|v| !v.is_empty()) {
-            cmd.env("QUITEER_FEISHU_APP_ID", bundled_id);
-        }
-    }
-    if env::var("QUITEER_FEISHU_APP_SECRET").map(|v| v.is_empty()).unwrap_or(true) {
-        if let Some(bundled_secret) = option_env!("QUITEER_FEISHU_APP_SECRET").filter(|v| !v.is_empty()) {
-            cmd.env("QUITEER_FEISHU_APP_SECRET", bundled_secret);
-        }
-    }
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("启动飞书扫码登录失败: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "飞书扫码登录未完成或已超时".to_string()
-        } else {
-            stderr
-        });
-    }
-    Ok(get_feishu_session_status())
+    run_feishu_args(&["login", "--mode", &m, "--app-id", id.trim(), "--app-secret", sec.trim()], None, None)
 }
 
-/// 退出飞书登录并清除本地持久化会话文件
 pub fn logout_feishu_session() -> Result<String, String> {
-    let p = feishu_session_path();
-    if p.exists() {
-        fs::remove_file(&p).map_err(|e| format!("删除飞书会话文件失败: {}", e))?;
-    }
-    Ok(r#"{"loggedIn":false}"#.to_string())
+    run_feishu_args(&["logout"], None, None)
 }
 
 #[cfg(test)]
@@ -481,20 +469,28 @@ mod workspace_tests {
     }
 
     #[test]
-    fn finds_bundled_feishu_cli_across_platform_layouts() {
+    fn finds_bundled_feishu_runtime_across_platform_layouts() {
         let tmp = env::temp_dir().join(format!("loom-feishu-locate-{}", std::process::id()));
         let win_exe_dir = tmp.join("win");
-        let win_cli = win_exe_dir.join("resources").join(FEISHU_CLI_REL);
+        let win_cli = win_exe_dir.join("resources").join("toolchain/dist/cli/daemon-cli.js");
         fs::create_dir_all(win_cli.parent().unwrap()).unwrap();
         fs::write(&win_cli, b"// win cli").unwrap();
-        assert_eq!(find_feishu_cli_in_exe_dir(&win_exe_dir), Some(win_cli));
+        fs::write(win_cli.with_file_name("history.js"), b"").unwrap();
+        let runtime = win_cli.ancestors().nth(3).unwrap().join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(runtime.join("operation-history.mjs"), b"").unwrap();
+        assert_eq!(crate::daemon_manager::bundled_daemon_cli_from_exe_dir(&win_exe_dir), Some(win_cli));
 
         let linux_exe_dir = tmp.join("linux/usr/bin");
-        let linux_cli = tmp.join("linux/usr/lib/Quiteer Loom/resources").join(FEISHU_CLI_REL);
+        let linux_cli = tmp.join("linux/usr/lib/Quiteer Loom/resources").join("toolchain/dist/cli/daemon-cli.js");
         fs::create_dir_all(&linux_exe_dir).unwrap();
         fs::create_dir_all(linux_cli.parent().unwrap()).unwrap();
         fs::write(&linux_cli, b"// linux cli").unwrap();
-        assert_eq!(find_feishu_cli_in_exe_dir(&linux_exe_dir), Some(linux_cli));
+        fs::write(linux_cli.with_file_name("history.js"), b"").unwrap();
+        let runtime = linux_cli.ancestors().nth(3).unwrap().join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(runtime.join("operation-history.mjs"), b"").unwrap();
+        assert_eq!(crate::daemon_manager::bundled_daemon_cli_from_exe_dir(&linux_exe_dir), Some(linux_cli));
 
         fs::remove_dir_all(&tmp).ok();
     }

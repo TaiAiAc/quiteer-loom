@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
 export type TodoPriority = 'high' | 'normal';
 export type TodoStatus = 'pending' | 'in-progress' | 'done';
@@ -52,12 +54,45 @@ interface TodoStoreFile {
   items: WorkspaceTodo[];
 }
 
+function normalizeFsPath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * 若当前目录属于某个多文件夹工作区（~/.config/quiteer-loom/workspaces.json），
+ * 则统一映射到该工作区的主目录（path）存储待办，实现同一项目多子仓共享待办队列。
+ */
+export function resolveTodoWorkspace(workspace: ShadowWorkspace): ShadowWorkspace {
+  try {
+    const regPath = path.join(os.homedir(), '.config', 'quiteer-loom', 'workspaces.json');
+    if (!fs.existsSync(regPath)) return workspace;
+    const raw = JSON.parse(fs.readFileSync(regPath, 'utf8')) as Array<{
+      path?: string;
+      folders?: string[];
+    }>;
+    if (!Array.isArray(raw)) throw new Error('工作区配置格式无效。');
+    const target = normalizeFsPath(workspace.paths.projectRoot);
+    for (const ws of raw) {
+      if (!ws?.path) continue;
+      const allFolders = Array.isArray(ws.folders) && ws.folders.length > 0 ? ws.folders : [ws.path];
+      if (allFolders.some((f) => typeof f === 'string' && normalizeFsPath(f) === target)) {
+        if (normalizeFsPath(ws.path) === target) return workspace;
+        return new ShadowWorkspace(ws.path, path.dirname(workspace.paths.rootDir));
+      }
+    }
+  } catch (cause) {
+    throw new Error('读取工作区配置失败，无法确定待办所属项目。', { cause });
+  }
+  return workspace;
+}
+
 function todosFilePath(workspace: ShadowWorkspace): string {
-  return path.join(workspace.paths.rootDir, 'todos.json');
+  return path.join(resolveTodoWorkspace(workspace).paths.rootDir, 'todos.json');
 }
 
 function assetsPoolDir(workspace: ShadowWorkspace): string {
-  return path.join(workspace.paths.rootDir, 'assets-pool');
+  return path.join(resolveTodoWorkspace(workspace).paths.rootDir, 'assets-pool');
 }
 
 function extFromMime(mimeType: string): string {
@@ -130,28 +165,14 @@ function readTodoStore(workspace: ShadowWorkspace): TodoStoreFile {
   }
 }
 
-function saveTodoStore(workspace: ShadowWorkspace, store: TodoStoreFile): void {
-  workspace.ensureInitialized();
+function saveTodoStore(workspace: ShadowWorkspace, before: TodoStoreFile, store: TodoStoreFile, action: string, id: string): void {
+  const actual = resolveTodoWorkspace(workspace);
   const normalized: TodoStoreFile = {
     nextSeq: Math.max(1, store.nextSeq, maxTodoSeq(store.items) + 1),
     items: store.items,
     creates: store.creates,
   };
-  const file = todosFilePath(workspace);
-  let mode = 0o600;
-  try {
-    fs.accessSync(file, fs.constants.W_OK);
-    mode = fs.statSync(file).mode & 0o777;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(normalized, null, 2) + '\n', { flag: 'wx', mode });
-    fs.renameSync(tmp, file);
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
+  saveDocument(projectContext(actual.paths.projectRoot, path.dirname(actual.paths.rootDir)), 'todos', before, normalized, action, id);
 }
 
 function materializeTodoAttachments(
@@ -236,6 +257,7 @@ export function addWorkspaceTodo(
     }
     receipt = { key, digest, todoId: id };
   }
+  const before = structuredClone(store);
   store.nextSeq++;
 
   const attachments = materializeTodoAttachments(workspace, input.attachments);
@@ -255,7 +277,7 @@ export function addWorkspaceTodo(
 
   if (receipt) (store.creates ??= []).push(receipt);
   store.items.unshift(todo);
-  saveTodoStore(workspace, store);
+  saveTodoStore(workspace, before, store, '新增待办', todo.id);
   return todo;
 }
 
@@ -283,6 +305,7 @@ export function editWorkspaceTodo(
 ): WorkspaceTodo {
   const store = readTodoStore(workspace);
   const target = store.items.find((t) => t.id.toLowerCase() === input.id.trim().toLowerCase());
+  const before = structuredClone(store);
   if (!target) throw new Error(`Todo not found or already deleted: ${input.id}`);
   const revision = target.revision ?? 0;
   if (input.expectedRevision !== undefined && input.expectedRevision !== revision) {
@@ -311,16 +334,17 @@ export function editWorkspaceTodo(
     target.completedAt = input.status === 'done' ? new Date().toISOString() : undefined;
   }
   target.revision = revision + 1;
-  saveTodoStore(workspace, store);
+  saveTodoStore(workspace, before, store, '编辑待办', input.id);
   return target;
 }
 
 export function deleteWorkspaceTodo(workspace: ShadowWorkspace, id: string): WorkspaceTodo[] {
   const store = readTodoStore(workspace);
+  const before = structuredClone(store);
   store.items = store.items.filter(
     (t) => t.id.toLowerCase() !== id.trim().toLowerCase(),
   );
-  saveTodoStore(workspace, store);
+  saveTodoStore(workspace, before, store, '删除待办', id);
   return store.items;
 }
 

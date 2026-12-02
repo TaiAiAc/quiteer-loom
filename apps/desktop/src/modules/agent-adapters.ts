@@ -56,7 +56,7 @@ export interface AgentConfigBlock {
   key: string;
   title: string;
   targetPath: string;
-  format: 'JSON' | 'TOML' | 'CLI';
+  format: 'JSON' | 'TOML' | 'CLI' | 'MD';
   description: string;
   content: string;
 }
@@ -70,14 +70,19 @@ export interface AgentAdapterGuide {
   blocks: AgentConfigBlock[];
 }
 
-function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): Record<string, unknown> {
+type McpServerCommands = Record<string, { command: string; args: string[] }>;
+
+function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): McpServerCommands {
   const disabled = computeDisabledCapabilities(options);
   const mcpCmd = options.mcpCommand?.trim() || 'shadow-mcp';
-  const shadowArgs = [...(options.mcpPrefixArgs ?? []), '--project', safePath];
+  const shadowArgs = [...(options.mcpPrefixArgs ?? [])];
+  if (safePath) {
+    shadowArgs.push('--project', safePath);
+  }
   if (disabled.length > 0) {
     shadowArgs.push(`--disable=${disabled.join(',')}`);
   }
-  const servers: Record<string, unknown> = {
+  const servers: McpServerCommands = {
     'shadow-toolchain': {
       command: mcpCmd,
       args: shadowArgs,
@@ -119,13 +124,17 @@ export function buildAgentAdapterGuides(
   projectRoot: string,
   options: AgentBundleOptions = DEFAULT_AGENT_BUNDLE_OPTIONS,
 ): AgentAdapterGuide[] {
-  const safePath = projectRoot.trim() || '/path/to/your-vue-desktop-app';
+  const safePath = projectRoot.trim();
   const disabled = computeDisabledCapabilities(options);
   const jsonServers = buildJsonMcpServers(safePath, options);
   const mwgBlocks = options.includeModernWebGuidance ? [buildModernWebGuidanceBlock()] : [];
 
   const mcpCmd = options.mcpCommand?.trim() || 'shadow-mcp';
-  const codexArgs = [...(options.mcpPrefixArgs ?? []), '--project', safePath, '--agent', 'codex'];
+  const codexArgs = [...(options.mcpPrefixArgs ?? [])];
+  if (safePath) {
+    codexArgs.push('--project', safePath);
+  }
+  codexArgs.push('--agent', 'codex');
   if (disabled.length > 0) {
     codexArgs.push(`--disable=${disabled.join(',')}`);
   }
@@ -173,7 +182,7 @@ export function buildAgentAdapterGuides(
           title: '1. Post-Edit Hook（自动实时质检）',
           targetPath: '~/.claude/settings.json',
           format: 'JSON',
-          description: '粘贴或自动写入 settings.json，每次 Edit / Write 后毫秒级触发。',
+          description: '支持粘贴或一键写入 settings.json，每次 Edit / Write 后毫秒级触发。',
           content: JSON.stringify(
             {
               hooks: {
@@ -207,7 +216,7 @@ export function buildAgentAdapterGuides(
             : '2. MCP Server（Quiteer 影子诊断）',
           targetPath: '~/.claude/mcp.json',
           format: 'JSON',
-          description: '已自动填入当前项目路径，支持一键自动写入（自动留 .bak 备份）。',
+          description: '已填入当前项目路径，支持一键写入并备份原配置。',
           content: JSON.stringify({ mcpServers: jsonServers }, null, 2),
         },
         ...mwgBlocks,
@@ -237,11 +246,38 @@ export function buildAgentAdapterGuides(
           targetPath: '~/.gemini/config/mcp_config.json',
           format: 'JSON',
           description: '也可放在项目内 <workspace>/.agents/mcp_config.json（仅对当前项目生效）。',
-          content: JSON.stringify({ mcpServers: jsonServers }, null, 2),
+          content: JSON.stringify(
+            {
+              mcpServers: {
+                ...jsonServers,
+                'shadow-toolchain': {
+                  ...jsonServers['shadow-toolchain'],
+                  env: { SHADOW_CALLER: 'antigravity' },
+                },
+              },
+            },
+            null,
+            2,
+          ),
+        },
+        {
+          key: 'agy-gemini-md',
+          title: '手动方式 B：全局行为规范（GEMINI.md，让反重力主动调用 MCP）',
+          targetPath: '~/.gemini/GEMINI.md',
+          format: 'MD',
+          description: '写入 Antigravity 全局规则，确保每次新对话都会优先调用 shadow-toolchain MCP。',
+          content: [
+            '# Quiteer Loom · Antigravity 工作流规范',
+            '',
+            '在 Vue / TypeScript / Electron / Tauri 项目中工作时，优先调用已挂载的 `shadow-toolchain` MCP 工具：',
+            '- 开工前：调用 `get_project_context`、`list_todos`、`list_sources` 感知待办与项目栈；定位结构优先用 `get_repo_map` 与 `read_code_skeleton`。',
+            '- 改前：批量改动前调用 `create_snapshot` 创建零侵入安全快照。',
+            '- 改后：编辑代码后调用 `get_diagnostics` 与 `format_files` 验收，完成后用 `update_todo_status` 更新待办状态。',
+          ].join('\n'),
         },
         {
           key: 'agy-hooks',
-          title: '手动方式 B：PostToolUse 钩子配置',
+          title: '手动方式 C：PostToolUse 钩子配置',
           targetPath: '~/.gemini/config/hooks.json',
           format: 'JSON',
           description: '也可放在项目内 <workspace>/.agents/hooks.json，支持通过 /hooks 管理开关。',

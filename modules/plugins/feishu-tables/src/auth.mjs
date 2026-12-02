@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -38,15 +39,12 @@ export function clearSecrets(secretsPath = SECRETS_PATH) {
   }
 }
 
-function openSystemBrowser(url) {
-  const plat = process.platform;
-  if (plat === 'darwin') {
-    spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
-  } else if (plat === 'win32') {
-    spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
-  } else {
-    spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+export function openSystemBrowser(url) {
+  const options = { detached: true, stdio: 'ignore', windowsHide: true };
+  if (process.platform === 'win32') {
+    return spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], options);
   }
+  return spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], options);
 }
 
 /**
@@ -90,7 +88,7 @@ async function refreshUserAccessToken(secrets, secretsPath, apiBase = DEFAULT_FE
 /**
  * 兼容自建应用 tenant_access_token（仅当显式配置 self-built 模式时）
  */
-async function getTenantAccessToken(secrets, secretsPath, apiBase = DEFAULT_FEISHU_API_BASE) {
+export async function getTenantAccessToken(secrets, secretsPath, apiBase = DEFAULT_FEISHU_API_BASE) {
   if (secrets.tenantAccessToken && secrets.expiresAt && Date.now() < secrets.expiresAt) {
     return secrets.tenantAccessToken;
   }
@@ -131,7 +129,7 @@ export async function resolveAccessToken(secretsPath = SECRETS_PATH, apiBase = D
   if (secrets.authMode === 'self-built') {
     return getTenantAccessToken(secrets, secretsPath, apiBase);
   }
-  throw new Error('飞书未登录，请在 Quiteer Loom「工作区配置」顶部点击「飞书扫码登录」。');
+  throw new Error('飞书个人账号未绑定或授权已过期，请在「插件与任务包」点击「绑定飞书」。');
 }
 
 /**
@@ -162,16 +160,20 @@ export function runInteractiveOAuthLogin({
   }
 
   const redirectUri = `http://127.0.0.1:${port}/feishu/callback`;
-  const state = `ql_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`;
+  const state = randomBytes(32).toString('base64url');
   const authParams = new URLSearchParams({
-    app_id: resolvedAppId,
+    client_id: resolvedAppId,
+    response_type: 'code',
+    scope: process.env.QUITEER_FEISHU_SCOPES || 'bitable:app:readonly sheets:spreadsheet:readonly drive:drive:readonly offline_access',
     redirect_uri: redirectUri,
     state,
   });
-  const authorizeUrl = `${apiBase}/open-apis/authen/v1/authorize?${authParams.toString()}`;
+  const authorizeBase = apiBase === DEFAULT_FEISHU_API_BASE ? 'https://accounts.feishu.cn' : apiBase;
+  const authorizeUrl = `${authorizeBase}/open-apis/authen/v1/authorize?${authParams.toString()}`;
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let exchanging = false;
     const finish = (err, val) => {
       if (settled) return;
       settled = true;
@@ -191,12 +193,20 @@ export function runInteractiveOAuthLogin({
         }
         const code = u.searchParams.get('code');
         const retState = u.searchParams.get('state');
-        if (!code || (retState && retState !== state)) {
+        if (retState !== state || settled || exchanging) {
           res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end('<h3>飞书授权失败或 state 校验未通过，请返回 Quiteer Loom 重试。</h3>');
           return;
         }
 
+        if (!code) {
+          res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('飞书授权未完成，请返回 Quiteer Loom 重试。');
+          finish(new Error('飞书授权未完成'));
+          return;
+        }
+
+        exchanging = true;
         const tokenResp = await fetch(`${apiBase}/open-apis/authen/v2/oauth/token`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -229,22 +239,29 @@ export function runInteractiveOAuthLogin({
 
         const session = {
           authMode: 'oauth-qr',
+          appId: resolvedAppId,
+          appSecret: resolvedAppSecret,
           userName,
           accessToken,
           refreshToken,
           expiresAt: Date.now() + Math.max(60, expiresIn - 300) * 1000,
           savedAt: new Date().toISOString(),
         };
+        if (settled) {
+          res.writeHead(408);
+          res.end();
+          return;
+        }
         writeSecrets(session, secretsPath);
 
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(
-          `<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:40px;text-align:center"><h2>飞书扫码登录成功</h2><p>欢迎 ${userName}，登录态已安全保存至 Quiteer Loom，可以关闭此标签页。</p></body>`,
+          `<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:40px;text-align:center"><h2>飞书扫码登录成功</h2><p>登录态已保存至 Quiteer Loom，可以关闭此标签页。</p></body>`,
         );
         finish(null, { loggedIn: true, userName, expiresAt: session.expiresAt, secretsPath });
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(`<h3>登录换取令牌失败：${String(err)}</h3>`);
+        res.end('登录换取令牌失败，请返回 Quiteer Loom 查看详情。');
         finish(err);
       }
     });
@@ -255,7 +272,14 @@ export function runInteractiveOAuthLogin({
 
     server.on('error', (err) => finish(err));
     server.listen(port, '127.0.0.1', () => {
-      if (openBrowser) openSystemBrowser(authorizeUrl);
+      if (openBrowser) {
+        const browser = openSystemBrowser(authorizeUrl);
+        browser.once('error', finish);
+        browser.once('exit', (code) => {
+          if (code) finish(new Error('无法打开飞书授权页'));
+        });
+        browser.unref();
+      }
       if (typeof onListening === 'function') onListening({ authorizeUrl, redirectUri, state });
     });
   });
