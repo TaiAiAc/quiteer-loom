@@ -16,7 +16,6 @@ export function formatTime(iso: string): string {
 const TOOL_LABELS: Record<string, string> = {
   get_diagnostics: '实时诊断（Lint + 类型）',
   trigger_lint: '增量 Lint 扫描',
-  format_files: '代码格式化（oxfmt）',
   get_project_context: '项目技术栈速查',
   get_repo_map: '仓库目录与导出骨架',
   read_code_skeleton: '读取代码结构骨架',

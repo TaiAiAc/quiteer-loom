@@ -794,7 +794,7 @@ const GOLDEN_RULES_TEMPLATE = `# Quiteer Loom 全局协作协议
 - 待办队列：当用户询问「我还有待办不 / 还有什么待办 / 忘了什么 / 下一步做什么」或任务完成准备收尾时，必须优先调用 \`shadow-toolchain\` MCP 的 \`list_todos\` 工具读取 Quiteer Loom 待办队列并如实告知用户；完成后调用 \`update_todo\` 标记 \`done\`。
 - 查栈：开局优先跑 \`shadow-check context\`（或 \`get_project_context\`），少翻配置文件。
 - 防改崩：动公共模块前跑 \`shadow-check impact <file>\`；多文件重构前先 \`shadow-check snapshot\`。
-- 质检与格式化：改完 \`.ts/.vue\` 跑 \`shadow-check <files> --fresh\`（或 \`get_diagnostics\`），需要格式化时用 \`format_files\`（或 \`shadow-check fmt\`），不跑冷启动全量 \`eslint\`/\`vue-tsc\`/\`prettier\`。
+- 质检：改完 \`.ts/.vue\` 跑 \`shadow-check <files> --fresh\`（或 \`get_diagnostics\`），不跑冷启动全量 \`eslint\`/\`vue-tsc\`/\`prettier\`。
 - 零侵入：绝不修改宿主 \`eslint\`/\`tsconfig\` 迁就 AI，不起阻塞的 \`dev\` 服务抢端口。
 - 对齐与修 Bug：需求有歧义先给带默认项的选择题；修 Bug 先定位根因再改代码。
 - 止损：同一文件同一错误连修 2 次未过，立刻暂停并汇报卡点，严禁原地打转。

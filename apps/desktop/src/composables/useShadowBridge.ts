@@ -213,7 +213,7 @@ export async function queryDaemonHealth(projectRoot: string): Promise<DaemonHeal
         errorCount: 0,
         warningCount: 1,
         infoCount: 0,
-        bySource: { oxlint: 1, oxfmt: 0, ts7: 0, 'vue-tsc': 0 },
+        bySource: { oxlint: 1, ts7: 0, 'vue-tsc': 0 },
       },
     };
   }
@@ -237,7 +237,7 @@ export async function queryDiagnostics(
         errorCount: 0,
         warningCount: 1,
         infoCount: 0,
-        bySource: { oxlint: 1, oxfmt: 0, ts7: 0, 'vue-tsc': 0 },
+        bySource: { oxlint: 1, ts7: 0, 'vue-tsc': 0 },
       },
       diagnostics: [
         {

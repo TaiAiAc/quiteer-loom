@@ -9,7 +9,6 @@ import type { AgentCaller, ProjectContextSummary } from '@shadow/protocol';
 import { z } from 'zod';
 import type { WorkspaceTodo } from '../tools/todos.js';
 import { IpcClient } from '../ipc/client.js';
-import { runOxfmt } from '../engines/oxfmt-engine.js';
 import { addWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos } from '../tools/todos.js';
 import { asHistoryCaller } from '../../runtime/operation-history.mjs';
 import { formatSourcesCompact, listConfiguredSources } from '../tools/sources-registry.js';
@@ -132,7 +131,7 @@ export function createShadowMcpServer(
     {
       files: z.array(z.string()).optional().describe('Optional file paths to filter diagnostics.'),
       severities: z.array(z.enum(['error', 'warning', 'info'])).optional(),
-      sources: z.array(z.enum(['oxlint', 'oxfmt', 'ts7', 'vue-tsc'])).optional(),
+      sources: z.array(z.enum(['oxlint', 'ts7', 'vue-tsc'])).optional(),
       maxItems: z.number().int().min(1).max(500).optional(),
       refreshLint: z.boolean().optional(),
     },
@@ -174,37 +173,6 @@ export function createShadowMcpServer(
           ],
         };
       }
-    },
-  );
-
-  // 1b. 超快代码格式化 / 格式检查（oxfmt）
-  server.tool(
-    'format_files',
-    'Format or check formatting for specified files (or project) using ultra-fast oxfmt. Set write=true to format in place, or write=false to check formatting.',
-    {
-      files: z.array(z.string()).optional().describe('Optional file paths to format or check.'),
-      write: z.boolean().optional().describe('Write formatted output in place (default: true).'),
-    },
-    async ({ files, write }) => {
-      const grouped = groupFilesByRoot(files);
-      const outputs: string[] = [];
-      let hasError = false;
-      for (const [targetRoot, targetFiles] of grouped.entries()) {
-        const targetClient = getClientForRoot(targetRoot);
-        try {
-          const res = await targetClient.call<{ ok: boolean; write: boolean; unformattedFiles: string[]; durationMs: number; output: string; error?: string }>(
-            'format_files',
-            { files: targetFiles, write: write ?? true, caller },
-          );
-          if (res.error) hasError = true;
-          outputs.push(res.error || res.output);
-        } catch {
-          const res = await runOxfmt(targetRoot, targetFiles, { write: write ?? true });
-          if (res.error) hasError = true;
-          outputs.push(res.error || res.output);
-        }
-      }
-      return { isError: hasError, content: [{ type: 'text', text: outputs.join('\n') }] };
     },
   );
 
