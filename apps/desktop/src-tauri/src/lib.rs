@@ -1,6 +1,7 @@
 mod attachment_preview;
 mod daemon_manager;
 mod db;
+mod desktop_update;
 mod modules_ops;
 mod setup_tools;
 
@@ -770,6 +771,8 @@ pub fn run() {
             navigate_main(app, launch_target(&args));
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(desktop_update::DesktopUpdate::default())
         .manage(ManagedDaemons::default())
         .manage(TrayNotifyState::default())
         .setup(|app| {
@@ -848,6 +851,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            desktop_update::check_desktop_update,
+            desktop_update::download_desktop_update,
+            desktop_update::restart_desktop_update,
             open_source_url,
             take_main_navigation,
             send_desktop_notification,
