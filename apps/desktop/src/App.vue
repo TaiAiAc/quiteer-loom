@@ -87,6 +87,8 @@ import OperationHistory from './components/OperationHistory.vue';
 import FeishuRecordsDialog from './components/FeishuRecordsDialog.vue';
 import ConfirmActionDialog, { type ConfirmationRequest } from './components/ConfirmActionDialog.vue';
 import { defaultDesktopTheme, storedDesktopTheme, themeKey } from './desktop-theme';
+import { computeDisabledCapabilities } from './modules/agent-adapters';
+import { useAutoHarness } from './composables/useAutoHarness';
 import DesktopThemeControls from './components/DesktopThemeControls.vue';
 import DesktopPageHeader from './components/DesktopPageHeader.vue';
 import CockpitPanel from './components/CockpitPanel.vue';
@@ -385,6 +387,7 @@ async function triggerSelfCheck(manual = false): Promise<void> {
     : '请在桌面端运行环境自检');
 }
 const integrationToggles = ref<typeof DEFAULT_AGENT_BUNDLE_OPTIONS>({ ...DEFAULT_AGENT_BUNDLE_OPTIONS });
+const autoHarness = useAutoHarness(projectRoot, computed(() => computeDisabledCapabilities(integrationToggles.value).join(',')));
 const enabledIntegrationCount = computed(
   () => INTEGRATION_SWITCHES.filter((s) => integrationToggles.value[s.key]).length,
 );
@@ -1545,6 +1548,7 @@ onMounted(async () => {
     projectRoot.value = workspaces.value[0].path;
     localStorage.setItem('quiteer_last_project', projectRoot.value);
   }
+  autoHarness.start();
   if (activeTab.value !== 'overview') switchTab(activeTab.value);
   unlistenTray = await listenTrayEvents({
     onConfirmHide: () => requestConfirm({
@@ -2462,6 +2466,16 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
       </section>
 
       <section v-else-if="activeTab === 'setup'" class="page-content">
+        <SCard v-if="isTauriRuntime()" :scrollable="false">
+          <div class="panel-heading">
+            <SLabel for="auto-harness">启动时自动接入 Harness</SLabel>
+            <SSwitch :model-value="autoHarness.report.value?.enabled ?? false" :disabled="autoHarness.busy.value"
+              :control-props="{ id: 'auto-harness', 'aria-label': '启动时自动接入 Harness' }"
+              @update:model-value="value => autoHarness.run(value ? 'on' : 'off')" />
+          </div>
+          <p class="muted" role="status" style="white-space: pre-line">{{ autoHarness.details.value }}</p>
+          <SButton size="sm" variant="pure" :disabled="autoHarness.busy.value" @click="autoHarness.run('sync')">重新检测</SButton>
+        </SCard>
         <SSegment v-model="activeAgent" size="md" :list-props="{ 'aria-label': '选择 AI 工具' }"
           :items="agentGuides.map(guide => ({ value: guide.id, label: guide.name + (installedAgents[guide.id] ? ' · 已安装' : '') }))" />
 

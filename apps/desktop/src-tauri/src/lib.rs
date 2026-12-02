@@ -292,6 +292,12 @@ async fn write_workspaces_registry(json_str: String, before: Option<String>) -> 
 }
 
 #[tauri::command]
+async fn configure_harness(action: String, project: String, disabled: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::configure_harness(&action, &project, &disabled))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn manage_operation_history(request: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || setup_tools::history_request(&request)).await.map_err(|e| e.to_string())?
 }
@@ -860,6 +866,7 @@ pub fn run() {
             validate_workspace_directory,
             read_workspaces_registry,
             write_workspaces_registry,
+            configure_harness,
             manage_operation_history,
             reveal_history_export,
             write_agent_config,

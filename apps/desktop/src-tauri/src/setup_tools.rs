@@ -340,6 +340,13 @@ pub fn write_workspaces_registry(json_str: &str, before: Option<&str>) -> Result
     history_request(&format!(r#"{{"action":"registry-write","after":{},"before":{}}}"#, json_str, before))
 }
 
+pub fn configure_harness(action: &str, project: &str, disabled: &str) -> Result<String, String> {
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let binary = exe.with_file_name(if cfg!(windows) { "shadow-check.exe" } else { "shadow-check" });
+    let binary = binary.to_string_lossy();
+    run_toolchain_args("harness", &[action, "--project", project, "--sidecar", &binary, &format!("--disable={}", disabled)], None, None)
+}
+
 pub fn history_request(request: &str) -> Result<String, String> {
     run_toolchain_args("history", &["--input", "-"], Some(request), None)
 }
