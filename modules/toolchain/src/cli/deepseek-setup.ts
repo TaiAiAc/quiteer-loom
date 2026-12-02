@@ -14,7 +14,7 @@ export function configureDeepSeek(projectRoot: string, disableFlag?: string, cac
   const args = [...(bundled ? [server] : []), '--project', root, '--agent', 'deepseek'];
   if (disableFlag) args.push(disableFlag);
   const plugin = {
-    id: 'quiteer-loom',
+    id: 'quiteer-loom-project',
     name: '@deepseek-ai/dsh-mcp-client',
     config: {
       serverName: 'loom',
@@ -26,7 +26,9 @@ export function configureDeepSeek(projectRoot: string, disableFlag?: string, cac
       toolCallTimeoutMs: 310_000,
     },
   };
-  const overlay = [{ insert: [plugin] }];
+  // DSH applies the home layer before explicit project overlays. Mask Loom's
+  // optional automatic provider in this process so both cannot claim mcp__loom__*.
+  const overlay = [{ insert: [plugin] }, { id: 'quiteer-loom', disabled: true }];
   const patchPath = path.join(workspace.paths.configDir, 'deepseek-harness.cordis.yml');
   // JSON is a YAML flow document. Serializing it keeps project paths literal in Cordis.
   const previous = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : undefined;

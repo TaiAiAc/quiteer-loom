@@ -27,7 +27,9 @@ test('DeepSeek setup writes a project-bound DSH overlay and preserves personal p
     const [file] = receipt.written;
     assert.ok(file.startsWith(cache + path.sep));
     paths.add(file);
-    const [{ insert: [entry] }] = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const [{ insert: [entry] }, mask] = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(mask, { id: 'quiteer-loom', disabled: true });
+    assert.equal(entry.id, 'quiteer-loom-project');
     assert.equal(entry.name, '@deepseek-ai/dsh-mcp-client');
     assert.equal(entry.config.transport, 'stdio');
     assert.equal(entry.config.serverName, 'loom');
