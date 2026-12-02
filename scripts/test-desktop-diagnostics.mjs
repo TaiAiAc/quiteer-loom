@@ -37,7 +37,6 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
     const page = await browser.newPage();
     page.setDefaultTimeout(12_000);
     const notices = [];
-    let dev = { state: 'ready', url: 'http://127.0.0.1:43210', logs: 'VITE ready on port 43210' };
     await page.exposeFunction('nativeInvoke', async (cmd, args) => {
       const methods = { query_daemon_health: 'health', query_diagnostics: 'get_diagnostics',
         query_telemetry: 'get_telemetry', trigger_lint: 'trigger_lint', query_todos: 'list_todos' };
@@ -45,10 +44,6 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
         assert.equal(args.projectRoot, project);
         const result = await ipc.call(methods[cmd], { caller: 'desktop' });
         return JSON.stringify({ ok: true, result });
-      }
-      if (cmd === 'run_shadow_engine') {
-        assert.equal(args.action, 'get_runtime_logs');
-        return JSON.stringify({ ok: true, result: dev });
       }
       if (cmd === 'update_tray_status') notices.push(args.statusText);
       if (cmd === 'send_desktop_notification') notices.push(args.body);
@@ -63,15 +58,6 @@ test('desktop distinguishes verified clean, offline, failed engines and recovery
     const compact = page.locator('pre.code-block').last();
     await compact.filter({ hasText: 'OK: 0 diagnostics' }).waitFor().catch(async cause => { throw new Error(await compact.innerText(), { cause }); });
     const nav = label => page.getByText(label, {exact: true}).first();
-    if (!await nav('构建与开发服务').isVisible()) await nav('工具链').click();
-    await nav('构建与开发服务').click();
-    await page.getByText('开发服务 · 正在运行 · http://127.0.0.1:43210').waitFor();
-    dev = { state: 'stopped', logs: 'VITE ready on port 43210' };
-    await page.getByText('开发服务 · 已停止').waitFor();
-    assert.doesNotMatch(await page.locator('.page-content').innerText(), /43210/);
-    await page.getByRole('button', { name: '查看日志' }).click();
-    await page.locator('.engine-output').filter({hasText:'VITE ready'}).waitFor();
-    await nav('项目诊断').click();
     await daemon.stop();
     await compact.filter({hasText:'未连接守护进程'}).waitFor();
     assert.doesNotMatch(await page.locator('.page-content').innerText(), /运行中 · PID|OK: 0 diagnostics/);

@@ -1,5 +1,4 @@
 import lockfile from 'proper-lockfile';
-import { ShadowRunner } from '../engines/shadow-runner.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -83,7 +82,6 @@ export class ShadowToolchainDaemon {
   public readonly workspace: ShadowWorkspace;
   public readonly store: DiagnosticsStore;
   public readonly telemetry: TelemetryTracker;
-  private jobs!: ShadowRunner;
   private unlock?: () => Promise<void>;
   private readonly options: DaemonOptions;
   private readonly ipcServer: IpcServer;
@@ -103,8 +101,7 @@ export class ShadowToolchainDaemon {
     this.telemetry = new TelemetryTracker();
     const actions: Record<string, string> = { create_snapshot: '创建 Git 快照',
       trigger_lint: '执行增量检查', manage_task_version: '管理任务包版本', acquire_file_locks: '申请文件锁',
-      release_file_locks: '释放文件锁', run_shadow_build: '运行构建', start_shadow_dev: '启动开发服务',
-      stop_shadow_dev: '停止开发服务' };
+      release_file_locks: '释放文件锁' };
     const ctx = projectContext(this.workspace.paths.projectRoot, options.cacheBaseDir);
     this.ipcServer = new IpcServer(this.workspace.paths.socketPath, (method, raw, run) => {
       if (!actions[method]) return run();
@@ -136,7 +133,6 @@ export class ShadowToolchainDaemon {
   }
 
   private async startOwned(): Promise<DaemonHealthResult> {
-    this.jobs = new ShadowRunner(this.workspace.paths);
     this.startedAt = Date.now();
     this.workspace.ensureInitialized();
 
@@ -194,7 +190,6 @@ export class ShadowToolchainDaemon {
     }
 
     await closeDocumentLogins(this.workspace);
-    await this.jobs.shutdown();
     this.oxlintEngine.stop();
     this.typecheckEngine?.stop();
     await this.ipcServer.stop();
@@ -794,12 +789,7 @@ export class ShadowToolchainDaemon {
       return this.telemetry.getSnapshot(summary.errorCount);
     });
 
-    this.ipcServer.register('run_shadow_build', p => this.jobs.build((p as { mode?: string })?.mode));
-    this.ipcServer.register('start_shadow_dev', () => this.jobs.start());
-    this.ipcServer.register('stop_shadow_dev', () => this.jobs.stop());
-    this.ipcServer.register('get_runtime_logs', p => this.jobs.logs((p as { lines?: number })?.lines));
     this.ipcServer.register('shutdown', async () => {
-      await this.jobs.shutdown();
       setImmediate(() => {
         void this.stop();
       });

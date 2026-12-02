@@ -164,18 +164,6 @@ async fn stop_daemon(
 }
 
 #[tauri::command]
-async fn run_shadow_engine(project_root: String, action: String) -> Result<String, String> {
-    if !matches!(action.as_str(), "run_shadow_build" | "start_shadow_dev" | "stop_shadow_dev" | "get_runtime_logs") {
-        return Err("Unknown shadow engine action".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let ep = resolve_workspace_endpoint(&project_root, None);
-        let req = format!(r#"{{"id":"desktop-engine","method":"{}"}}"#, action);
-        shadow_core::ipc::send_ndjson_request_with_timeout(&ep.socket_path, &req, 310_000)
-    }).await.map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
 async fn query_daemon_health(project_root: String) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"health"}}"#,
@@ -861,7 +849,6 @@ pub fn run() {
             hide_main_to_tray,
             start_daemon,
             stop_daemon,
-            run_shadow_engine,
             query_daemon_health,
             query_diagnostics,
             trigger_lint,

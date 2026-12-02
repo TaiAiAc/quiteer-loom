@@ -8,25 +8,17 @@ import { ShadowToolchainDaemon, type DaemonOptions } from './daemon/daemon.js';
 export const TOOLCHAIN_MODULE_MANIFEST: ShadowModuleManifest = {
   id: 'toolchain',
   name: 'AI 影子工具链',
-  version: '0.3.0',
+  version: '0.3.1',
   description: '零侵入 oxlint 快通道 + TS 7.1/@vue/content-mapper 热通道与统一诊断池',
   ipcMethods: [
     'health',
     'get_diagnostics',
     'trigger_lint',
-    'run_shadow_build',
-    'start_shadow_dev',
-    'stop_shadow_dev',
-    'get_runtime_logs',
     'shutdown',
   ],
   mcpTools: [
     'get_diagnostics',
     'get_daemon_status',
-    'run_shadow_build',
-    'start_shadow_dev',
-    'stop_shadow_dev',
-    'get_runtime_logs',
   ],
   hasUiPanel: true,
 };

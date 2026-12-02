@@ -526,12 +526,6 @@ body {
   border-radius: var(--radius-md);
 }
 
-.engine-output {
-  max-block-size: 20rem;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .config-preview {
   min-inline-size: 0;
   border: 1px solid hsl(var(--border));

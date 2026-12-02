@@ -27,9 +27,6 @@
 | `get_diagnostics` | `{ files?, severities?, sources?, maxItems?, includeCompactText? }` | `GetDiagnosticsResult` | Phase 1 |
 | `trigger_lint` | `{ files? }` | `{ scannedFiles, durationMs }` | Phase 1 |
 | `shutdown` | 无 | `{ stopping: true }` | Phase 1 |
-| `run_shadow_build` | `{ mode? }` | `{ outDir, logs, compactText }` | Phase 2 |
-| `start_shadow_dev` / `stop_shadow_dev` | 无 | 开发服务状态与最近输出 | v0.2.0 |
-| `get_runtime_logs` | `{ lines? }` | `{ state, url?, logs, compactText }` | Phase 3 |
 
 ## 2. 极简诊断输出格式（Token 压缩规范）
 
@@ -53,5 +50,3 @@ OK: 0 diagnostics
 
 1. `get_diagnostics(files?, severities?, sources?, maxItems?, refreshLint?)`
 2. `get_daemon_status()`
-3. `run_shadow_build(mode?)`
-4. `get_runtime_logs(lines?)`
