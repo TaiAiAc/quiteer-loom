@@ -281,10 +281,19 @@ export async function triggerIncrementalLint(projectRoot: string): Promise<void>
 export async function detectInstalledAgents(): Promise<Record<AgentAdapterId, boolean>> {
   const invoke = getTauriInvoke();
   if (!invoke) {
-    return { 'claude-code': false, antigravity: true, codex: true, cursor: false };
+    return { 'claude-code': false, antigravity: true, codex: true, cursor: false, deepseek: false };
   }
   const raw = await invoke<string>('detect_installed_agents');
   return JSON.parse(raw) as Record<AgentAdapterId, boolean>;
+}
+
+export async function configureDeepSeek(projectRoot: string, disabled: string): Promise<string> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('请在桌面应用中生成 DSH 配置。');
+  const raw = await invoke<string>('configure_deepseek', { projectRoot, disabled });
+  const receipt = JSON.parse(raw);
+  if (!receipt.ok || typeof receipt.launchCommand !== 'string') throw new Error('未收到 DSH 启动命令。');
+  return receipt.launchCommand;
 }
 
 export async function writeAgentConfig(

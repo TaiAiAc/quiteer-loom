@@ -11,6 +11,7 @@ import { IpcClient } from '../ipc/client.js';
 import { resolvePluginDir } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
+import { configureDeepSeek } from './deepseek-setup.js';
 import { cliWorkspaces, runHistoryCli } from './history.js';
 
 type CliCommand = 'start' | 'stop' | 'status' | 'setup' | 'ui' | 'doctor' | 'feishu';
@@ -67,11 +68,13 @@ function writeWithBackup(filePath: string, content: string): void {
   fs.writeFileSync(filePath, content, 'utf8');
 }
 
-function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: string): void {
+function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: string, cacheDir?: string): void {
   const home = os.homedir();
+  const dshHome = process.env.DSH_HOME || path.join(home, '.dsh');
   const agents =
     target === 'all'
-      ? ['claude-code', 'antigravity', 'codex', 'cursor'].filter((id) => {
+      ? ['claude-code', 'antigravity', 'codex', 'cursor', 'deepseek'].filter((id) => {
+          if (id === 'deepseek') return fs.existsSync(dshHome);
           const dirMap: Record<string, string> = {
             'claude-code': '.claude',
             antigravity: '.gemini',
@@ -111,7 +114,11 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
 
   const written: string[] = [];
   for (const agent of effectiveAgents) {
-    if (agent === 'claude-code' || agent === 'claude') {
+    if (agent === 'deepseek') {
+      const result = configureDeepSeek(projectRoot, disableFlag, cacheDir);
+      written.push(...result.written);
+      console.log(result.launchCommand);
+    } else if (agent === 'claude-code' || agent === 'claude') {
       const p1 = path.join(home, '.claude', 'settings.json');
       const p2 = path.join(home, '.claude', 'mcp.json');
       writeWithBackup(p1, JSON.stringify(buildHooksObj('claude-code', 'Bash|Edit|Write|MultiEdit', 'Edit|Write|MultiEdit'), null, 2));
@@ -169,8 +176,15 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
 
   if (args.command === 'setup') {
-    await traceOperation(projectContext(args.projectRoot), '配置 AI 工具', args.subArg ?? 'all', () =>
-      runHeadlessSetup(args.projectRoot, args.subArg ?? 'all', args.disableFlag));
+    if (['deepseek', 'dsh', 'deepseek-harness'].includes(args.subArg ?? '')) {
+      const configure = () => configureDeepSeek(args.projectRoot, args.disableFlag, args.cacheDir);
+      const result = process.env.QUITEER_SETUP_TRACKED === '1' ? configure()
+        : await traceOperation(projectContext(args.projectRoot, args.cacheDir), '配置 AI 工具', 'deepseek', configure);
+      console.log(process.argv.includes('--json') ? JSON.stringify(result) : result.launchCommand);
+      return;
+    }
+    await traceOperation(projectContext(args.projectRoot, args.cacheDir), '配置 AI 工具', args.subArg ?? 'all', () =>
+      runHeadlessSetup(args.projectRoot, args.subArg ?? 'all', args.disableFlag, args.cacheDir));
     process.exit(0);
   }
 

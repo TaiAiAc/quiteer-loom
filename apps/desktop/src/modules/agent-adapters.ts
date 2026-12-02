@@ -1,4 +1,4 @@
-export type AgentAdapterId = 'claude-code' | 'cursor' | 'antigravity' | 'codex';
+export type AgentAdapterId = 'claude-code' | 'cursor' | 'antigravity' | 'codex' | 'deepseek';
 
 export interface AgentBundleOptions {
   /** 影子实时诊断（oxlint 快通道 + TS 7.1 / vue-tsc 热通道与 Post-Edit Hook） */
@@ -40,7 +40,7 @@ export const DEFAULT_AGENT_BUNDLE_OPTIONS: Required<Omit<AgentBundleOptions, 'mc
   includeMacPeekaboo: true,
 };
 
-function computeDisabledCapabilities(options: AgentBundleOptions): string[] {
+export function computeDisabledCapabilities(options: Partial<AgentBundleOptions>): string[] {
   const merged = { ...DEFAULT_AGENT_BUNDLE_OPTIONS, ...options };
   const disabled: string[] = [];
   if (!merged.enableDiagnostics) disabled.push('diagnostics');
@@ -372,6 +372,12 @@ export function buildAgentAdapterGuides(
         },
         ...mwgBlocks,
       ],
+    },
+    {
+      id: 'deepseek', name: 'DeepSeek Harness', tag: 'MCP',
+      tipTitle: '连接 DeepSeek Harness（DSH）',
+      tipBody: '先连接当前项目的 Loom 守护进程，再生成专用 Cordis 配置。在该项目的终端运行启动命令，DSH 即可调用 Loom 工具。首次使用可通过 npx @deepseek-ai/dsh 替代 dsh。',
+      blocks: [],
     },
   ];
 }

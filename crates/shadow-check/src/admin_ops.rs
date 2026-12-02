@@ -178,8 +178,8 @@ const GOLDEN_RULES_MD: &str = "# Quiteer Loom 全局协作协议
 - 止损：同一文件同一错误连修 2 次未过，立刻暂停并汇报卡点，严禁原地打转。
 ";
 
-/// 1. `shadow-check setup [all|claude-code|antigravity|codex|cursor]` — 一键为本机 AI 工具配置 MCP + 3 段式 Hooks（自动留 .bak 备份）
-pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Result<(), String> {
+/// 1. `shadow-check setup [all|claude-code|antigravity|codex|cursor|deepseek]` — 一键为本机 AI 工具配置 MCP + 3 段式 Hooks（自动留 .bak 备份）
+pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_dir: Option<&str>) -> Result<(), String> {
     let target = args.first().map(|s| s.as_str()).unwrap_or("all");
     let disable_arg = args
         .iter()
@@ -204,6 +204,8 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Resu
             if home.join(".cursor").exists() {
                 detected.push("cursor");
             }
+            let dsh_home = std::env::var_os("DSH_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".dsh"));
+            if dsh_home.is_dir() { detected.push("deepseek"); }
             if detected.is_empty() {
                 vec!["claude-code", "antigravity", "codex", "cursor"]
             } else {
@@ -212,9 +214,10 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Resu
         }
         "claude" | "claude-code" => vec!["claude-code"],
         "agy" | "antigravity" | "gemini" => vec!["antigravity"],
+        "deepseek" | "deepseek-harness" | "dsh" => vec!["deepseek"],
         "codex" => vec!["codex"],
         "cursor" => vec!["cursor"],
-        other => return Err(format!("未知 AI 工具目标: {}（可选: all | claude-code | antigravity | codex | cursor）", other)),
+        other => return Err(format!("未知 AI 工具目标: {}（可选: all | claude-code | antigravity | codex | cursor | deepseek）", other)),
     };
 
     let (mcp_cmd, mcp_prefix_args) = resolve_mcp_command();
@@ -298,8 +301,25 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Resu
 
     let mut written_files: Vec<String> = Vec::new();
 
+    let mut dsh_launch = None;
     for agent in &agents {
         match *agent {
+            "deepseek" => {
+                let mut command = toolchain_command("setup")?;
+                // The Rust setup command already journals this operation, including setup all.
+                command.env("QUITEER_SETUP_TRACKED", "1");
+                command.args(["deepseek", "--project", project_root, "--json"]);
+                if let Some(dir) = cache_dir { command.args(["--cache-dir", dir]); }
+                if !disable_arg.is_empty() { command.arg(&disable_arg); }
+                let output = command.output().map_err(|e| e.to_string())?;
+                if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned()); }
+                let receipt = parse_json(&String::from_utf8_lossy(&output.stdout)).map_err(|e| e.to_string())?;
+                let file = receipt.get("written").and_then(|v| v.as_array()).and_then(|v| v.first())
+                    .and_then(|v| v.as_str()).ok_or("DSH 未返回配置路径")?;
+                written_files.push(file.to_owned());
+                dsh_launch = Some(receipt.get("launchCommand").and_then(|v| v.as_str())
+                    .ok_or("DSH 未返回启动命令")?.to_owned());
+            }
             "claude-code" => {
                 let settings_p = home.join(".claude/settings.json");
                 let mcp_p = home.join(".claude/mcp.json");
@@ -372,7 +392,7 @@ args = ["-y", "@steipete/peekaboo", "mcp"]
         }
     }
 
-    if sync_rules {
+    if sync_rules && agents.iter().any(|a| *a != "deepseek") {
         for r in ["~/.codex/AGENTS.md", "~/.gemini/config/rules/quiteer-loom.md", "~/.claude/CLAUDE.md"] {
             let rp = expand_tilde(r);
             write_with_bak(&rp, GOLDEN_RULES_MD)?;
@@ -382,9 +402,11 @@ args = ["-y", "@steipete/peekaboo", "mcp"]
 
     if json_output {
         let arr: Vec<String> = written_files.iter().map(|s| escape_json_string(s)).collect();
-        println!(r#"{{"ok":true,"projectRoot":{},"written":[{}]}}"#, escape_json_string(project_root), arr.join(","));
+        let launch = dsh_launch.as_deref().map(|cmd| format!(r#","launchCommand":{}"#, escape_json_string(cmd))).unwrap_or_default();
+        println!(r#"{{"ok":true,"projectRoot":{},"written":[{}]{}}}"#, escape_json_string(project_root), arr.join(","), launch);
     } else {
         println!("[Quiteer Loom Setup] Configured {} AI tool(s) for project {} (0 host-repo intrusion, .bak backups saved):", agents.len(), project_root);
+        if let Some(cmd) = dsh_launch { println!("{}", cmd); }
         for f in &written_files {
             println!("  ✓ {}", f);
         }
@@ -636,11 +658,17 @@ pub fn run_list_snapshots(project_root: &str) -> Result<(), String> {
 }
 
 /// Forward administrative commands to the same runtime used by the desktop application.
-pub fn run_toolchain_command(command: &str, args: &[String]) -> Result<(), String> {
+fn toolchain_command(command: &str) -> Result<Command, String> {
     let script = resolve_toolchain_script("dist/cli/daemon-cli.js")
         .ok_or_else(|| "未找到内置 shadow-daemon".to_string())?;
     let node = shadow_core::bundled_node(&script).or_else(|| resolve_executable("node")).unwrap_or_else(|| PathBuf::from("node"));
-    let status = Command::new(node).arg(script).arg(command).args(args).status()
+    let mut cmd = Command::new(node);
+    cmd.arg(script).arg(command);
+    Ok(cmd)
+}
+
+pub fn run_toolchain_command(command: &str, args: &[String]) -> Result<(), String> {
+    let status = toolchain_command(command)?.args(args).status()
         .map_err(|e| format!("启动 {} 失败: {}", command, e))?;
     if status.success() { Ok(()) } else { Err(format!("{} 命令执行失败", command)) }
 }
@@ -681,9 +709,9 @@ mod tests {
         let settings = root.join(".claude/settings.json");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();
         fs::write(&settings, b"{\"previous\":true}\n").unwrap();
-        run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false).unwrap();
+        run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false, None).unwrap();
         let first_setup = fs::read(&settings).unwrap();
-        run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false).unwrap();
+        run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false, None).unwrap();
         let backups: Vec<_> = fs::read_dir(settings.parent().unwrap()).unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.file_name().unwrap().to_string_lossy().strip_prefix("settings.json.bak.")

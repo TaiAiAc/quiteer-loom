@@ -38,7 +38,7 @@ export default defineConfig({
         text: '使用与扩展',
         items: [
           { text: '桌面端模块与待办弹窗', link: '/guide/modules' },
-          { text: '4 端接入、开关与外部插件', link: '/guide/ai-agents' },
+          { text: 'AI 工具接入、开关与外部插件', link: '/guide/ai-agents' },
           { text: 'CLI / MCP 全量参考（对照源码）', link: '/reference/capabilities' },
         ],
       },

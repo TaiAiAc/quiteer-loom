@@ -5,6 +5,7 @@ import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import {
   createSafetySnapshot,
   detectInstalledAgents,
+  configureDeepSeek,
   discoverExternalPlugins,
   manageTaskVersion,
   queryTaskPacketVersion,
@@ -77,7 +78,7 @@ import {
   type WorkspaceTodoItem,
   type TodoAttachmentItem,
 } from './composables/useShadowBridge';
-import { buildAgentAdapterGuides, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
+import { buildAgentAdapterGuides, computeDisabledCapabilities, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
 import { runShadowEngine, type ShadowEngineAction } from './composables/useShadowBridge';
 import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
@@ -135,6 +136,7 @@ const diagnosticNotice = computed(() => {
 let lastErrorCount: number | null = null;
 let lastLoopSignature = '';
 const installedAgents = ref<Record<AgentAdapterId, boolean>>({
+  deepseek: false,
   'claude-code': false,
   antigravity: false,
   codex: false,
@@ -384,15 +386,39 @@ async function triggerSelfCheck(manual = false): Promise<void> {
     : '请在桌面端运行环境自检');
 }
 const integrationToggles = ref<typeof DEFAULT_AGENT_BUNDLE_OPTIONS>({ ...DEFAULT_AGENT_BUNDLE_OPTIONS });
+const visibleIntegrationSwitches = computed(() => activeAgent.value === 'deepseek'
+  ? INTEGRATION_SWITCHES.filter(item => item.key === 'enableRepoMap' || item.key === 'enableWorkspaceTodos') : INTEGRATION_SWITCHES);
+const dshDisabled = computed(() => computeDisabledCapabilities({
+  enableRepoMap: integrationToggles.value.enableRepoMap,
+  enableWorkspaceTodos: integrationToggles.value.enableWorkspaceTodos,
+}).join(','));
+const dshCommand = ref('');
+const dshError = ref('');
+const dshBusy = ref(false);
+watch([projectRoot, dshDisabled], () => { dshCommand.value = ''; dshError.value = ''; });
+async function generateDshSetup() {
+  const project = projectRoot.value.trim();
+  const disabled = dshDisabled.value;
+  if (!project || dshBusy.value) return;
+  dshBusy.value = true;
+  dshCommand.value = '';
+  dshError.value = '';
+  try {
+    const command = await configureDeepSeek(project, disabled);
+    if (project === projectRoot.value.trim() && disabled === dshDisabled.value) dshCommand.value = command;
+  } catch (error) {
+    if (project === projectRoot.value.trim() && disabled === dshDisabled.value) dshError.value = String(error);
+  } finally { dshBusy.value = false; }
+}
 const enabledIntegrationCount = computed(
-  () => INTEGRATION_SWITCHES.filter((s) => integrationToggles.value[s.key]).length,
+  () => visibleIntegrationSwitches.value.filter((s) => integrationToggles.value[s.key]).length,
 );
 function toggleIntegration(key: keyof typeof DEFAULT_AGENT_BUNDLE_OPTIONS): void {
   integrationToggles.value[key] = !integrationToggles.value[key];
 }
 function enableAllIntegrations(): void {
-  integrationToggles.value = { ...DEFAULT_AGENT_BUNDLE_OPTIONS };
-  showToast('已全部开启 10 项集成能力');
+  for (const item of visibleIntegrationSwitches.value) integrationToggles.value[item.key] = true;
+  showToast('已开启当前工具的全部集成能力');
 }
 const agentGuides = computed(() =>
   buildAgentAdapterGuides(projectRoot.value, {
@@ -2447,15 +2473,15 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           <template #header>
             <div>
               <h2 class="panel-title">集成能力</h2>
-              <div class="muted">关闭任意项后，下方生成的 4 端 MCP / Skill 配置会实时同步更新。</div>
+              <div class="muted">关闭任意项后，当前工具会按所选能力生成配置。</div>
             </div>
             <div class="inline-group">
-              <STag color="primary" variant="soft" size="sm">{{ enabledIntegrationCount }} / {{ INTEGRATION_SWITCHES.length }} 已开启</STag>
+              <STag color="primary" variant="soft" size="sm">{{ enabledIntegrationCount }} / {{ visibleIntegrationSwitches.length }} 已开启</STag>
               <SButton variant="pure" size="sm" @click="enableAllIntegrations">全部开启</SButton>
             </div>
           </template>
           <SList class="record-list">
-            <SListItem v-for="item in INTEGRATION_SWITCHES" :key="item.key">
+            <SListItem v-for="item in visibleIntegrationSwitches" :key="item.key">
               <div class="switch-info">
                 <div class="inline-group">
                   <strong>{{ item.label }}</strong>
@@ -2498,6 +2524,20 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           :title="currentAgentGuide.tipTitle"
           :description="currentAgentGuide.tipBody"
         />
+
+        <SCard v-if="activeAgent === 'deepseek'" :scrollable="false">
+          <div class="section-stack">
+            <span class="muted">{{ projectRoot.trim() || '请先选择项目目录' }}</span>
+            <div class="inline-group">
+              <SButton color="primary" size="sm" :disabled="!projectRoot.trim() || dshBusy" @click="generateDshSetup">
+                {{ dshBusy ? '正在生成…' : '生成 DSH 启动配置' }}
+              </SButton>
+              <SButton v-if="dshCommand" size="sm" variant="outline" @click="copyText('dsh-launch', dshCommand, '启动命令')">复制启动命令</SButton>
+            </div>
+            <SAlert v-if="dshError" color="destructive" :description="dshError" role="alert" />
+            <code v-if="dshCommand" class="mono" style="overflow-wrap: anywhere" role="status">{{ dshCommand }}</code>
+          </div>
+        </SCard>
 
         <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }" v-for="block in currentAgentGuide.blocks" :key="block.key">
           <template #header>
