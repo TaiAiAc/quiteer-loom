@@ -1,46 +1,28 @@
-# 架构与工作原理
+# 一次请求经过哪些进程
 
-## 1. 分层架构总览
+当你在终端输入 `shadow-check todo`，以及让 Agent 调用 `list_todos` 时，两者都需要定位同一个项目。路径选错，两个接口都可能正常工作，却读出两份不同的清单。
 
-Quiteer Loom 由四层组成，进程间通过本地 Unix Domain Socket（macOS/Linux）或 Named Pipe（Windows）收发 **NDJSON** 消息，桌面端与 CLI 共用 `crates/shadow-core` 保证路径哈希与 IPC 协议完全一致。
+![桌面工作台、Rust CLI 和 MCP stdio 服务按项目路由，通过本地 IPC 访问守护进程；守护进程连接诊断引擎和影子目录。](../media/request-path.svg)
 
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│  AI Harness 层：Codex / Antigravity / Claude Code / Cursor           │
-│   ├─ PostToolUse Hook ──▶ shadow-check (纯 Rust, ~1-3ms)             │
-│   └─ MCP stdio        ──▶ shadow-mcp   (Node MCP Server, 19 Tools)   │
-└──────────────┬───────────────────────────────────┬───────────────────┘
-               │ 本地零守护进程直接扫描 (map/skim)  │ NDJSON IPC (Unix Socket / Pipe)
-               ▼                                   ▼
-┌──────────────────────────────┐   ┌───────────────────────────────────┐
-│  宿主仓库 (100% 只读)         │◀──│  Shadow Daemon (Node 常驻守护进程) │
-│  package.json / tsconfig     │   │  ├─ OxlintEngine (快通道)          │
-│  src/**/*.vue, .ts, .rs      │   │  ├─ TypecheckEngine (热通道)       │
-│  .git/refs/quiteer-snapshots │   │  ├─ DiagnosticsStore + Formatter   │
-└──────────────────────────────┘   │  ├─ TelemetryTracker (死循环检测)   │
-                                   │  └─ Todos / Tasks / Sources / IPC  │
-                                   └──────────────────┬────────────────┘
-                                                      │ Tauri Commands (NDJSON)
-                                                      ▼
-                                   ┌───────────────────────────────────┐
-                                   │  Tauri 2 + Vue 3 桌面工作台        │
-                                   │  系统托盘 · 单主窗口导航 · 驾驶舱 │
-                                   └───────────────────────────────────┘
-```
+## 从目录到项目身份
 
-## 2. 双通道诊断与自动回退机制
+Loom 把项目根目录转成绝对路径，解析已有的符号链接，再对规范路径做 SHA-256，取前 16 个十六进制字符作为项目标识。因此，同一目录经过符号链接一般能命中同一份状态；两个同名的 `apps/web` 只要绝对路径不同，就有各自的待办、锁和运行目录。移动项目会改变这条映射。桌面的工作区登记和项目的磁盘身份是两件事。
 
-对应源码：`modules/toolchain/src/engines/oxlint-engine.ts`、`typecheck-engine.ts`、`config/tsconfig-generator.ts`。
+## 两段不同的通信
 
-1. **快通道（Oxlint）**：启动时在影子目录调用 `@oxlint/migrate` 把宿主 ESLint 配置转为 `.oxlintrc.json`，收到变更文件列表后执行 `oxlint --format json`，毫秒级返回 lint 诊断。
-2. **热通道（TypeScript 7.1 + `@vue/content-mapper` / 自动回退 `vue-tsc`）**：
-   - `tsconfig-generator.ts` 解析宿主 `tsconfig.json`（支持 JSONC 注释与尾逗号），自动剥离 TS 7 已移除的 `baseUrl` 并重写 `paths`，在顶层注入 `contentMappers` 挂载 `@vue/content-mapper`。
-   - 优先以 `--watch --runExternalCode` 拉起 TS 7.1 引擎；若宿主环境缺少 TS 7.1 或 `@vue/content-mapper`（或遇到 `TS18068`/`TS18075`），**自动无缝回退到 `vue-tsc --watch`**。
-3. **宿主配置热重载**：守护进程监听宿主 `eslint`、`tsconfig` 与 `package.json` 变更，自动重新派生影子配置并热重启引擎。
+- **Agent → MCP** 使用 stdio。客户端启动配置中登记的 MCP 进程，先协商协议，再枚举或调用工具。列出工具只能证明 MCP 已经启动。
+- **CLI 或 MCP → daemon** 使用按项目定位的本机 IPC。Unix 使用影子目录内的 `daemon.sock`，Windows 使用含项目标识的命名管道。消息按行传输 JSON，包含请求 ID 和方法名；响应返回结果或错误。Rust 的 `bootstrap` 检查健康响应中的项目标识，再决定是否需要启动后台进程。
+- **daemon → 引擎、插件**。守护进程维护诊断和监视器，按操作读写工作区数据。飞书插件还需要远端授权。健康探测成功只验证了本地这一跳。
 
-## 3. 纯 Rust 低 Token 读目录与源码骨架
+## 哪些文件放在哪里
 
-对应源码：`crates/shadow-check/src/repo_map.rs`（CLI 本地直出，不依赖守护进程）及 `modules/toolchain/src/tools/repo-map.ts`（MCP 镜像）。
+| 数据 | 默认位置或标识 | 检查方式 |
+| --- | --- | --- |
+| 项目缓存根 | `~/.cache/shadow-toolchain/<项目标识>/` | 设置了 `SHADOW_TOOLCHAIN_CACHE_DIR` 时使用指定根，随后才考虑 `XDG_CACHE_HOME` |
+| 诊断配置 | 影子根内的 `config/` | `config/tsconfig.shadow.json` 和影子 Lint 配置在此生成 |
+| 用户配置和插件 | `~/.config/quiteer-loom/` 及各 Agent 的用户配置目录 | 区分当前项目的登记数据、用户级别的凭据和客户端接入配置 |
+| Git 安全快照 | 当前 Git 仓的 `refs/quiteer-snapshots/*` | 用 `git for-each-ref refs/quiteer-snapshots/` 可见，不会出现在当前分支提交序列中 |
 
-- **`shadow-check map [--focus <dir>] [--budget <tokens>] [--depth <n>]`**：读取宿主 `.gitignore` 并跳过 `node_modules`/`dist`/`target` 等目录，提取 TS/JS/Vue/Rust 导出符号与 `ipcMain.handle` / `#[tauri::command]` 入口，按 `--focus` 加权排序并在 Token 预算内截断输出。
-- **`shadow-check skim <file>`**：对 `.vue` 折叠 `<template>` 与 `<style>` 为行数摘要、仅保留 `<script>` 导入/类型/`defineProps`/`defineEmits` 与函数签名；对 `.ts`/`.rs` 剥离函数实现体并保留精确行号，让 Agent 先看骨架再读目标行段。
+工作区会拒绝位于宿主项目内的影子缓存。项目源文件仍可由你或 Agent 正常编辑。快照会在 Git 对象库登记引用。核验工具是否新增配置或缓存时，比较连接前后的 `git status --short`。
+
+[项目目录实现](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/src/workspace/shadow-workspace.ts) · [Rust 端点发现](https://github.com/TaiAiAc/quiteer-loom/blob/main/crates/shadow-check/src/admin_ops.rs) · [IPC 协议](https://github.com/TaiAiAc/quiteer-loom/blob/main/packages/protocol/src/protocol.ts)

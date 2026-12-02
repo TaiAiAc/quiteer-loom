@@ -1,0 +1,88 @@
+<svg width="278pt" height="418pt"
+ viewBox="0.00 0.00 277.68 417.68" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(15.84 401.84)">
+<title>登记、远端拉取与归档</title>
+<polygon fill="#f5f7f5" stroke="transparent" points="-15.84,15.84 -15.84,-401.84 261.84,-401.84 261.84,15.84 -15.84,15.84"/>
+<!-- reg -->
+<g id="node1" class="node">
+<title>reg</title>
+<path fill="#ffffff" stroke="#86938c" d="M225.5,-386C225.5,-386 93.5,-386 93.5,-386 87.5,-386 81.5,-380 81.5,-374 81.5,-374 81.5,-362 81.5,-362 81.5,-356 87.5,-350 93.5,-350 93.5,-350 225.5,-350 225.5,-350 231.5,-350 237.5,-356 237.5,-362 237.5,-362 237.5,-374 237.5,-374 237.5,-380 231.5,-386 225.5,-386"/>
+<text text-anchor="middle" x="159.5" y="-364.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">项目登记 · 别名与链接</text>
+</g>
+<!-- lookup -->
+<g id="node2" class="node">
+<title>lookup</title>
+<path fill="#ffffff" stroke="#86938c" d="M195.5,-319C195.5,-319 123.5,-319 123.5,-319 117.5,-319 111.5,-313 111.5,-307 111.5,-307 111.5,-295 111.5,-295 111.5,-289 117.5,-283 123.5,-283 123.5,-283 195.5,-283 195.5,-283 201.5,-283 207.5,-289 207.5,-295 207.5,-295 207.5,-307 207.5,-307 207.5,-313 201.5,-319 195.5,-319"/>
+<text text-anchor="middle" x="159.5" y="-297.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">list_sources</text>
+</g>
+<!-- reg&#45;&gt;lookup -->
+<g id="edge1" class="edge">
+<title>reg&#45;&gt;lookup</title>
+<path fill="none" stroke="#586a60" d="M159.5,-349.92C159.5,-342.81 159.5,-334.42 159.5,-326.66"/>
+<polygon fill="#586a60" stroke="#586a60" points="161.95,-326.19 159.5,-319.19 157.05,-326.19 161.95,-326.19"/>
+</g>
+<!-- pull -->
+<g id="node3" class="node">
+<title>pull</title>
+<path fill="#ffffff" stroke="#86938c" d="M195,-252C195,-252 124,-252 124,-252 118,-252 112,-246 112,-240 112,-240 112,-228 112,-228 112,-222 118,-216 124,-216 124,-216 195,-216 195,-216 201,-216 207,-222 207,-228 207,-228 207,-240 207,-240 207,-246 201,-252 195,-252"/>
+<text text-anchor="middle" x="159.5" y="-230.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">pull_source</text>
+</g>
+<!-- lookup&#45;&gt;pull -->
+<g id="edge2" class="edge">
+<title>lookup&#45;&gt;pull</title>
+<path fill="none" stroke="#586a60" d="M159.5,-282.92C159.5,-275.81 159.5,-267.42 159.5,-259.66"/>
+<polygon fill="#586a60" stroke="#586a60" points="161.95,-259.19 159.5,-252.19 157.05,-259.19 161.95,-259.19"/>
+</g>
+<!-- remote -->
+<g id="node4" class="node">
+<title>remote</title>
+<path fill="#ffffff" stroke="#86938c" d="M216,-185C216,-185 103,-185 103,-185 97,-185 91,-179 91,-173 91,-173 91,-161 91,-161 91,-155 97,-149 103,-149 103,-149 216,-149 216,-149 222,-149 228,-155 228,-161 228,-161 228,-173 228,-173 228,-179 222,-185 216,-185"/>
+<text text-anchor="middle" x="159.5" y="-163.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">飞书权限与远端内容</text>
+</g>
+<!-- pull&#45;&gt;remote -->
+<g id="edge3" class="edge">
+<title>pull&#45;&gt;remote</title>
+<path fill="none" stroke="#586a60" d="M159.5,-215.92C159.5,-208.81 159.5,-200.42 159.5,-192.66"/>
+<polygon fill="#586a60" stroke="#586a60" points="161.95,-192.19 159.5,-185.19 157.05,-192.19 161.95,-192.19"/>
+</g>
+<!-- revision -->
+<g id="node5" class="node">
+<title>revision</title>
+<path fill="#dcebe3" stroke="#86938c" d="M113,-107C113,-107 12,-107 12,-107 6,-107 0,-101 0,-95 0,-95 0,-83 0,-83 0,-77 6,-71 12,-71 12,-71 113,-71 113,-71 119,-71 125,-77 125,-83 125,-83 125,-95 125,-95 125,-101 119,-107 113,-107"/>
+<text text-anchor="middle" x="62.5" y="-85.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">任务包版本与附件</text>
+</g>
+<!-- remote&#45;&gt;revision -->
+<g id="edge4" class="edge">
+<title>remote&#45;&gt;revision</title>
+<path fill="none" stroke="#586a60" d="M137.49,-148.75C123.47,-137.77 105.2,-123.46 90.21,-111.71"/>
+<polygon fill="#586a60" stroke="#586a60" points="91.44,-109.57 84.42,-107.18 88.42,-113.42 91.44,-109.57"/>
+<text text-anchor="middle" x="140.5" y="-125.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">读取成功</text>
+</g>
+<!-- denied -->
+<g id="node7" class="node">
+<title>denied</title>
+<path fill="#ffffff" stroke="#86938c" d="M234,-107C234,-107 159,-107 159,-107 153,-107 147,-101 147,-95 147,-95 147,-83 147,-83 147,-77 153,-71 159,-71 159,-71 234,-71 234,-71 240,-71 246,-77 246,-83 246,-83 246,-95 246,-95 246,-101 240,-107 234,-107"/>
+<text text-anchor="middle" x="196.5" y="-85.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">报告拉取错误</text>
+</g>
+<!-- remote&#45;&gt;denied -->
+<g id="edge5" class="edge">
+<title>remote&#45;&gt;denied</title>
+<path fill="none" stroke="#586a60" d="M167.9,-148.75C172.96,-138.36 179.48,-124.97 185.01,-113.6"/>
+<polygon fill="#586a60" stroke="#586a60" points="187.28,-114.54 188.14,-107.18 182.87,-112.4 187.28,-114.54"/>
+<text text-anchor="middle" x="191" y="-125.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">失败</text>
+</g>
+<!-- old -->
+<g id="node6" class="node">
+<title>old</title>
+<path fill="#ffffff" stroke="#86938c" d="M112,-40C112,-40 13,-40 13,-40 7,-40 1,-34 1,-28 1,-28 1,-12 1,-12 1,-6 7,0 13,0 13,0 112,0 112,0 118,0 124,-6 124,-12 124,-12 124,-28 124,-28 124,-34 118,-40 112,-40"/>
+<text text-anchor="middle" x="62.5" y="-23.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">get_task_packet</text>
+<text text-anchor="middle" x="62.5" y="-9.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">读取已归档版本</text>
+</g>
+<!-- revision&#45;&gt;old -->
+<g id="edge6" class="edge">
+<title>revision&#45;&gt;old</title>
+<path fill="none" stroke="#586a60" d="M62.5,-70.75C62.5,-63.62 62.5,-55.2 62.5,-47.34"/>
+<polygon fill="#586a60" stroke="#586a60" points="64.95,-47.32 62.5,-40.32 60.05,-47.32 64.95,-47.32"/>
+</g>
+</g>
+</svg>

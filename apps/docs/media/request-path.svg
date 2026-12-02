@@ -1,0 +1,89 @@
+<svg width="355pt" height="291pt"
+ viewBox="0.00 0.00 354.68 290.68" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(15.84 274.84)">
+<title>一次项目请求的进程与数据路径</title>
+<polygon fill="#f5f7f5" stroke="transparent" points="-15.84,15.84 -15.84,-274.84 338.84,-274.84 338.84,15.84 -15.84,15.84"/>
+<!-- ui -->
+<g id="node1" class="node">
+<title>ui</title>
+<path fill="#ffffff" stroke="#86938c" d="M74,-259C74,-259 12,-259 12,-259 6,-259 0,-253 0,-247 0,-247 0,-235 0,-235 0,-229 6,-223 12,-223 12,-223 74,-223 74,-223 80,-223 86,-229 86,-235 86,-235 86,-247 86,-247 86,-253 80,-259 74,-259"/>
+<text text-anchor="middle" x="43" y="-237.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">桌面工作台</text>
+</g>
+<!-- daemon -->
+<g id="node5" class="node">
+<title>daemon</title>
+<path fill="#dcebe3" stroke="#86938c" d="M203.5,-103C203.5,-103 124.5,-103 124.5,-103 118.5,-103 112.5,-97 112.5,-91 112.5,-91 112.5,-79 112.5,-79 112.5,-73 118.5,-67 124.5,-67 124.5,-67 203.5,-67 203.5,-67 209.5,-67 215.5,-73 215.5,-79 215.5,-79 215.5,-91 215.5,-91 215.5,-97 209.5,-103 203.5,-103"/>
+<text text-anchor="middle" x="164" y="-81.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">项目 daemon</text>
+</g>
+<!-- ui&#45;&gt;daemon -->
+<g id="edge2" class="edge">
+<title>ui&#45;&gt;daemon</title>
+<path fill="none" stroke="#586a60" d="M55,-222.88C68.64,-203.63 91.78,-171.57 113,-145 122.79,-132.75 134.15,-119.51 143.67,-108.68"/>
+<polygon fill="#586a60" stroke="#586a60" points="145.67,-110.12 148.46,-103.25 141.99,-106.88 145.67,-110.12"/>
+<text text-anchor="middle" x="136" y="-160.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">原生命令</text>
+</g>
+<!-- cli -->
+<g id="node2" class="node">
+<title>cli</title>
+<path fill="#ffffff" stroke="#86938c" d="M208,-259C208,-259 120,-259 120,-259 114,-259 108,-253 108,-247 108,-247 108,-235 108,-235 108,-229 114,-223 120,-223 120,-223 208,-223 208,-223 214,-223 220,-229 220,-235 220,-235 220,-247 220,-247 220,-253 214,-259 208,-259"/>
+<text text-anchor="middle" x="164" y="-237.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">shadow&#45;check</text>
+</g>
+<!-- cli&#45;&gt;daemon -->
+<g id="edge3" class="edge">
+<title>cli&#45;&gt;daemon</title>
+<path fill="none" stroke="#586a60" d="M164,-222.93C164,-195.53 164,-141.61 164,-110.23"/>
+<polygon fill="#586a60" stroke="#586a60" points="166.45,-110.15 164,-103.15 161.55,-110.15 166.45,-110.15"/>
+<text text-anchor="middle" x="185" y="-160.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">本机 IPC</text>
+</g>
+<!-- agent -->
+<g id="node3" class="node">
+<title>agent</title>
+<path fill="#ffffff" stroke="#86938c" d="M304,-259C304,-259 254,-259 254,-259 248,-259 242,-253 242,-247 242,-247 242,-235 242,-235 242,-229 248,-223 254,-223 254,-223 304,-223 304,-223 310,-223 316,-229 316,-235 316,-235 316,-247 316,-247 316,-253 310,-259 304,-259"/>
+<text text-anchor="middle" x="279" y="-237.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">编码助手</text>
+</g>
+<!-- mcp -->
+<g id="node4" class="node">
+<title>mcp</title>
+<path fill="#ffffff" stroke="#86938c" d="M311,-181C311,-181 243,-181 243,-181 237,-181 231,-175 231,-169 231,-169 231,-157 231,-157 231,-151 237,-145 243,-145 243,-145 311,-145 311,-145 317,-145 323,-151 323,-157 323,-157 323,-169 323,-169 323,-175 317,-181 311,-181"/>
+<text text-anchor="middle" x="277" y="-159.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">MCP Server</text>
+</g>
+<!-- agent&#45;&gt;mcp -->
+<g id="edge1" class="edge">
+<title>agent&#45;&gt;mcp</title>
+<path fill="none" stroke="#586a60" d="M278.55,-222.75C278.28,-212.55 277.93,-199.47 277.64,-188.24"/>
+<polygon fill="#586a60" stroke="#586a60" points="280.09,-188.11 277.45,-181.18 275.19,-188.24 280.09,-188.11"/>
+<text text-anchor="middle" x="291" y="-199.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">stdio</text>
+</g>
+<!-- mcp&#45;&gt;daemon -->
+<g id="edge4" class="edge">
+<title>mcp&#45;&gt;daemon</title>
+<path fill="none" stroke="#586a60" d="M251.64,-144.94C235.04,-133.78 213.22,-119.1 195.5,-107.19"/>
+<polygon fill="#586a60" stroke="#586a60" points="196.84,-105.14 189.67,-103.26 194.11,-109.2 196.84,-105.14"/>
+<text text-anchor="middle" x="248" y="-121.2" font-family="Noto Sans CJK SC" font-size="11.00" fill="#3f5046">本机 IPC</text>
+</g>
+<!-- engine -->
+<g id="node6" class="node">
+<title>engine</title>
+<path fill="#ffffff" stroke="#86938c" d="M141.5,-36C141.5,-36 64.5,-36 64.5,-36 58.5,-36 52.5,-30 52.5,-24 52.5,-24 52.5,-12 52.5,-12 52.5,-6 58.5,0 64.5,0 64.5,0 141.5,0 141.5,0 147.5,0 153.5,-6 153.5,-12 153.5,-12 153.5,-24 153.5,-24 153.5,-30 147.5,-36 141.5,-36"/>
+<text text-anchor="middle" x="103" y="-14.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">Lint / TS 引擎</text>
+</g>
+<!-- daemon&#45;&gt;engine -->
+<g id="edge5" class="edge">
+<title>daemon&#45;&gt;engine</title>
+<path fill="none" stroke="#586a60" d="M147.97,-66.92C140.75,-59.22 132.11,-50.01 124.34,-41.74"/>
+<polygon fill="#586a60" stroke="#586a60" points="125.71,-39.62 119.13,-36.19 122.14,-42.97 125.71,-39.62"/>
+</g>
+<!-- shadow -->
+<g id="node7" class="node">
+<title>shadow</title>
+<path fill="#ffffff" stroke="#86938c" d="M262.5,-36C262.5,-36 187.5,-36 187.5,-36 181.5,-36 175.5,-30 175.5,-24 175.5,-24 175.5,-12 175.5,-12 175.5,-6 181.5,0 187.5,0 187.5,0 262.5,0 262.5,0 268.5,0 274.5,-6 274.5,-12 274.5,-12 274.5,-24 274.5,-24 274.5,-30 268.5,-36 262.5,-36"/>
+<text text-anchor="middle" x="225" y="-14.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">项目影子目录</text>
+</g>
+<!-- daemon&#45;&gt;shadow -->
+<g id="edge6" class="edge">
+<title>daemon&#45;&gt;shadow</title>
+<path fill="none" stroke="#586a60" d="M180.03,-66.92C187.25,-59.22 195.89,-50.01 203.66,-41.74"/>
+<polygon fill="#586a60" stroke="#586a60" points="205.86,-42.97 208.87,-36.19 202.29,-39.62 205.86,-42.97"/>
+</g>
+</g>
+</svg>
