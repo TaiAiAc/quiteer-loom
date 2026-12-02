@@ -49,10 +49,6 @@ export type IpcMethod =
   | 'acquire_file_locks'
   | 'release_file_locks'
   | 'scan_branch_overlaps'
-  | 'run_shadow_build'
-  | 'start_shadow_dev'
-  | 'stop_shadow_dev'
-  | 'get_runtime_logs'
   | 'shutdown';
 
 export interface IpcRequest<P = unknown> {

@@ -10,7 +10,7 @@ import { createShadowMcpServer } from './server.js';
 import { activeHarnessProject, harnessStateFile, readHarnessState } from '../cli/harness-state.js';
 import { liveSourceRule } from '../tools/source-awareness.js';
 
-const server = new Server({ name: 'quiteer-loom', version: '0.3.0' }, {
+const server = new Server({ name: 'quiteer-loom', version: '0.3.1' }, {
   capabilities: { tools: { listChanged: true }, prompts: { listChanged: true } }, instructions: liveSourceRule,
 });
 const caller = (process.argv[2] || 'unknown') as AgentCaller;

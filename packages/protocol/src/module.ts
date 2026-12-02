@@ -1,6 +1,6 @@
 /**
  * 桌面端聚合工作台的统一模块契约（Module Contract）。
- * 后续新增任意功能模块（如 Shadow Build、Shadow Dev、端口监控、AI Hook 管理、Git Worktree）
+ * 后续新增任意功能模块（如 端口监控、AI Hook 管理、Git Worktree）
  * 只需实现该契约即可接入统一托盘、IPC 路由与桌面端侧边栏面板。
  */
 

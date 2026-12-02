@@ -1,6 +1,6 @@
 {
   "name": "@shadow/module-toolchain",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,6 +10,7 @@
     "shadow-mcp": "./dist/mcp/server.js"
   },
   "scripts": {
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsc -p tsconfig.json",
     "test": "tsx --test test/**/*.test.ts",
     "typecheck": "tsc --noEmit"
@@ -17,7 +18,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
     "@oxlint/migrate": "^1.0.0",
-    "@shadow/protocol": "0.3.0",
+    "@shadow/protocol": "0.3.1",
     "chokidar": "^4.0.3",
     "jsonc-parser": "3.3.1",
     "linkedom": "^0.18.15",

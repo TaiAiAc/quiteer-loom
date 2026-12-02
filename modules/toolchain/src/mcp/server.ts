@@ -121,7 +121,7 @@ export function createShadowMcpServer(
 
   const server = new McpServer({
     name: 'quiteer-loom-toolchain',
-    version: '0.3.0',
+    version: '0.3.1',
   }, { instructions: liveSourceRule });
 
   // 1. 核心诊断查询接口
@@ -524,36 +524,6 @@ export function createShadowMcpServer(
           ],
         };
       }
-    },
-  );
-
-  server.tool(
-    'run_shadow_build',
-    'Run an isolated shadow build into the shadow cache directory (Phase 2).',
-    { mode: z.string().optional() },
-    async ({ mode }) => {
-      const res = await client.call('run_shadow_build', { mode, caller }, 310_000);
-      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
-    },
-  );
-
-  for (const [method, description] of [
-    ['start_shadow_dev', 'Start the isolated project development server and return its loopback URL.'],
-    ['stop_shadow_dev', 'Stop the development server and its child processes.'],
-  ] as const) {
-    server.tool(method, description, {}, async () => {
-      const result = await client.call(method, { caller }, 70_000);
-      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
-    });
-  }
-
-  server.tool(
-    'get_runtime_logs',
-    'Retrieve clean error and crash stacks from the isolated Shadow Dev ring buffer (Phase 3).',
-    { lines: z.number().int().min(1).max(500).optional() },
-    async ({ lines }) => {
-      const res = await client.call('get_runtime_logs', { lines, caller });
-      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     },
   );
 

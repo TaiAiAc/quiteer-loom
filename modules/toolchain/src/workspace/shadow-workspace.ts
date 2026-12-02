@@ -12,10 +12,6 @@ export interface ShadowWorkspacePaths {
   rootDir: string;
   /** 翻译后的配置文件存放目录 */
   configDir: string;
-  /** 影子构建输出目录（Phase 2 使用） */
-  buildDir: string;
-  /** 运行时日志与缓存目录（Phase 3 使用） */
-  runtimeDir: string;
   /** 影子 .oxlintrc.json 路径 */
   oxlintConfigPath: string;
   /** 影子 tsconfig.shadow.json 路径 */
@@ -103,8 +99,6 @@ export class ShadowWorkspace {
       projectHash,
       rootDir,
       configDir: path.join(rootDir, 'config'),
-      buildDir: path.join(rootDir, 'build'),
-      runtimeDir: path.join(rootDir, 'runtime'),
       oxlintConfigPath: path.join(rootDir, 'config', '.oxlintrc.json'),
       tsconfigShadowPath: path.join(rootDir, 'config', 'tsconfig.shadow.json'),
       metadataPath: path.join(rootDir, 'metadata.json'),
@@ -118,8 +112,6 @@ export class ShadowWorkspace {
    */
   public ensureInitialized(): ShadowMetadata {
     fs.mkdirSync(this.paths.configDir, { recursive: true });
-    fs.mkdirSync(this.paths.buildDir, { recursive: true });
-    fs.mkdirSync(this.paths.runtimeDir, { recursive: true });
 
     const now = new Date().toISOString();
     const existing = this.readMetadata();

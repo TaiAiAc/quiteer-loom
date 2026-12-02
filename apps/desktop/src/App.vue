@@ -72,7 +72,6 @@ import {
   dbSetSetting,
   dbSyncTelemetry,
   dbQueryTelemetryHistory,
-  dbAppendRuntimeLog,
   dbSyncTodos,
   type RuntimePrereqs,
   type StartupSelfCheckResult,
@@ -80,7 +79,6 @@ import {
   type TodoAttachmentItem,
 } from './composables/useShadowBridge';
 import { buildAgentAdapterGuides, computeDisabledCapabilities, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
-import { runShadowEngine, type ShadowEngineAction } from './composables/useShadowBridge';
 import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
 import FeishuConnection, { type FeishuAction } from './components/FeishuConnection.vue';
@@ -255,7 +253,6 @@ const navigation = [
     icon: 'lucide:wrench',
     tabs: [
       ['toolchain', '项目诊断', 'lucide:stethoscope'],
-      ['shadow-engine', '构建与开发服务', 'lucide:terminal'],
       ['port-radar', '端口与进程', 'lucide:radar'],
     ],
   },
@@ -288,31 +285,10 @@ const appShellMenuProps = computed(() => ({
     'onUpdate:expanded': (groups: string[]) => { expandedNavGroups.value = groups.slice(-1); },
   },
 }));
-const devStatus = ref('');
-let engineVersion = 0;
-function updateDevStatus(result: Awaited<ReturnType<typeof runShadowEngine>>) {
-  if (!result.state) return;
-  const labels = { starting: '正在启动', ready: '正在运行', stopped: '已停止' };
-  devStatus.value = labels[result.state] + (result.state === 'ready' && result.url ? ' · ' + result.url : '');
-}
-async function refreshDevState() {
-  if (activeTab.value !== 'shadow-engine' || !health.value || engineBusy.value || !isTauriRuntime()) return;
-  const version = ++engineVersion;
-  try {
-    const result = await runShadowEngine(projectRoot.value, 'get_runtime_logs');
-    if (version === engineVersion) updateDevStatus(result);
-  } catch { if (version === engineVersion) devStatus.value = '无法读取开发服务状态'; }
-}
-const engineOutput = ref('');
-const engineBusy = ref(false);
 watch(projectRoot, () => {
-  ++engineVersion;
-  devStatus.value = '';
   observingDaemon = false;
   lintError.value = '';
   scanning.value = false;
-  engineOutput.value = '';
-  engineBusy.value = false;
   worktrees.value = [];
   snapshots.value = [];
   if (activeTab.value === 'git-safety') void refreshGitSafety();
@@ -331,24 +307,6 @@ watch(projectRoot, () => {
   lastErrorCount = null;
   lastLoopSignature = '';
 }, { flush: 'sync' });
-async function runEngine(action: ShadowEngineAction) {
-  const project = projectRoot.value;
-  const version = ++engineVersion;
-  engineBusy.value = true;
-  try {
-    const result = await runShadowEngine(project, action);
-    if (version !== engineVersion) return;
-    updateDevStatus(result);
-    const output = action === 'get_runtime_logs' ? result.logs ?? result.compactText : result.compactText;
-    engineOutput.value = output ?? '';
-    void dbAppendRuntimeLog(project, 'info', action, engineOutput.value.slice(0, 4000));
-  } catch (err) {
-    const msg = String(err);
-    if (project === projectRoot.value) engineOutput.value = msg;
-    void dbAppendRuntimeLog(project, 'error', action, msg);
-  } finally { if (project === projectRoot.value) engineBusy.value = false; }
-}
-
 const INTEGRATION_SWITCHES: Array<{ key: keyof typeof DEFAULT_AGENT_BUNDLE_OPTIONS; label: string; desc: string; tag: string }> = [
   { key: 'enableDiagnostics', label: '影子实时诊断', desc: 'oxlint 快通道 + TS 7.1 / vue-tsc 热通道', tag: '核心' },
   { key: 'enableRepoMap', label: 'Rust 读目录与骨架', desc: 'shadow-check map / skim 低 Token 读代码', tag: 'Rust' },
@@ -1469,7 +1427,6 @@ async function handleDeleteTodo(id: string): Promise<void> {
 const pageDetails: Record<string, { title: string; description: string }> = {
   cockpit: { title: '托管驾驶舱', description: 'Agent 调用、诊断趋势和跨会话文件锁' },
   toolchain: { title: '项目诊断', description: '守护进程与当前仓库的诊断结果' },
-  'shadow-engine': { title: '构建与开发服务', description: '在隔离的影子目录运行当前仓库' },
   workspaces: { title: '工作区配置', description: '按项目组织仓库与主要目录' },
   history: { title: '操作记录', description: '查看本机操作，导出记录或恢复历史数据' },
   todos: { title: '工作区待办', description: '任务、截图与处理进度' },
@@ -1493,7 +1450,6 @@ function switchTab(id: string, fromOverview = false): void {
   if (id !== 'overview' && !Object.hasOwn(pageDetails, id)) return;
   cameFromOverview.value = id !== 'overview' && fromOverview;
   activeTab.value = id;
-  if (id === 'shadow-engine') void refreshDevState();
   if (id === 'todos') void refreshTodos();
   if (id === 'cockpit') void refreshShieldState();
   if (id === 'workspaces') void initWorkspaces().then(() => refreshWorkspaceFoldersHealth(selectedWorkspace.value));
@@ -1631,7 +1587,6 @@ async function pollLiveCockpit(): Promise<void> {
     if (target !== projectRoot.value) return;
     health.value = h;
     diagResult.value = result;
-    void refreshDevState();
     telemetry.value = tel;
     errorMsg.value = null;
     if (tel?.recentEvents?.length) {
@@ -1864,28 +1819,6 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
 
           </template>
           <pre class="code-block">{{ diagnosticNotice || diagResult?.compactText }}</pre>
-        </SCard>
-      </section>
-
-      <section v-else-if="activeTab === 'shadow-engine'" class="page-content">
-        <SCard title="运行操作" title-as="h2" :description="devStatus ? '开发服务 · ' + devStatus : undefined">
-          <template #extra>
-            <STag :color="health ? 'success' : 'accent'" size="sm" variant="soft">{{ health ? '守护进程已连接' : '守护进程未连接' }}</STag>
-          </template>
-          <div class="inline-group">
-            <SButton color="primary" size="sm" :disabled="!health || engineBusy" @click="runEngine('run_shadow_build')">运行构建</SButton>
-            <SButton variant="outline" size="sm" :disabled="!health || engineBusy" @click="runEngine('start_shadow_dev')">启动开发服务</SButton>
-            <SButton variant="ghost" size="sm" :disabled="!health || engineBusy" @click="requestConfirm({ title: '停止开发服务？', message: '该项目的开发服务器及子进程将结束。', confirmLabel: '停止', onConfirm: () => runEngine('stop_shadow_dev') })">停止开发服务</SButton>
-          </div>
-        </SCard>
-        <SCard title="执行输出" title-as="h2">
-          <template #extra>
-            <SButton variant="outline" size="sm" :disabled="!health || engineBusy" @click="runEngine('get_runtime_logs')">查看日志</SButton>
-          </template>
-          <p v-if="engineBusy" class="muted" role="status">正在执行…</p>
-          <pre v-if="engineOutput" class="code-block engine-output">{{ engineOutput }}</pre>
-          <SEmpty v-else-if="!engineBusy" size="sm"
-            :description="health ? '构建结果和开发服务日志会显示在这里。' : '连接当前仓库的守护进程后即可运行操作。'" />
         </SCard>
       </section>
 

@@ -36,10 +36,6 @@ const TOOL_LABELS: Record<string, string> = {
   scan_branch_overlaps: '分支文件重叠扫描',
   generate_release_notes: '生成 QA 回归清单',
   config_hot_reload: '配置热重载',
-  run_shadow_build: '影子隔离构建',
-  start_shadow_dev: '启动影子开发服务',
-  stop_shadow_dev: '停止影子开发服务',
-  get_runtime_logs: '查看影子运行日志',
 };
 
 export function toolDisplayName(tool: string): string {

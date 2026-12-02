@@ -3,9 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
-import { prepareShadowCommand } from '../src/engines/shadow-config.js';
 import { IpcClient } from '../src/ipc/client.js';
 import { acquireFileLocks } from '../src/tools/file-locks.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
@@ -32,7 +30,7 @@ test('a competing daemon cannot replace the socket serving an active lease', asy
   } finally { await owner.stop(); }
 });
 
-test('restarting a module reopens its engine controller', async t => {
+test('restarting a daemon restores health without exposing retired project runners', async t => {
   const { root, cache } = fixture(t);
   const daemon = new ShadowToolchainDaemon({ projectRoot: root, cacheBaseDir: cache,
     enableLint: false, enableTypecheck: false });
@@ -41,7 +39,12 @@ test('restarting a module reopens its engine controller', async t => {
   await daemon.start();
   try {
     const client = new IpcClient(daemon.workspace.paths.socketPath);
-    await assert.rejects(client.call('run_shadow_build'), /Project dependency is missing: vite/);
+    const health = await client.call<{ projectHash: string }>('health');
+    assert.equal(health.projectHash, daemon.workspace.paths.projectHash);
+    for (const method of ['run_shadow_build', 'start_shadow_dev', 'stop_shadow_dev', 'get_runtime_logs']) {
+      // Simulate an older client sending a method removed from the current protocol.
+      await assert.rejects(client.call(method as Parameters<typeof client.call>[0]), /Unsupported IPC method/);
+    }
   } finally { await daemon.stop(); }
 });
 
@@ -59,24 +62,4 @@ test('a cache located under the project is rejected before initialization', t =>
   const { root } = fixture(t);
   assert.throws(() => new ShadowWorkspace(root, path.join(root, 'cache')), /outside/);
   assert.deepEqual(fs.readdirSync(root), []);
-});
-
-test('async Vite config keeps host settings and redirects output, cache and server', async t => {
-  const { root, cache } = fixture(t);
-  const pkg = path.join(root, 'node_modules/vite');
-  fs.mkdirSync(pkg, { recursive: true });
-  fs.mkdirSync(cache);
-  fs.writeFileSync(path.join(pkg,'package.json'), JSON.stringify({name:'vite',bin:{vite:'cli.js'}}));
-  fs.writeFileSync(path.join(pkg,'cli.js'), '');
-  fs.writeFileSync(path.join(root,'vite.config.mjs'), "export default async ({mode})=>({base:'/app/',define:{mode},build:{outDir:'dist',sourcemap:true},server:{port:1}})");
-  const { args } = prepareShadowCommand(root, cache, false, 4567);
-  const config = args[args.indexOf('--config') + 1];
-  const resolved = await (await import(pathToFileURL(config).href)).default({mode:'qa'});
-  assert.equal(resolved.build.outDir, path.join(cache,'build-out'));
-  assert.equal(resolved.cacheDir, path.join(cache,'vite-cache'));
-  assert.equal(resolved.build.sourcemap, true);
-  assert.equal(resolved.define.mode, 'qa');
-  assert.equal(resolved.server.port, 4567);
-  assert.equal(resolved.server.strictPort, true);
-  assert.equal(fs.existsSync(path.join(root,'dist')), false);
 });

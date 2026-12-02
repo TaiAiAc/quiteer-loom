@@ -17,8 +17,8 @@ test('ShadowWorkspace isolates all generated files outside the host repo', () =>
   assert.equal(ws.paths.projectHash, computeProjectHash(hostRepo));
   assert.equal(ws.paths.projectHash.length, 16);
   assert.ok(fs.existsSync(ws.paths.configDir));
-  assert.ok(fs.existsSync(ws.paths.buildDir));
-  assert.ok(fs.existsSync(ws.paths.runtimeDir));
+  assert.ok(!fs.existsSync(path.join(ws.paths.rootDir, 'build')));
+  assert.ok(!fs.existsSync(path.join(ws.paths.rootDir, 'runtime')));
   assert.equal(meta.projectRoot, ws.paths.projectRoot);
 
   // 确认宿主项目目录完全保持干净，零写入
