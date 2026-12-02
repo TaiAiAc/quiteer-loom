@@ -87,6 +87,7 @@ import FeishuRecordsDialog from './components/FeishuRecordsDialog.vue';
 import ConfirmActionDialog, { type ConfirmationRequest } from './components/ConfirmActionDialog.vue';
 import { defaultDesktopTheme, storedDesktopTheme, themeKey } from './desktop-theme';
 import DesktopThemeControls from './components/DesktopThemeControls.vue';
+import DesktopUpdater from './components/DesktopUpdater.vue';
 import DesktopPageHeader from './components/DesktopPageHeader.vue';
 import CockpitPanel from './components/CockpitPanel.vue';
 import WorkspaceOverview from './components/WorkspaceOverview.vue';
@@ -226,6 +227,7 @@ const copiedConfigIcon = {
   height: 24,
   body: '<path d="m5 12 4 4L19 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
 };
+const desktopUpdater = ref<InstanceType<typeof DesktopUpdater> | null>(null);
 let unlistenTray: (() => void) | null = null;
 
 const activeModule = computed(
@@ -1546,7 +1548,8 @@ onMounted(async () => {
     onQuickSnapshot: () => void handleCreateSnapshot(),
     onNavigate: (tab, project) => {
       if (project && project !== projectRoot.value) switchTopbarFolder(project);
-      if (tab) switchTab(tab);
+      if (tab === 'updates') desktopUpdater.value?.show();
+      else if (tab) switchTab(tab);
     },
   });
   installedAgents.value = await detectInstalledAgents();
@@ -1728,6 +1731,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
       <DesktopPageHeader :title="currentDetailTitle" :description="currentPageDescription" />
     </template>
     <template #header-end>
+      <DesktopUpdater v-if="isTauriRuntime()" ref="desktopUpdater" />
       <div class="shell-actions">
         <SButton v-if="activeTab === 'overview'" variant="outline" size="sm" @click="switchTab('setup', true)">接入 AI 工具</SButton>
         <SSelect v-if="activeWorkspace"
