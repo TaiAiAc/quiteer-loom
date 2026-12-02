@@ -300,6 +300,13 @@ export async function writeAgentConfig(
   return JSON.parse(raw) as { writtenPath: string; backupPath: string | null };
 }
 
+export interface HarnessReport { enabled: boolean; project: string; agents: string[]; errors: string[] }
+export async function configureHarness(action: 'sync' | 'on' | 'off', project: string, disabled: string): Promise<HarnessReport> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('请在桌面应用中管理自动接入。');
+  return JSON.parse(await invoke<string>('configure_harness', { action, project, disabled }));
+}
+
 export async function runProjectPreflight(projectRoot: string): Promise<PreflightReport> {
   const invoke = getTauriInvoke();
   if (!invoke) {

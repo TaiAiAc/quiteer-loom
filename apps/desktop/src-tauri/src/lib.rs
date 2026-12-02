@@ -305,6 +305,12 @@ fn reveal_history_export(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn configure_harness(action: String, project: String, disabled: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::configure_harness(&action, &project, &disabled))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn run_startup_self_check() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(setup_tools::run_startup_self_check)
         .await
@@ -850,6 +856,7 @@ pub fn run() {
             query_telemetry,
             detect_installed_agents,
             detect_runtime_prereqs,
+            configure_harness,
             run_startup_self_check,
             get_feishu_session_status,
             manage_feishu_cli,

@@ -19,10 +19,12 @@
     "@oxlint/migrate": "^1.0.0",
     "@shadow/protocol": "0.3.0",
     "chokidar": "^4.0.3",
+    "jsonc-parser": "3.3.1",
     "linkedom": "^0.18.15",
     "oxlint": "^1.0.0",
     "playwright-core": "^1.65.2",
     "proper-lockfile": "^4.1.2",
+    "smol-toml": "1.6.0",
     "yaml": "^2.9.1",
     "zod": "^3.24.2"
   },

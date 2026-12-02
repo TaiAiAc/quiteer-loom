@@ -43,6 +43,7 @@ enum Subcommand {
     Worktrees,
     Workspaces,
     History,
+    Harness,
     Feishu,
     Telemetry,
     Plugins,
@@ -85,6 +86,7 @@ Usage:
   shadow-check skim <file> [--project <dir>]
   shadow-check release-notes [base-ref] [--project <dir>]
   shadow-check guard                     (PreToolUse Hook: redirect slow eslint/vue-tsc + enforce file locks)
+  shadow-check harness [status|on|off|sync] [--project <dir>]
   shadow-check source-prompt (UserPromptSubmit Hook: read matching registered link)
   shadow-check bootstrap [--project <dir>] (SessionStart Hook: inject compact workspace sources & todos)
   shadow-check todo [done <T-01> | add <title> | rm <T-01>] [--agent <name>] [--project <dir>]
@@ -249,6 +251,7 @@ fn parse_cli_args() -> CliOptions {
                 subcommand = Subcommand::Feishu;
                 i = 1;
             }
+            "harness" => { subcommand = Subcommand::Harness; i = 1; }
             "history" => {
                 subcommand = Subcommand::History;
                 i = 1;
@@ -529,6 +532,25 @@ fn run_compact_response(response: Result<String, String>, json_output: bool, str
     ExitCode::SUCCESS
 }
 
+fn managed_hook_options(mut opts: CliOptions) -> Option<CliOptions> {
+    if env::args().any(|arg| arg == "--loom-managed") {
+        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let state = home.map(std::path::PathBuf::from).and_then(|dir| std::fs::read_to_string(dir.join(".config/quiteer-loom/harness/state.json")).ok())
+            .and_then(|raw| parse_json(&raw).ok());
+        let Some(state) = state else { return None };
+        if state.get("enabled").and_then(JsonValue::as_bool) != Some(true) { return None; }
+        let Some(project) = state.get("project").and_then(JsonValue::as_str).filter(|p| !p.is_empty()) else { return None };
+        let disabled = state.get("disabled").and_then(JsonValue::as_array);
+        let group = match opts.subcommand { Subcommand::SourcePrompt => "plugins", Subcommand::Check => "diagnostics", _ => "" };
+        if disabled.is_some_and(|items| items.iter().any(|v| v.as_str() == Some(group))) { return None; }
+        let Ok(cwd) = std::fs::canonicalize(&opts.project_root) else { return None };
+        let Ok(root) = std::fs::canonicalize(project) else { return None };
+        if !cwd.starts_with(&root) { return None; }
+        opts.project_root = project.to_string();
+    }
+    Some(opts)
+}
+
 fn run_status_cmd(socket_path: &str, json_output: bool) -> ExitCode {
     let req = format!(
         r#"{{"id":{},"method":"health"}}"#,
@@ -593,7 +615,7 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
     let Ok(hook) = parse_json(&input) else { return ExitCode::SUCCESS };
     let Some(prompt) = hook.get("prompt").and_then(JsonValue::as_str) else { return ExitCode::SUCCESS };
     if prompt.trim().is_empty() { return ExitCode::SUCCESS; }
-    let cwd = if env::args().any(|arg| arg == "--project") { &opts.project_root } else {
+    let cwd = if env::args().any(|arg| arg == "--project" || arg == "--loom-managed") { &opts.project_root } else {
         hook.get("cwd").and_then(JsonValue::as_str).unwrap_or(&opts.project_root)
     };
     let cache = opts.cache_dir.as_deref();
@@ -627,6 +649,16 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
 
 fn main() -> ExitCode {
     let opts = parse_cli_args();
+    if opts.subcommand == Subcommand::Harness {
+        let mut args: Vec<String> = env::args().skip(2).collect();
+        if args.is_empty() { args.push("status".to_string()); }
+        if let Ok(exe) = env::current_exe() { args.extend(["--sidecar".to_string(), exe.to_string_lossy().into_owned()]); }
+        return match admin_ops::run_toolchain_command("harness", &args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("{}", error); ExitCode::from(1) }
+        };
+    }
+    let Some(opts) = managed_hook_options(opts) else { return ExitCode::SUCCESS };
     if opts.subcommand == Subcommand::SourcePrompt { return run_source_prompt(&opts); }
     if opts.subcommand == Subcommand::Map {
         let out = repo_map::generate_repo_map(

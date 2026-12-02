@@ -165,6 +165,17 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === 'harness') {
+    const { configureHarness } = await import('./harness-setup.js');
+    const args = process.argv.slice(3);
+    const project = args.indexOf('--project');
+    const sidecar = args.indexOf('--sidecar');
+    const action = (args[0] ?? 'status') as import('./harness-setup.js').HarnessAction;
+    const report = await configureHarness(action, project < 0 ? undefined : args[project + 1], sidecar < 0 ? 'shadow-check' : args[sidecar + 1],
+      args.find(a => a.startsWith('--disable='))?.slice(10).split(',').filter(Boolean));
+    console.log(JSON.stringify(report));
+    return;
+  }
   if (process.argv[2] === 'history') return runHistoryCli(process.argv.slice(3));
   if (process.argv[2] === 'workspaces') return cliWorkspaces(process.argv.slice(3));
   const args = parseArgs(process.argv.slice(2));
