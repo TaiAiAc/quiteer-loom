@@ -186,6 +186,7 @@ export function buildAgentAdapterGuides(
           content: JSON.stringify(
             {
               hooks: {
+                UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'shadow-check source-prompt --agent claude-code', timeout: 310 }] }],
                 SessionStart: [
                   {
                     hooks: [{ type: 'command', command: 'shadow-check bootstrap --agent claude-code' }],
@@ -326,6 +327,7 @@ export function buildAgentAdapterGuides(
           content: JSON.stringify(
             {
               hooks: {
+                UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'shadow-check source-prompt --agent codex', timeout: 310 }] }],
                 SessionStart: [
                   {
                     hooks: [{ type: 'command', command: 'shadow-check bootstrap --agent codex' }],

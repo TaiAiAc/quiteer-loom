@@ -152,7 +152,7 @@ export async function fetchStaticDocument(url: URL, query: string,
   const signal = AbortSignal.timeout(15_000);
   for (let i = 0; i < 6; i++) {
     const cookie = await cookiesFor?.(target);
-    const response = await fetch(target, { redirect: 'manual', signal, headers: cookie ? { cookie } : {} });
+    const response = await fetch(target, { redirect: 'manual', cache: 'no-store', signal, headers: cookie ? { cookie } : {} });
     if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
       await response.body?.cancel();
       target = documentUrl(new URL(response.headers.get('location')!, target).href);

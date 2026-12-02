@@ -233,6 +233,11 @@ export function listTaskPackets(workspace: ShadowWorkspace): VersionedTaskPacket
   return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+export function currentTaskVersion(workspace: ShadowWorkspace, taskId: string): number {
+  const id = path.basename(taskId);
+  return readOrSynthesizeIndex(path.join(tasksRootDir(workspace), id), id)?.currentVersion ?? 0;
+}
+
 /**
  * 读取指定版本（默认最新版本）的 Agent 任务包
  */

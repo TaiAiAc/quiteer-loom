@@ -203,6 +203,10 @@ async function main(opts) {
       maxVersions: opts.maxVersions,
     });
 
+    if (process.env.QUITEER_PULL_REQUEST_ID) {
+      console.log(JSON.stringify({ requestId: process.env.QUITEER_PULL_REQUEST_ID, taskId: res.taskId, version: res.pullRev }));
+      return;
+    }
     console.log(
       `OK: 已汇总 ${rows.length} 条记录与 ${res.assetCount} 张去重截图 -> ${res.taskId} [迭代 ${res.releaseVersion} · 拉取 r${res.pullRev}] (保留 ${res.retainedVersions} 次拉取)`,
     );

@@ -171,6 +171,7 @@ fn write_with_bak(path: &Path, content: &str) -> Result<Option<String>, String> 
 }
 
 const GOLDEN_RULES_MD: &str = "# Quiteer Loom 全局协作协议
+- 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。拉取失败时说明原因，历史包仅供人工查档。
 - 查栈：开局优先跑 `shadow-check context`（或 `get_project_context`），读目录用 `shadow-check map --focus <dir>`，读文件骨架用 `shadow-check skim <file>`。
 - 防改崩与防覆盖：动公共模块前跑 `shadow-check impact <file>`；多文件重构前先 `shadow-check snapshot`；多会话并行时遵守 PreToolUse 跨会话文件互斥锁。
 - 质检：改完 `.ts/.vue` 跑 `shadow-check <files> --fresh`，改 Electron/Tauri 通信跑 `shadow-check ipc-check`，不跑冷启动全量 `eslint`/`vue-tsc`。
@@ -263,10 +264,13 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool) -> Resu
     };
 
     let build_hooks_json = |agent_name: &str, matcher_edit: &str, matcher_pre: &str| -> String {
+        let prompt_hook = if matches!(agent_name, "claude-code" | "codex") {
+            format!(r#""UserPromptSubmit":[{{"hooks":[{{"type":"command","command":"shadow-check source-prompt --agent {}","timeout":310}}]}}],"#, agent_name)
+        } else { String::new() };
         format!(
             r#"{{
   "hooks": {{
-    "SessionStart": [
+    {prompt_hook}"SessionStart": [
       {{
         "hooks": [
           {{ "type": "command", "command": "shadow-check bootstrap --agent {}" }}

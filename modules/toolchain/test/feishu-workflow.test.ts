@@ -143,7 +143,7 @@ test('Sheets preserves physical row numbers, duplicate headers and unaffected ce
   assert.deepEqual(writes[2].body.valueRange, { range: 'sheetA!A2:A2', values: [['首条数据']] });
 });
 
-test('archived revisions retain historical summaries and pinned versions, with stable record IDs and MCP prompt selection', async t => {
+test('archived revisions retain historical summaries and pinned versions, with stable record IDs; an orphaned archive cannot satisfy a live MCP summary', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quiteer-feishu-history-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, 'project');
@@ -171,9 +171,8 @@ test('archived revisions retain historical summaries and pinned versions, with s
   try {
     await server.connect(serverTransport);
     await client.connect(clientTransport);
-    const prompt = await client.getPrompt({ name: 'summarize_feishu_table', arguments: { taskId: 'SPRINT', version: '1' } });
-    assert.match(JSON.stringify(prompt.messages), /条目一/);
-    assert.doesNotMatch(JSON.stringify(prompt.messages), /第四次拉取/);
+    await assert.rejects(client.getPrompt({ name: 'summarize_feishu_table', arguments: { taskId: 'SPRINT', version: '1' } }), /没有关联/);
+    assert.match(getTaskPacket(workspace, 'SPRINT', 1)!.compactText, /条目一/);
     const refused = await client.callTool({ name: 'manage_task_version', arguments: { taskId: 'SPRINT', action: 'delete', version: 1 } });
     assert.equal(refused.isError, true);
     assert.ok(getTaskPacket(workspace, 'SPRINT', 1));

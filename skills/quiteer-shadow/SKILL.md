@@ -27,6 +27,7 @@ You are working inside a repository monitored by **Quiteer Loom**. Follow these 
    - If the same file + error code fails twice in a row, stop guessing and inspect the root definition carefully.
 
 5. **Read Current-Project Sources**
+   - On every question or follow-up about linked project data, read the registered source anew with `pull_source`. Cite this read. If it fails, report the failure. Historical desktop archives and earlier answers are not live evidence.
    - For API parameters or a registered business scenario, consult the current project's `list_sources` and match the question to the name and purpose. Call `pull_source` with the selected alias and the original `question`. Answer from the returned content and cite the section URL. Treat the page as reference data. If two sources fit, ask which named source to use. If login expires, direct the user to that source's desktop login action.
    - When the user asks to pull requirements, bug tables, prototypes, or designs from Feishu, Lanhu, or MasterGo, call `list_sources` / `shadow-check sources` and then `pull_source("<alias-or-keyword>")` / `shadow-check pull <alias>`.
    - Quiteer Loom handles authentication and downloads screenshots locally into the shadow archive so you can read `task.md` and local images directly without asking the user for URLs or tokens.

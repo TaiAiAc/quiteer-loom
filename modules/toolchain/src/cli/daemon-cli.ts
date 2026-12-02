@@ -103,6 +103,7 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
 
   const buildHooksObj = (agent: string, preMatcher: string, postMatcher: string) => ({
     hooks: {
+      ...(['claude-code', 'codex'].includes(agent) ? { UserPromptSubmit: [{ hooks: [{ type: 'command', command: `shadow-check source-prompt --agent ${agent}`, timeout: 310 }] }] } : {}),
       SessionStart: [{ hooks: [{ type: 'command', command: `shadow-check bootstrap --agent ${agent}` }] }],
       PreToolUse: [{ matcher: preMatcher, hooks: [{ type: 'command', command: `shadow-check guard --agent ${agent}` }] }],
       PostToolUse: [{ matcher: postMatcher, hooks: [{ type: 'command', command: `shadow-check --fresh --agent ${agent}` }] }],

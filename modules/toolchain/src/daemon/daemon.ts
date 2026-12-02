@@ -31,6 +31,7 @@ import { generateRepoMap, readCodeSkeleton } from '../tools/repo-map.js';
 import { generateReleaseNotes } from '../tools/release-notes.js';
 import { acquireFileLocks, checkFileLockConflicts, formatLocksCompact, listActiveFileLocks, releaseFileLocks, scanBranchFileOverlaps } from '../tools/file-locks.js';
 import { closeDocumentLogins, type LoginAction } from '../tools/document-session.js';
+import { promptSource, sourceCatalog } from '../tools/source-awareness.js';
 import { deleteConfiguredSource, formatSourcesCompact, manageDocumentLogin, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
@@ -89,6 +90,7 @@ export class ShadowToolchainDaemon {
   private readonly ipcServer: IpcServer;
   private readonly oxlintEngine: OxlintEngine;
   private typecheckEngine: TypecheckEngine | null = null;
+  private readonly promptSources = new Map<string, string>();
   private readonly typecheckCycleGate = new FreshCycleGate();
   private watcherClose: (() => Promise<void>) | null = null;
   private configReloadTimer: NodeJS.Timeout | null = null;
@@ -367,6 +369,7 @@ export class ShadowToolchainDaemon {
       const t0 = Date.now();
       const params = (rawParams ?? {}) as { caller?: AgentCaller };
       const ctx = inspectProjectContext(this.workspace.paths.projectRoot);
+      ctx.compactText += '\n' + sourceCatalog(this.workspace);
       if (params.caller !== 'desktop') {
         const summary = this.store.summarize();
         this.telemetry.record({
@@ -458,24 +461,12 @@ export class ShadowToolchainDaemon {
       return items;
     });
 
-    this.ipcServer.register('get_task_packet', (rawParams) => {
-      const t0 = Date.now();
+    this.ipcServer.register('get_task_packet', async (rawParams) => {
       const params = (rawParams ?? {}) as { taskId?: string; version?: number; caller?: AgentCaller };
       if (!params.taskId) throw new Error('Missing required param: taskId');
+      if (params.caller !== 'desktop') return readLive({ query: params.taskId, taskLookup: true, caller: params.caller });
       const packet = getTaskPacket(this.workspace, params.taskId, params.version);
       if (!packet) throw new Error(`Task packet not found: ${params.taskId}`);
-      if (params.caller && params.caller !== 'desktop') {
-        const summary = this.store.summarize();
-        this.telemetry.record({
-          caller: params.caller,
-          tool: 'get_task_packet',
-          durationMs: Date.now() - t0,
-          errorCount: summary.errorCount,
-          warningCount: summary.warningCount,
-          compactTextLength: packet.compactText.length,
-          note: `${packet.taskId} (${packet.assets.length} assets)`,
-        });
-      }
       return packet;
     });
 
@@ -526,23 +517,36 @@ export class ShadowToolchainDaemon {
       return manageDocumentLogin(this.workspace, alias, action);
     });
 
+    const readLive = async (params: { query: string; question?: string; caller?: AgentCaller; feishuOnly?: boolean; taskLookup?: boolean }) => {
+      const start = Date.now();
+      const result = await pullConfiguredSource(this.workspace, params.query, params.question, { feishuOnly: params.feishuOnly, taskLookup: params.taskLookup });
+      const summary = this.store.summarize();
+      this.telemetry.record({ caller: params.caller ?? 'unknown', tool: 'pull_source', durationMs: Date.now() - start,
+        errorCount: summary.errorCount, warningCount: summary.warningCount, note: result.source.alias,
+        compactTextLength: result.compactText.length });
+      return { ...result, sourcePlugin: result.source.pluginId };
+    };
+    this.ipcServer.register('read_live_source', raw => readLive(raw as Parameters<typeof readLive>[0]));
+    this.ipcServer.register('source_prompt_context', async raw => {
+      const { prompt, sessionId, caller } = raw as { prompt: string; sessionId?: string; caller?: AgentCaller };
+      const key = sessionId && sessionId.length <= 200 ? JSON.stringify([caller, sessionId]) : undefined;
+      const sources = listConfiguredSources(this.workspace);
+      const previous = key ? this.promptSources.get(key) : undefined;
+      if (key) this.promptSources.delete(key);
+      const match = promptSource(sources, prompt, previous);
+      if (!match) return { compactText: '' };
+      if (key) {
+        if (this.promptSources.size >= 256) this.promptSources.delete(this.promptSources.keys().next().value!);
+        this.promptSources.set(key, match.alias);
+      }
+      return readLive({ query: match.alias, question: prompt, caller });
+    });
+
     this.ipcServer.register('pull_source', async (rawParams) => {
-      const t0 = Date.now();
       const params = (rawParams ?? {}) as { query?: string; question?: string; caller?: AgentCaller };
       if (!params.query) throw new Error('Missing required param: query (source alias or keyword)');
+      if (params.caller !== 'desktop') return readLive({ ...params, query: params.query });
       const res = await pullConfiguredSource(this.workspace, params.query, params.question);
-      if (params.caller !== 'desktop') {
-        const summary = this.store.summarize();
-        this.telemetry.record({
-          caller: params.caller ?? 'hook-cli',
-          tool: 'pull_source',
-          durationMs: Date.now() - t0,
-          errorCount: summary.errorCount,
-          warningCount: summary.warningCount,
-          compactTextLength: res.compactText.length,
-          note: `${res.source.alias} (${res.source.releaseVersion})`,
-        });
-      }
       return res;
     });
 
