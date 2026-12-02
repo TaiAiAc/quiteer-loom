@@ -78,7 +78,7 @@ import {
   type WorkspaceTodoItem,
   type TodoAttachmentItem,
 } from './composables/useShadowBridge';
-import { buildAgentAdapterGuides, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
+import { buildAgentAdapterGuides, computeDisabledCapabilities, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
 import { runShadowEngine, type ShadowEngineAction } from './composables/useShadowBridge';
 import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
@@ -87,7 +87,6 @@ import OperationHistory from './components/OperationHistory.vue';
 import FeishuRecordsDialog from './components/FeishuRecordsDialog.vue';
 import ConfirmActionDialog, { type ConfirmationRequest } from './components/ConfirmActionDialog.vue';
 import { defaultDesktopTheme, storedDesktopTheme, themeKey } from './desktop-theme';
-import { computeDisabledCapabilities } from './modules/agent-adapters';
 import { useAutoHarness } from './composables/useAutoHarness';
 import DesktopThemeControls from './components/DesktopThemeControls.vue';
 import DesktopPageHeader from './components/DesktopPageHeader.vue';
