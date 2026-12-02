@@ -19,10 +19,10 @@ Loom 把项目根目录转成绝对路径，解析已有的符号链接，再对
 | 数据 | 默认位置或标识 | 检查方式 |
 | --- | --- | --- |
 | 项目缓存根 | `~/.cache/shadow-toolchain/<项目标识>/` | 设置了 `SHADOW_TOOLCHAIN_CACHE_DIR` 时使用指定根，随后才考虑 `XDG_CACHE_HOME` |
-| 检查配置和运行文件 | 影子根内的 `config/`、`runtime/`、`build/` | `config/tsconfig.shadow.json` 和影子 Lint 配置在此生成 |
+| 诊断配置 | 影子根内的 `config/` | `config/tsconfig.shadow.json` 和影子 Lint 配置在此生成 |
 | 用户配置和插件 | `~/.config/quiteer-loom/` 及各 Agent 的用户配置目录 | 区分当前项目的登记数据、用户级别的凭据和客户端接入配置 |
 | Git 安全快照 | 当前 Git 仓的 `refs/quiteer-snapshots/*` | 用 `git for-each-ref refs/quiteer-snapshots/` 可见，不会出现在当前分支提交序列中 |
 
-工作区会拒绝位于宿主项目内的影子缓存。项目源文件仍可由你或 Agent 正常编辑。快照会在 Git 对象库登记引用；主动对业务文件执行当前版本的格式化同样会写文件。核验工具是否新增配置或缓存时，比较连接前后的 `git status --short`。
+工作区会拒绝位于宿主项目内的影子缓存。项目源文件仍可由你或 Agent 正常编辑。快照会在 Git 对象库登记引用。核验工具是否新增配置或缓存时，比较连接前后的 `git status --short`。
 
-[项目目录实现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/src/workspace/shadow-workspace.ts) · [Rust 端点发现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/crates/shadow-check/src/admin_ops.rs) · [IPC 协议](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/packages/protocol/src/protocol.ts)
+[项目目录实现](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/src/workspace/shadow-workspace.ts) · [Rust 端点发现](https://github.com/TaiAiAc/quiteer-loom/blob/main/crates/shadow-check/src/admin_ops.rs) · [IPC 协议](https://github.com/TaiAiAc/quiteer-loom/blob/main/packages/protocol/src/protocol.ts)

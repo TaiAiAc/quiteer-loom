@@ -1,6 +1,6 @@
 # CLI 与 MCP 对照
 
-以下命令面向 v0.3.0。示例中的 `.` 表示终端当前目录；在多个 worktree 间工作时，尽量显式传 `--project`。有些操作完全可以本地完成，有些需要当前项目的 daemon 在线。使用 `shadow-check --help` 可查看本机二进制提供的语法。
+以下命令面向 v0.3.1。示例中的 `.` 表示终端当前目录；在多个 worktree 间工作时，尽量显式传 `--project`。有些操作完全可以本地完成，有些需要当前项目的 daemon 在线。使用 `shadow-check --help` 可查看本机二进制提供的语法。
 
 ## 按意图查命令
 
@@ -17,8 +17,6 @@
 | 对比任务包历史或回填 | 桌面「插件与任务包」 | `manage_task_version`、`report_back_source` |
 | 看锁、工作树和重叠文件 | `shadow-check locks`、`shadow-check worktrees`、`shadow-check overlaps` | `list_file_locks`、`check_branch_overlaps`；释放有 `release_file_lock` |
 | 创建快照或准备版本说明 | `shadow-check snapshot before-edit`、`shadow-check release-notes HEAD~1` | `create_snapshot`、`generate_release_notes` |
-| 构建或运行项目 | `shadow-check build`、`shadow-check dev start`、`shadow-check dev logs`、`shadow-check dev stop` | `run_shadow_build`、`start_shadow_dev`、`get_runtime_logs`、`stop_shadow_dev` |
-| 检查格式 | v0.3.0 的 `shadow-check fmt --check <文件>` | v0.3.0 存在 `format_files`；移除工作见[候选功能](./preview) |
 
 ## 工作台与用户环境
 
@@ -34,4 +32,4 @@
 
 `guard` 还接受客户端传来的编辑事件，MCP 提示词与 MCP 工具在客户端中也可能分开显示。`summarize_feishu_table` 属于提示词。不同客户端可呈现带服务器前缀的名称，请展开调用记录确认实际工具。
 
-[CLI 解析和帮助](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/crates/shadow-check/src/main.rs) · [MCP 工具注册](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/src/mcp/server.ts)
+[CLI 解析和帮助](https://github.com/TaiAiAc/quiteer-loom/blob/main/crates/shadow-check/src/main.rs) · [MCP 工具注册](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/src/mcp/server.ts)

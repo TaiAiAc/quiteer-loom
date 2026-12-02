@@ -1,6 +1,6 @@
-# 读懂诊断与服务的状态
+# 读懂诊断状态
 
-「守护进程已连接」「本次检查已覆盖保存」「开发服务可以访问」分别需要不同的证据。以类型错误为例，即使 HTTP 预览页正常，最近保存的 TypeScript 文件也可能还没有完成检查。
+工作台连接成功后，仍需确认这次保存已被类型检查覆盖。
 
 ## 一次保存怎样产生可信的诊断
 
@@ -21,14 +21,4 @@ Lint 可以针对传入文件重新运行，类型检查来自持续运行的 wa
 | 当前轮没有覆盖或引擎不可用 | `not_covered`、`timeout`、`checker_exited`、`checker_unavailable`、`unverified`，或 `lintFailure` | 退出 1。先处理范围、依赖或引擎错误 |
 | daemon 离线 | stderr 的连接提示 | 退出 1。先重新连接项目 |
 
-普通 Hook 可以在工具不可用时放行，一次成功退出不能独立证明文件已检查。需要据此决定合并或交付时，使用严格模式并保存标准错误。[诊断返回协议](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/packages/protocol/src/protocol.ts) · [覆盖周期的判断](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/src/engines/fresh-cycle-gate.ts)
-
-## Shadow Dev 何时才会显示 URL
-
-![Dev 状态由 stopped 进入 starting，HTTP 探针通过才进入 ready。超时、子进程退出或主动停止都会回到 stopped。](../media/dev-states.svg)
-
-1. `dev start` 先分配本机空闲端口，启动隔离进程。处于 `starting` 时可以读日志。
-2. daemon 请求本轮专用的本机探针，核对响应内容；Electron 路径还等待窗口标记。通过后才返回 `ready` 和 URL。当前实现等待上限约为 60 秒。
-3. 主动停止、进程退出或就绪失败后，`dev logs` 可读最后一段日志。Unix 停止独立进程组，Windows 使用 `taskkill /T /F` 清理进程树。停止项目 daemon 也会触发清理。
-
-[启动、就绪和停止实现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/src/engines/shadow-runner.ts)
+普通 Hook 可以在工具不可用时放行，一次成功退出不能独立证明文件已检查。需要据此决定合并或交付时，使用严格模式并保存标准错误。[诊断返回协议](https://github.com/TaiAiAc/quiteer-loom/blob/main/packages/protocol/src/protocol.ts) · [覆盖周期的判断](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/src/engines/fresh-cycle-gate.ts)

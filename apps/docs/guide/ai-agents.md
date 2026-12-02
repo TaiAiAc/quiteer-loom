@@ -4,7 +4,7 @@
 
 ## 选择客户端和项目
 
-先在桌面工作台连接目标项目，打开「接入 → AI 工具」，选自己正在使用的客户端，查看生成的命令和项目路径。v0.3.0 提供 Codex、Claude Code、Cursor 和 Antigravity 的接入配置。已经维护个人配置的用户可以复制 Loom 对应的段落，合入客户端已有设置。
+先在桌面工作台连接目标项目，打开「接入 → AI 工具」，选自己正在使用的客户端，查看生成的命令和项目路径。手动接入支持 Codex、Claude Code、Cursor 和 Antigravity 的接入配置。已经维护个人配置的用户可以复制 Loom 对应的段落，合入客户端已有设置。
 
 用 CLI 生成整份配置时，一次只选一个客户端。下面的例子会改动当前用户的 Codex 配置；已有文件会在覆盖前生成同目录备份。`--no-rules` 跳过规则文件同步。
 
@@ -12,7 +12,7 @@
 shadow-check setup codex --project . --no-rules
 ```
 
-| 客户端 | v0.3.0 的 CLI 写入位置 | 验证位置 |
+| 客户端 | 手动 setup 写入位置 | 验证位置 |
 | --- | --- | --- |
 | Codex | `~/.codex/config.toml` 和 `hooks.json` | 新开会话，在 MCP 列表中检查 `shadow-toolchain` |
 | Claude Code | `~/.claude/mcp.json` 和 `settings.json` | 在客户端查看已加载的 MCP。若该版本要求单独登记服务器，使用工作台给出的命令和参数 |
@@ -31,4 +31,4 @@ shadow-check setup codex --project . --no-rules
 
 `SessionStart` 对应 `bootstrap`，负责探测或启动 daemon 并提供简短上下文。写入前的 `guard` 检查目标路径是否被另一会话占用；写入后可用 `--fresh` 检查受影响文件。Hook 能否执行还取决于客户端支持的事件、匹配的工具名和本机信任设置。MCP 独立于这些事件，可以从会话中显式调用。
 
-[CLI 配置生成实现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/crates/shadow-check/src/admin_ops.rs) · [自动接入和 DeepSeek 的候选版本](../reference/preview)
+[CLI 配置生成实现](https://github.com/TaiAiAc/quiteer-loom/blob/main/crates/shadow-check/src/admin_ops.rs) · [自动接入和 DeepSeek](../reference/preview)

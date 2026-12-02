@@ -1,23 +1,23 @@
-# 候选功能与版本边界
+# 版本与升级
 
-主手册中的命令按 **v0.3.0** 编写。本页对应单独提交评审的改动；确认安装包包含相应 PR 后，再使用下表中的入口。正式版本和各平台的安装包以发行页为准。[GitHub Releases](https://github.com/TaiAiAc/quiteer-loom/releases)
+本页列出 **v0.3.1** 相对 v0.3.0 的改动。正式版本和各平台的安装包以发行页为准。[GitHub Releases](https://github.com/TaiAiAc/quiteer-loom/releases)
 
-| 候选改动 | 用户可以怎样验收 | 变更记录 |
+| 版本改动 | 用户可以怎样验收 | 变更记录 |
 | --- | --- | --- |
 | API 文档与自定义场景链接 | 在当前项目登记一个易认的别名，查接口时通过 Loom 找到它。需要登录的网页，先由用户在隔离浏览器完成登录，再核对抓到的正文 | [#53](https://github.com/TaiAiAc/quiteer-loom/pull/53) |
 | 查询时重新拉取 | 先读一次、修改远端字段，再问相同问题。查看第二次调用和字段新值。远端不可用时应明确报错。支持提交提示 Hook 的客户端能在提示阶段触发；仅支持 MCP 的客户端仍需实际调用工具 | [#56](https://github.com/TaiAiAc/quiteer-loom/pull/56) |
 | DeepSeek Harness | 用 `shadow-check setup deepseek` 生成项目启动命令，在 DSH 中调用 `mcp__loom__list_todos` 核对编号 | [#55](https://github.com/TaiAiAc/quiteer-loom/pull/55) |
-| 移除格式化能力 | 在候选包核对 MCP 工具列表和命令帮助；项目的格式化流程可继续使用项目自己的工具 | [#54](https://github.com/TaiAiAc/quiteer-loom/pull/54) |
+| 移除格式化能力 | 在 v0.3.1 中核对 MCP 工具列表和命令帮助；项目的格式化流程可继续使用项目自己的工具 | [#54](https://github.com/TaiAiAc/quiteer-loom/pull/54) |
 | Harness 自动接入和开关 | 打开工作台后看「接入 AI 工具」。关闭开关，在已连接的托管会话中再次列工具；重新开启，验证当前项目恢复。部分客户端首次需要重载或确认信任 | [#59](https://github.com/TaiAiAc/quiteer-loom/pull/59) |
 | 工作台更新 | 新版提示出现后可以稍后处理。点击下载并完成签名验证后，保存编辑内容，再点「重启更新」 | [#60](https://github.com/TaiAiAc/quiteer-loom/pull/60) |
 
-## 候选更新器的状态
+## 桌面更新器的状态
 
 ![发现新版本后等待用户点击下载；失败可以重试，签名校验通过后还需要用户点击重启更新。](../media/update-states.svg)
 
 首次从 v0.3.0 升级需要手动安装一次带更新器的正式包。签名验证同时约束内容和版本。当前运行的客户端还必须内置与发布方匹配的公钥，因此开发构建和正式签名包可能显示不同的更新入口。
 
-## 在候选包验证「查一下接口文档」
+## 在 v0.3.1 中验证「查一下接口文档」
 
 用你有权访问的测试文档替换示例地址。登记时写明别名和用途，下一次询问可以只描述任务。下面的 `v1` 是用户登记的标签。
 

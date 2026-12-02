@@ -1,6 +1,6 @@
 # 安装并连接第一个项目
 
-在桌面新建一条待办，再从终端读到相同的标题和编号，就完成了第一次连接验收。这个练习在一个空 Git 仓就能做，运行类型检查和构建时再换到已经安装依赖的 Vue 或 TypeScript 项目。
+在桌面新建一条待办，再从终端读到相同的标题和编号，就完成了第一次连接验收。这个练习在一个空 Git 仓就能做，运行类型检查时再换到已经安装依赖的 Vue 或 TypeScript 项目。
 
 ## 选择安装包
 
@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | macOS | Apple 芯片选 `aarch64.dmg`，Intel 芯片选 `x64.dmg` | 将应用拖到「应用程序」，从那里启动 |
 | Windows x64 | `x64-setup.exe` 或 `x64_en-US.msi` | 安装完成后从开始菜单打开 Quiteer Loom |
-| Linux x64 | Debian/Ubuntu 选 `amd64.deb`，RPM 系选 `.x86_64.rpm`，单文件运行可选 `.AppImage` | AppImage 需有执行权限，构建和开发服务在 Linux 上还需要可工作的 `bwrap` |
+| Linux x64 | Debian/Ubuntu 选 `amd64.deb`，RPM 系选 `.x86_64.rpm`，单文件运行可选 `.AppImage` | AppImage 需有执行权限 |
 
 ### macOS 首次允许打开
 

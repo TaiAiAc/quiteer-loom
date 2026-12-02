@@ -21,8 +21,8 @@ shadow-check task --project . --strict
 
 ## 把「读取」和「拉取」说清楚
 
-v0.3.0 的 `list_sources` 用来发现别名，`pull_source` 执行插件拉取，`get_task_packet` 可读取已经归档的内容。需要最新远端数据时，可以明确要求：「找到当前项目的登录验收来源，先调用 pull_source，再读本次生成的任务包。如果拉取失败，告诉我失败原因。」仅凭 `get_task_packet` 成功无法证明远端刚刚更新过。
+在 v0.3.1，`list_sources` 查找当前项目的登记项；`pull_source` 和读取有登记来源的任务包时会重新拉取远端数据。可以要求 Agent 返回本次读取的字段和值。若拉取失败，请根据错误检查授权和网络。桌面版本列表仍可显式选择历史归档。
 
 在桌面可比较历史版本、固定需要保留的版本并清理旧版本。删除、清理和向飞书回填属于会改变数据的操作；先核对项目、记录 ID、字段、目标状态和账号。在验证只读接入时，列来源、拉取和阅读已足够。
 
-[飞书插件和授权方式](https://github.com/TaiAiAc/quiteer-loom/tree/v0.3.0/modules/plugins/feishu-tables/src) · [任务包索引实现](https://github.com/TaiAiAc/quiteer-loom/blob/v0.3.0/modules/toolchain/src/tools/task-packet.ts) · [接口文档和实时读取的评审范围](../reference/preview)
+[飞书插件和授权方式](https://github.com/TaiAiAc/quiteer-loom/tree/main/modules/plugins/feishu-tables/src) · [任务包索引实现](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/src/tools/task-packet.ts) · [接口文档和实时读取](../reference/preview)
