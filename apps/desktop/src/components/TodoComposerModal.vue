@@ -25,7 +25,7 @@ export interface TodoDraftPayload {
 
 export interface TodoSubmission {
   creationKey: string;
-  expectedRevision?: number;
+  expectedRevision: number | undefined;
   id?: string;
   title: string;
   note: string;
@@ -63,6 +63,17 @@ const images = computed(() => [
 const draftSavedText = ref('');
 const saving = ref(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
+let opener: HTMLElement | null = null;
+watch(() => props.open, open => {
+  if (open && document.activeElement instanceof HTMLElement) opener = document.activeElement;
+}, { flush: 'sync' });
+function restoreOpener(event: Event) {
+  if (opener?.isConnected) {
+    event.preventDefault();
+    opener.focus();
+  }
+}
+
 const priorityItems = [
   { value: 'high', label: 'P1 高优' },
   { value: 'normal', label: 'P2 普通' },
@@ -397,6 +408,7 @@ onBeforeUnmount(() => {
 
 <template>
   <SDialog
+    @close-auto-focus="restoreOpener"
     :open="open"
     :title="editingTodo ? '编辑 ' + editingTodo.id : '新建工作区待办'"
     :description="draftSavedText || undefined"

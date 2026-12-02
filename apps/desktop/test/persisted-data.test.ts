@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { clearMocks, mockConvertFileSrc, mockIPC } from '@tauri-apps/api/mocks';
-import { loadWorkspacesRegistry, saveWorkspacesRegistry, todoAttachmentPreview } from '../src/composables/useShadowBridge';
+import { loadWorkspacesRegistry, saveWorkspacesRegistry, queryWorkspaceTodos, todoAttachmentPreview } from '../src/composables/useShadowBridge';
 import { ShadowWorkspace } from '../../../modules/toolchain/src/workspace/shadow-workspace';
 import { addWorkspaceTodo, editWorkspaceTodo, listWorkspaceTodos } from '../../../modules/toolchain/src/tools/todos';
 
-test('a stored screenshot previews after reopening and survives a title edit', t => {
+test('a stored screenshot previews after reopening and survives a title edit', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-todo-preview-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   t.mock.method(os, 'homedir', () => dir);
@@ -27,9 +27,14 @@ test('a stored screenshot previews after reopening and survives a title edit', t
 
   Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
   t.after(() => { clearMocks(); Reflect.deleteProperty(globalThis, 'window'); });
-  mockIPC(() => undefined);
+  mockIPC(cmd => {
+    assert.equal(cmd, 'query_todos');
+    return JSON.stringify({ ok: true, result: { todos: [{ ...todo, attachments: [{ ...picture, previewPath: picture.path }] }] } });
+  });
   mockConvertFileSrc('windows');
-  const preview = new URL(todoAttachmentPreview(picture)!);
+  assert.equal(todoAttachmentPreview(picture), undefined);
+  const [displayed] = await queryWorkspaceTodos(project);
+  const preview = new URL(todoAttachmentPreview(displayed.attachments![0])!);
   assert.equal(preview.hostname, 'asset.localhost');
   assert.equal(decodeURIComponent(preview.pathname.slice(1)), picture.path);
   assert.equal(fs.readFileSync(picture.path).toString('base64'), image);

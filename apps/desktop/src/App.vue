@@ -282,13 +282,31 @@ const appShellMenuProps = computed(() => ({
     'onUpdate:expanded': (groups: string[]) => { expandedNavGroups.value = groups.slice(-1); },
   },
 }));
+const devStatus = ref('');
+let engineVersion = 0;
+function updateDevStatus(result: Awaited<ReturnType<typeof runShadowEngine>>) {
+  if (!result.state) return;
+  const labels = { starting: '正在启动', ready: '正在运行', stopped: '已停止' };
+  devStatus.value = labels[result.state] + (result.state === 'ready' && result.url ? ' · ' + result.url : '');
+}
+async function refreshDevState() {
+  if (activeTab.value !== 'shadow-engine' || !health.value || engineBusy.value || !isTauriRuntime()) return;
+  const version = ++engineVersion;
+  try {
+    const result = await runShadowEngine(projectRoot.value, 'get_runtime_logs');
+    if (version === engineVersion) updateDevStatus(result);
+  } catch { if (version === engineVersion) devStatus.value = '无法读取开发服务状态'; }
+}
 const engineOutput = ref('');
 const engineBusy = ref(false);
 watch(projectRoot, () => {
+  ++engineVersion;
+  devStatus.value = '';
   observingDaemon = false;
   lintError.value = '';
   scanning.value = false;
   engineOutput.value = '';
+  engineBusy.value = false;
   worktrees.value = [];
   snapshots.value = [];
   if (activeTab.value === 'git-safety') void refreshGitSafety();
@@ -309,16 +327,20 @@ watch(projectRoot, () => {
 }, { flush: 'sync' });
 async function runEngine(action: ShadowEngineAction) {
   const project = projectRoot.value;
+  const version = ++engineVersion;
   engineBusy.value = true;
   try {
     const result = await runShadowEngine(project, action);
-    if (project === projectRoot.value) engineOutput.value = result;
-    void dbAppendRuntimeLog(project, 'info', action, result.slice(0, 4000));
+    if (version !== engineVersion) return;
+    updateDevStatus(result);
+    const output = action === 'get_runtime_logs' ? result.logs ?? result.compactText : result.compactText;
+    engineOutput.value = output ?? '';
+    void dbAppendRuntimeLog(project, 'info', action, engineOutput.value.slice(0, 4000));
   } catch (err) {
     const msg = String(err);
     if (project === projectRoot.value) engineOutput.value = msg;
     void dbAppendRuntimeLog(project, 'error', action, msg);
-  } finally { engineBusy.value = false; }
+  } finally { if (project === projectRoot.value) engineBusy.value = false; }
 }
 
 const INTEGRATION_SWITCHES: Array<{ key: keyof typeof DEFAULT_AGENT_BUNDLE_OPTIONS; label: string; desc: string; tag: string }> = [
@@ -421,7 +443,7 @@ async function handlePickTopbarDir(): Promise<void> {
   localStorage.setItem('quiteer_last_project', picked.path);
   const existing = workspaces.value.find((w) => workspaceFolders(w).includes(picked.path!));
   if (existing) {
-    selectedWorkspaceId.value = existing.id;
+    selectedWorkspacePath.value = existing.path;
   } else {
     const ws: RegisteredWorkspace = {
       id: `ws-${Date.now().toString(36)}`,
@@ -431,7 +453,7 @@ async function handlePickTopbarDir(): Promise<void> {
       sources: [],
     };
     workspaces.value.unshift(ws);
-    selectedWorkspaceId.value = ws.id;
+    selectedWorkspacePath.value = ws.path;
     await persistWorkspaces();
   }
   await connectAndStart();
@@ -463,6 +485,7 @@ async function connectAndStart(): Promise<void> {
   }
   localStorage.setItem('quiteer_last_project', targetRoot);
   observingDaemon = true;
+  lintError.value = '';
   loading.value = true;
   errorMsg.value = null;
   try {
@@ -867,7 +890,7 @@ const workspaces = ref<RegisteredWorkspace[]>([]);
 const registryReady = ref(false);
 const registryError = ref('');
 let pendingRegistryRead: Promise<void> | null = null;
-const selectedWorkspaceId = ref('');
+const selectedWorkspacePath = ref('');
 const feishuSession = ref<FeishuSessionState>({ loggedIn: false });
 
 const fileLocks = ref<FileLockEntry[]>([]);
@@ -975,11 +998,11 @@ const sourceDraft = ref<WorkspaceSourceItem>({
 });
 
 const selectedWorkspace = computed(
-  () => workspaces.value.find((w) => w.id === selectedWorkspaceId.value) ?? workspaces.value[0],
+  () => workspaces.value.find((w) => w.path === selectedWorkspacePath.value) ?? workspaces.value[0],
 );
 const workspaceSelectItems = computed(() =>
   workspaces.value.map((ws) => ({
-    value: ws.id,
+    value: ws.path,
     label: `${ws.name} (${workspaceFolders(ws).length})`,
   })),
 );
@@ -993,13 +1016,17 @@ const activeFolderSelectItems = computed(() =>
 );
 const pluginWorkspaceSelectItems = computed(() =>
   workspaces.value.map((ws) => ({
-    value: ws.id,
+    value: ws.path,
     label: `${ws.name}${isWorkspaceActive(ws) ? ' (当前激活)' : ''}`,
   })),
 );
 const activeWorkspace = computed(() =>
   workspaces.value.find((w) => workspaceFolders(w).includes(projectRoot.value.trim())),
 );
+watch(selectedWorkspacePath, () => {
+  sourceFormOpen.value = false;
+  sourceSaveError.value = '';
+});
 const workspaceNameDraft = ref('');
 watch(
   selectedWorkspace,
@@ -1054,8 +1081,8 @@ async function readWorkspaces(): Promise<void> {
   catch (err) { registryError.value = String(err); return; }
   workspaces.value = saved;
   registryReady.value = true;
-  if (!saved.some(ws => ws.id === selectedWorkspaceId.value)) {
-    selectedWorkspaceId.value = saved.find(isWorkspaceActive)?.id ?? saved[0]?.id ?? '';
+  if (!saved.some(ws => ws.path === selectedWorkspacePath.value)) {
+    selectedWorkspacePath.value = saved.find(ws => ws.id === selectedWorkspacePath.value)?.path ?? saved.find(isWorkspaceActive)?.path ?? saved[0]?.path ?? '';
   }
   if (saved.length === 0) {
     projectRoot.value = '';
@@ -1074,7 +1101,7 @@ async function handlePickWorkspaceDir(): Promise<void> {
   if (!picked || picked.cancelled || !picked.path) return;
   const existing = workspaces.value.find((w) => workspaceFolders(w).includes(picked.path!));
   if (existing) {
-    selectedWorkspaceId.value = existing.id;
+    selectedWorkspacePath.value = existing.path;
     showToast(`目录已属于工作区「${existing.name}」，已为你选中`);
     return;
   }
@@ -1086,7 +1113,7 @@ async function handlePickWorkspaceDir(): Promise<void> {
     sources: [],
   };
   workspaces.value.unshift(ws);
-  selectedWorkspaceId.value = ws.id;
+  selectedWorkspacePath.value = ws.path;
   await persistWorkspaces();
   showToast(`已创建工作区：${ws.name}`);
 }
@@ -1166,14 +1193,16 @@ function handleRemoveWorkspaceFolder(folderPath: string): void {
   });
 }
 
-function switchTopbarWorkspace(wsId: string): void {
-  const ws = workspaces.value.find((w) => w.id === wsId);
+function switchTopbarWorkspace(path: string): void {
+  const ws = workspaces.value.find((w) => w.path === path);
   if (ws) activateWorkspace(ws);
 }
 
 function switchTopbarFolder(folderPath: string): void {
   if (!folderPath.trim()) return;
   projectRoot.value = folderPath;
+  const owner = workspaces.value.find(ws => workspaceFolders(ws).includes(folderPath));
+  if (owner) selectedWorkspacePath.value = owner.path;
   localStorage.setItem('quiteer_last_project', folderPath);
   void connectAndStart();
   void refreshTodos();
@@ -1183,24 +1212,23 @@ function switchTopbarFolder(folderPath: string): void {
 function activateWorkspace(ws: RegisteredWorkspace): void {
   projectRoot.value = ws.path;
   localStorage.setItem('quiteer_last_project', ws.path);
-  selectedWorkspaceId.value = ws.id;
+  selectedWorkspacePath.value = ws.path;
   showToast(`已切换当前激活工作区：${ws.name}`);
   void connectAndStart();
   void refreshTodos();
   void refreshShieldState();
 }
 
-async function handleDeleteWorkspace(id: string): Promise<void> {
-  const target = workspaces.value.find((w) => w.id === id);
+async function handleDeleteWorkspace(target: RegisteredWorkspace): Promise<void> {
   requestConfirm({
-    title: `移除工作区「${target?.name ?? id}」？`,
-    message: '仅移除工作区列表及已关联的外部链接配置，不会删除你电脑上的任何代码文件。',
+    title: `移除工作区「${target.name}」？`,
+    message: `移除目录 ${target.path} 的工作区登记及关联链接。宿主目录和待办将保留。`,
     confirmLabel: '确认移除',
     danger: true,
     onConfirm: async () => {
-      workspaces.value = workspaces.value.filter((w) => w.id !== id);
-      if (selectedWorkspaceId.value === id) {
-        selectedWorkspaceId.value = workspaces.value[0]?.id ?? '';
+      workspaces.value = workspaces.value.filter((w) => w.path !== target.path);
+      if (selectedWorkspacePath.value === target.path) {
+        selectedWorkspacePath.value = workspaces.value[0]?.path ?? '';
       }
       if (target && isWorkspaceActive(target)) {
         projectRoot.value = workspaces.value[0]?.path ?? '';
@@ -1426,6 +1454,7 @@ function switchTab(id: string, fromOverview = false): void {
   if (id !== 'overview' && !Object.hasOwn(pageDetails, id)) return;
   cameFromOverview.value = id !== 'overview' && fromOverview;
   activeTab.value = id;
+  if (id === 'shadow-engine') void refreshDevState();
   if (id === 'todos') void refreshTodos();
   if (id === 'cockpit') void refreshShieldState();
   if (id === 'workspaces') void initWorkspaces().then(() => refreshWorkspaceFoldersHealth(selectedWorkspace.value));
@@ -1459,7 +1488,7 @@ function remember<T>(key: string, model: Ref<T>, valid: (value: T) => boolean = 
 remember('activeTab', activeTab, value => value === 'overview' || Boolean(pageDetails[value]));
 remember('sidebarOpen', sidebarOpen);
 remember('activeAgent', activeAgent, id => agentGuides.value.some(guide => guide.id === id));
-remember('selectedWorkspace', selectedWorkspaceId);
+remember('selectedWorkspace', selectedWorkspacePath);
 remember('expandedGroups', expandedNavGroups, Array.isArray);
 remember('todoView', todoView, value => ['table','grid'].includes(value));
 remember('todoFilter', todoFilter);
@@ -1561,6 +1590,7 @@ async function pollLiveCockpit(): Promise<void> {
     if (target !== projectRoot.value) return;
     health.value = h;
     diagResult.value = result;
+    void refreshDevState();
     telemetry.value = tel;
     errorMsg.value = null;
     if (tel?.recentEvents?.length) {
@@ -1666,7 +1696,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
       </div>
       <div v-if="sidebarOpen" class="sidebar-settings">
         <SSelect v-if="workspaces.length"
-          :model-value="activeWorkspace?.id ?? ''" :items="workspaceSelectItems"
+          :model-value="activeWorkspace?.path ?? ''" :items="workspaceSelectItems"
           size="sm" placeholder="选择工作区" class="full-width"
           :trigger-props="{ 'aria-label': '选择工作区' }"
           @update:model-value="(val) => val && switchTopbarWorkspace(String(val))"
@@ -1791,12 +1821,12 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
             </div>
 
           </template>
-          <pre class="code-block">{{ diagResult?.compactText ?? '连接项目守护进程后，诊断结果将显示在这里。' }}</pre>
+          <pre class="code-block">{{ diagnosticNotice || diagResult?.compactText }}</pre>
         </SCard>
       </section>
 
       <section v-else-if="activeTab === 'shadow-engine'" class="page-content">
-        <SCard title="运行操作" title-as="h2">
+        <SCard title="运行操作" title-as="h2" :description="devStatus ? '开发服务 · ' + devStatus : undefined">
           <template #extra>
             <STag :color="health ? 'success' : 'accent'" size="sm" variant="soft">{{ health ? '守护进程已连接' : '守护进程未连接' }}</STag>
           </template>
@@ -1830,15 +1860,15 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               description="尚未添加本地工作区，点击右上角「+ 新建工作区」接入你的第一个真实项目"
             />
             <SList v-else-if="workspaces.length" size="sm" class="record-list workspace-list">
-              <SListItem v-for="ws in workspaces" :key="ws.id" class="workspace-row"
-                :data-selected="selectedWorkspace?.id === ws.id">
+              <SListItem v-for="ws in workspaces" :key="ws.path" class="workspace-row"
+                :data-selected="selectedWorkspace?.path === ws.path">
                 <div class="workspace-row-title">
                   <SButton
                     size="sm"
                     class="workspace-name"
                     variant="ghost"
-                    :aria-pressed="selectedWorkspace?.id === ws.id"
-                    @click="selectedWorkspaceId = ws.id"
+                    :aria-pressed="selectedWorkspace?.path === ws.path"
+                    @click="selectedWorkspacePath = ws.path"
                   >{{ ws.name }}</SButton>
                   <STag v-if="isWorkspaceActive(ws)" color="primary" variant="soft" size="sm">当前使用</STag>
                 </div>
@@ -1848,7 +1878,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
                 </div>
                 <div class="workspace-row-actions inline-group">
                   <SButton v-if="!isWorkspaceActive(ws)" variant="outline" size="sm" @click="activateWorkspace(ws)">设为当前</SButton>
-                  <SButton variant="ghost" size="sm" @click="handleDeleteWorkspace(ws.id)">移除</SButton>
+                  <SButton variant="ghost" size="sm" @click="handleDeleteWorkspace(ws)">移除</SButton>
                 </div>
               </SListItem>
             </SList>
@@ -1998,7 +2028,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               </div>
               <SSelect
                 v-if="workspaces.length > 0"
-                v-model="selectedWorkspaceId"
+                v-model="selectedWorkspacePath"
                 :items="pluginWorkspaceSelectItems"
                 size="sm"
                 class="search-field"

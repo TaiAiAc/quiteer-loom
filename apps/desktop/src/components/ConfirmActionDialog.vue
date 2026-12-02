@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { watch } from 'vue';
 import { SButton, SDialog } from '@vean/ui';
 
 export interface ConfirmationRequest {
@@ -10,7 +11,18 @@ export interface ConfirmationRequest {
   onConfirm: () => void | Promise<void>;
 }
 
-defineProps<{ request: ConfirmationRequest | null }>();
+const props = defineProps<{ request: ConfirmationRequest | null }>();
+let opener: HTMLElement | null = null;
+watch(() => props.request, open => {
+  if (open && document.activeElement instanceof HTMLElement) opener = document.activeElement;
+}, { flush: 'sync' });
+function restoreOpener(event: Event) {
+  if (opener?.isConnected) {
+    event.preventDefault();
+    opener.focus();
+  }
+}
+
 
 const emit = defineEmits<{
   cancel: [];
@@ -20,6 +32,7 @@ const emit = defineEmits<{
 
 <template>
   <SDialog
+    @close-auto-focus="restoreOpener"
     :open="Boolean(request)"
     :title="request?.title"
     :description="request?.message"

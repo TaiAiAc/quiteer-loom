@@ -78,7 +78,7 @@ export async function historyRequest(request: Request) {
       }
       // Sources have a project-level store. Preserve the legacy copy while editing registry metadata.
       const stripMirror = (list: WorkspaceItem[]) => list.map(ws => {
-        const old = current.find(item => item.id === ws.id);
+        const old = current.find(item => item.path === ws.path);
         if (!old || !fs.existsSync(path.join(new ShadowWorkspace(ws.path).paths.rootDir, 'sources.json'))) return ws;
         const { sources: _sources, ...metadata } = ws;
         return Object.hasOwn(old, 'sources') ? { ...metadata, sources: old.sources } : metadata;
@@ -141,7 +141,10 @@ export async function cliWorkspaces(args: string[]) {
   if (action === 'list') return console.log(JSON.stringify(hydratedRegistry(data)));
   if (!target) throw new Error('请指定工作区编号或目录。');
   const root = projectContext(target).project;
-  const existing = data.find(item => item.id === target || path.relative(item.path, root) === '');
+  const matches = data.filter(item => item.id === target);
+  const byPath = data.find(item => path.relative(item.path, root) === '');
+  if (!byPath && matches.length > 1) throw new Error('多个工作区具有相同编号，请使用完整目录路径。');
+  const existing = byPath ?? matches[0];
   if (action === 'add') {
     if (!existing) {
       const ws = { id: 'ws-' + randomUUID(), name: name || path.basename(root), path: root, folders: [root], sources: [] };

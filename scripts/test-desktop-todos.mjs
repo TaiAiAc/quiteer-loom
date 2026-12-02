@@ -103,38 +103,50 @@ test('desktop todo form and project isolation', async t => {
   async function openTodos() {
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
-    await page.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: '工作区', exact: true }).click();
-    await page.getByRole('button', { name: '待办', exact: true }).click();
     await page.exposeFunction('invokeTodo', invokeTodo);
     await page.route('**/__qa_asset__?*', async route => {
       const file = new URL(route.request().url()).searchParams.get('file');
       if (!previewFiles.has(file)) return route.abort();
       return route.fulfill({ path: file });
     });
-    await page.evaluate(() => {
+    await page.addInitScript(({ a, b }) => {
       window.todoListsReturned = [];
       window.todoCreatesReturned = [];
+      const callbacks = [];
+      const events = new Map();
+      let navigation = ['todos', a];
+      window.selectProject = async project => {
+        navigation = ['todos', project];
+        await events.get('tray://navigate')?.();
+      };
       window.__TAURI_INTERNALS__ = {
+        transformCallback(fn) { callbacks.push(fn); return callbacks.length - 1; },
         convertFileSrc: path => '/__qa_asset__?file=' + encodeURIComponent(path),
         async invoke(command, args) {
+          if (command === 'plugin:event|listen') { events.set(args.event, callbacks[args.handler]); return args.handler; }
+          if (command === 'take_main_navigation') { const next = navigation; navigation = null; return next; }
+          if (command === 'read_workspaces_registry') return JSON.stringify([a,b].map(p => ({ id:p, name:p, path:p, sources:[] })));
+          if (command === 'list_installed_skills') return '[]';
+          if (!['query_todos', 'create_todo', 'edit_todo', 'remove_todo'].includes(command)) return '{}';
           const reply = await window.invokeTodo(command, args);
           if (command === 'query_todos') window.todoListsReturned.push(args.projectRoot);
           if (command === 'create_todo') window.todoCreatesReturned.push(args.title);
           return reply;
         },
       };
-    });
+    }, { a, b });
+    await page.goto(server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' });
+    await page.getByText('+ 新增待办', { exact: true }).waitFor();
     return page;
   }
   const page = await openTodos();
   const button = name => page.getByRole('button', { name, exact: true });
-  const projectInput = page.locator('.topbar input');
-  const title = page.locator('.todo-modal-title-input');
+  const selectProject = (page, project) => page.evaluate(p => window.selectProject(p), project);
+  const title = page.locator('#todo-title');
   const modal = page.getByRole('dialog');
-  const row = label => page.locator('.todo-row').filter({ hasText: label });
-  const save = () => modal.locator('.btn-primary').click();
-  await projectInput.fill(a);
+  const row = label => page.locator('.todo-grid > *, .todo-table tbody tr').filter({ hasText: label });
+  const save = () => modal.getByRole('button', { name: /^(创建待办|保存修改)$/ }).click();
+  await selectProject(page, a);
 
   await t.test('offline and rejected saves preserve rich draft, then retry commits once', async () => {
     await button('+ 新增待办').click();
@@ -144,7 +156,7 @@ test('desktop todo form and project isolation', async t => {
       name: 'test.png', mimeType: 'image/png',
       buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6sZsAAAAASUVORK5CYII=', 'base64'),
     });
-    await modal.locator('.att-thumb img').waitFor();
+    await modal.locator('.attachment-preview img').waitFor();
     await daemons.get(a).stop();
     await save();
     await modal.getByRole('alert').waitFor();
@@ -153,7 +165,7 @@ test('desktop todo form and project isolation', async t => {
     await button('继续草稿').click();
     assert.equal(await title.inputValue(), 'A original');
     assert.equal(await modal.locator('[contenteditable=true]').innerText(), 'draft body');
-    assert.equal(await modal.locator('.att-thumb img').count(), 1);
+    assert.equal(await modal.locator('.attachment-preview img').count(), 1);
 
     await start(a);
     beforeWrite = () => JSON.stringify({ ok: false, error: { message: 'disk full' } });
@@ -181,7 +193,7 @@ test('desktop todo form and project isolation', async t => {
 
   await t.test('confirmation and editor trap keyboard focus and restore it on Escape', async () => {
     const control = await ipc(a, 'add_todo', { title: 'keyboard control' });
-    await button('待办').click();
+    await selectProject(page, a);
     const remove = row('keyboard control').getByRole('button', { name: '删除' });
     const before = await items(a);
     await remove.click();
@@ -194,7 +206,7 @@ test('desktop todo form and project isolation', async t => {
     }
     await page.keyboard.press('Escape');
     await confirm.waitFor({ state: 'hidden' });
-    assert.ok(await focused(remove));
+    await page.waitForFunction(el => el === document.activeElement, await remove.elementHandle());
     assert.deepEqual(await items(a), before);
     await remove.click();
     await page.keyboard.press('Space'); // default action is Cancel
@@ -209,10 +221,12 @@ test('desktop todo form and project isolation', async t => {
     assert.ok(await modal.evaluate(el => el.contains(document.activeElement)));
     await page.keyboard.press('Escape');
     await modal.waitFor({ state: 'hidden' });
-    assert.ok(await focused(create));
+    await page.waitForFunction(el => el === document.activeElement, await create.elementHandle());
     await button('继续草稿').click();
     assert.equal(await title.inputValue(), 'keyboard draft');
     await button('清空草稿').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '清空草稿' }).click();
+    await page.getByRole('alertdialog').waitFor({ state: 'hidden' });
     await page.keyboard.press('Escape');
     assert.deepEqual(await items(a), before);
     await ipc(a, 'delete_todo', { id: control.id });
@@ -225,16 +239,16 @@ test('desktop todo form and project isolation', async t => {
     afterList = project => {
       if (project === b) { started.release(); return release.wait(); }
     };
-    await projectInput.fill(b);
+    await selectProject(page, b);
     await started.wait();
-    await projectInput.fill(a);
+    await selectProject(page, a);
     await row('A original').waitFor();
     release.release();
     afterList = undefined;
     await page.waitForFunction(project => window.todoListsReturned.includes(project), b);
     assert.equal(await row('B original').count(), 0);
 
-    await projectInput.fill(b);
+    await selectProject(page, b);
     await row('B original').getByRole('button', { name: '编辑' }).click();
     await title.fill('B changed');
     await daemons.get(b).stop();
@@ -250,11 +264,8 @@ test('desktop todo form and project isolation', async t => {
 
     await row('B changed').getByRole('button', { name: '删除' }).click();
     // Dispatch a path change while the confirmation overlay is open.
-    await projectInput.evaluate((input, value) => {
-      input.value = value;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }, a);
-    await button('确认删除').click();
+    await selectProject(page, a);
+    await page.getByRole('alertdialog').waitFor({ state: 'hidden' });
     await row('A original').waitFor();
     assert.equal((await items(b))[0].title, 'B changed');
     assert.equal((await items(a))[0].title, 'A original');
@@ -288,9 +299,9 @@ test('desktop todo form and project isolation', async t => {
     await row('A original').getByRole('button', { name: '编辑' }).click();
     await modal.locator('[contenteditable=true]').fill('unsaved local changes');
     const other = await openTodos();
-    await other.locator('.topbar input').fill(a);
-    await other.locator('.todo-row').filter({ hasText: 'A original' }).getByRole('button', { name: '编辑' }).click();
-    await other.locator('.todo-modal-title-input').fill('external edit');
+    await selectProject(other, a);
+    await other.locator('.todo-grid > *, .todo-table tbody tr').filter({ hasText: 'A original' }).getByRole('button', { name: '编辑' }).click();
+    await other.locator('#todo-title').fill('external edit');
     await other.getByRole('button', { name: '保存修改', exact: true }).click();
     await other.getByRole('dialog').waitFor({ state: 'hidden' });
     await other.close();
@@ -306,27 +317,26 @@ test('desktop todo form and project isolation', async t => {
     await modal.getByText(/already deleted/).waitFor();
     assert.equal(await modal.locator('[contenteditable=true]').innerText(), 'unsaved local changes');
     assert.ok(!(await items(a)).some(item => item.id === 'T-01'));
-    await button('ESC 关闭').click();
+    await page.keyboard.press('Escape');
     assert.equal(await row('external edit').count(), 0);
   });
   await t.test('clearing a saved body survives reload without changing status or attachment', async () => {
     const todo = await ipc(a, 'add_todo', { title: 'clear body', note: 'first\nsecond',
       contentHtml: '<p>first</p><p>second</p>', attachments: [{ name: 'saved.png', dataBase64: 'AQID' }] });
     await ipc(a, 'update_todo_status', { id: todo.id, status: 'done' });
-    await button('待办').click();
+    await selectProject(page, a);
     await row('clear body').getByRole('button', { name: '编辑' }).click();
     await modal.locator('[contenteditable=true]').fill('');
     await save();
     await modal.waitFor({ state: 'hidden' });
-    await button('工作区配置').click();
-    await button('待办').click();
+    await selectProject(page, a);
     const [saved] = (await items(a)).filter(item => item.id === todo.id);
     assert.equal(saved.status, 'done');
     assert.deepEqual(saved.attachments, todo.attachments);
     assert.ok(!saved.note && !saved.contentHtml);
     await row('clear body').getByRole('button', { name: '编辑' }).click();
     assert.equal((await modal.locator('[contenteditable=true]').innerText()).trim(), '');
-    await button('ESC 关闭').click();
+    await page.keyboard.press('Escape');
   });
 
   await t.test('uploaded image reopens from cache in the list and editor after source rename and title edit', async () => {
@@ -347,26 +357,27 @@ test('desktop todo form and project isolation', async t => {
 
     const other = await openTodos();
     try {
-      await other.locator('.topbar input').fill(a);
-      const saved = other.locator('.todo-row').filter({ hasText: 'saved file image' });
+      await selectProject(other, a);
+      const saved = other.locator('.todo-grid > *, .todo-table tbody tr').filter({ hasText: 'saved file image' });
       const preview = async container => {
         await container.getByRole('button', { name: '预览 本地图.png' }).click();
         const lightbox = other.getByRole('dialog', { name: '预览截图' });
         assert.equal(await lightbox.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 1);
-        await lightbox.getByRole('button', { name: '关闭预览' }).click();
+        await other.keyboard.press('Escape');
+        await lightbox.waitFor({ state: 'hidden' });
       };
       await preview(saved);
       await saved.getByRole('button', { name: '编辑' }).click();
-      const editor = other.getByRole('dialog', { name: '编辑待办' });
+      const editor = other.getByRole('dialog', { name: /^编辑 T-/ });
       await preview(editor);
-      await other.locator('.todo-modal-title-input').fill('renamed file image');
+      await other.locator('#todo-title').fill('renamed file image');
       await editor.getByRole('button', { name: '保存修改', exact: true }).click();
       await editor.waitFor({ state: 'hidden' });
       const renamed = (await items(a)).find(t => t.id === stored.id);
       assert.equal(renamed.title, 'renamed file image');
       assert.deepEqual(renamed.attachments, stored.attachments);
       assert.deepEqual(await readFile(renamed.attachments[0].path), image);
-      await preview(other.locator('.todo-row').filter({ hasText: renamed.title }));
+      await preview(other.locator('.todo-grid > *, .todo-table tbody tr').filter({ hasText: renamed.title }));
     } finally { await other.close(); }
   });
 
@@ -394,8 +405,8 @@ test('desktop todo form and project isolation', async t => {
       assert.doesNotMatch(persisted.contentHtml, /blob:/);
       const other = await openTodos();
       try {
-        await other.locator('.topbar input').fill(a);
-        const saved = other.locator('.todo-row').filter({ hasText: label });
+        await selectProject(other, a);
+        const saved = other.locator('.todo-grid > *, .todo-table tbody tr').filter({ hasText: label });
         assert.equal(await saved.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 1);
         if (note) assert.match(await saved.innerText(), /caption/);
       } finally { await other.close(); }
@@ -412,7 +423,7 @@ test('desktop todo form and project isolation', async t => {
       el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
     });
     await modal.getByRole('alert').filter({ hasText: '正文图片无法保存' }).waitFor();
-    assert.ok(await modal.locator('.btn-primary').isDisabled());
+    assert.ok(await modal.getByRole('button', { name: /^(创建待办|保存修改)$/ }).isDisabled());
     assert.ok(!(await items(a)).some(item => item.title === 'unreadable clipboard image'));
     await body.fill('recovered');
     await save();
@@ -425,7 +436,7 @@ test('desktop todo form and project isolation', async t => {
     const input = modal.locator('input[type=file]');
     const picture = { name: 'one.png', mimeType: 'image/png', buffer: Buffer.alloc(812 * 1024, 1) };
     await input.setInputFiles(picture);
-    await modal.locator('.att-thumb img').first().waitFor();
+    await modal.locator('.attachment-item').first().waitFor();
     const key = 'quiteer-loom:todo-draft:' + a;
     const original = await page.evaluate(key => {
       const saved = localStorage.getItem(key);
@@ -434,24 +445,26 @@ test('desktop todo form and project isolation', async t => {
     }, key);
     try {
       await input.setInputFiles({ ...picture, name: 'two.png', buffer: Buffer.alloc(812 * 1024, 2) });
-      await modal.locator('.att-thumb img').nth(1).waitFor();
+      await modal.locator('.attachment-item').nth(1).waitFor();
       await title.fill('new version');
       await button('存为草稿').click();
       await modal.getByRole('alert').filter({ hasText: '本次草稿未保存' }).waitFor();
       assert.equal(await title.inputValue(), 'new version');
-      assert.equal(await modal.locator('.att-thumb img').count(), 2);
+      assert.equal(await modal.locator('.attachment-item').count(), 2);
       assert.equal(await page.evaluate(key => localStorage.getItem(key), key), original);
     } finally { await page.evaluate(() => localStorage.removeItem('quota-fixture')); }
     await button('存为草稿').click();
     await button('继续草稿').click();
     assert.equal(await title.inputValue(), 'new version');
-    assert.equal(await modal.locator('.att-thumb img').count(), 2);
+    assert.equal(await modal.locator('.attachment-item').count(), 2);
     await button('清空草稿').click();
-    await button('ESC 关闭').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '清空草稿' }).click();
+    await page.getByRole('alertdialog').waitFor({ state: 'hidden' });
+    await page.keyboard.press('Escape');
   });
 
   await t.test('lost create confirmation can be retried from the restored draft after daemon restart', async () => {
-    await projectInput.fill(a);
+    await selectProject(page, a);
     await button('+ 新增待办').click();
     await title.fill('lost acknowledgement');
     afterWrite = reply => {
@@ -496,10 +509,7 @@ test('desktop todo form and project isolation', async t => {
     try {
       await save();
       await committed.wait();
-      await projectInput.evaluate((input, project) => {
-        input.value = project;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      }, b);
+      await selectProject(page, b);
       await modal.waitFor({ state: 'hidden' });
       await button('+ 新增待办').click();
       await title.fill('keep this B draft');
@@ -512,11 +522,13 @@ test('desktop todo form and project isolation', async t => {
       await button('继续草稿').click();
       assert.equal(await title.inputValue(), 'keep this B draft');
       await button('清空草稿').click();
-      await button('ESC 关闭').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '清空草稿' }).click();
+    await page.getByRole('alertdialog').waitFor({ state: 'hidden' });
+      await page.keyboard.press('Escape');
     } finally {
       deliver.release();
       afterWrite = undefined;
-      await projectInput.fill(a);
+      await selectProject(page, a);
     }
   });
 
@@ -526,7 +538,7 @@ test('desktop todo form and project isolation', async t => {
     const broken = original.subarray(0, original.length >> 1);
     try {
       await writeFile(file, broken);
-      await button('待办').click();
+      await selectProject(page, a);
       await page.getByRole('alert').filter({ hasText: '原文件已保留' }).waitFor();
       assert.equal(await page.getByText(/当前筛选条件下暂无待办/).count(), 0);
       await button('+ 新增待办').click();
@@ -539,68 +551,57 @@ test('desktop todo form and project isolation', async t => {
     } finally { await writeFile(file, original); }
   });
 
-  await t.test('both directory entries and typed project switches select the correct link storage', async () => {
+  await t.test('workspace selection keeps links and removal scoped to the selected directory', async () => {
     const workspacePage = await browser.newPage();
-    workspacePage.setDefaultTimeout(6000);
-    await workspacePage.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle' });
-    let registry = '[]';
+    let registry = [];
+    let picked = a;
     await workspacePage.exposeFunction('workspaceInvoke', async (cmd, args = {}) => {
-      const project = args.projectRoot;
-      const methods = { query_daemon_health: 'health', query_diagnostics: 'get_diagnostics',
-        query_telemetry: 'get_telemetry', query_todos: 'list_todos' };
-      if (cmd in methods) return JSON.stringify({ ok: true, result: await ipc(project, methods[cmd], { caller: 'desktop' }) });
-      if (cmd === 'write_workspaces_registry') { registry = args.jsonStr; return '{}'; }
-      if (cmd === 'read_workspaces_registry') return registry;
-      if (cmd === 'validate_workspace_directory') {
-        assert.ok([a, b].includes(args.path));
-        return JSON.stringify({ path: args.path, name: path.basename(args.path) });
+      if (cmd === 'pick_workspace_directory') return JSON.stringify({path: picked, name: path.basename(picked)});
+      if (cmd === 'read_workspaces_registry') return JSON.stringify(registry);
+      if (cmd === 'write_workspaces_registry') { registry = JSON.parse(args.jsonStr); return args.jsonStr; }
+      if (cmd === 'save_workspace_source') {
+        const reply = await nativeReply(daemons.get(args.projectRoot).workspace.paths.socketPath, 'save_source', JSON.parse(args.sourceJson));
+        registry.find(ws => ws.path === args.projectRoot).sources = JSON.parse(reply).result;
+        return reply;
       }
-      if (cmd === 'save_workspace_source') return nativeReply(daemons.get(project).workspace.paths.socketPath,
-        'save_source', JSON.parse(args.sourceJson));
+      if (cmd === 'list_installed_skills') return '[]';
+      if (cmd === 'take_main_navigation') return null;
       return '{}';
     });
-    await workspacePage.evaluate(() => { window.__TAURI_INTERNALS__ = { invoke: window.workspaceInvoke }; });
-    const click = name => workspacePage.getByRole('button', { name, exact: true }).click();
-    await click('选择目录');
-    await workspacePage.getByLabel('完整目录路径').fill(a);
-    await workspacePage.getByLabel('完整目录路径').press('Enter');
-    await click('工作区');
-    await workspacePage.getByText('A · 外部链接 (0)').waitFor();
-    await click('+ 选择目录');
-    await workspacePage.getByLabel('完整目录路径').fill(a);
-    await click('选择此目录');
-    await click('+ 添加链接');
-    await workspacePage.getByPlaceholder(/链接名称/).fill('A draft');
-    const input = workspacePage.locator('.topbar input');
-    await input.fill(b);
-    await input.press('Enter');
-    await workspacePage.getByText('B · 外部链接 (0)').waitFor();
-    assert.equal(await workspacePage.getByPlaceholder(/链接名称/).count(), 0);
-    assert.match(await workspacePage.locator('.task-row.active').innerText(), /当前激活/);
-    await click('+ 添加链接');
-    await workspacePage.getByPlaceholder(/链接名称/).fill('橙子测试');
-    await workspacePage.getByPlaceholder(/完整链接/).fill('https://example.invalid/orange');
-    await click('保存链接');
-    await workspacePage.getByText('已保存到工作区「B」：橙子测试').waitFor();
-    assert.deepEqual(await ipc(a, 'list_sources', {}).then(result => result.sources ?? result), []);
+    await workspacePage.addInitScript(() => { window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: window.workspaceInvoke }; });
+    await workspacePage.goto(server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' });
+    await workspacePage.getByRole('button', { name: '新建工作区' }).click();
+    await workspacePage.getByText('工作区', { exact: true }).first().click();
+    await workspacePage.getByText('工作区配置', { exact: true }).first().click();
+    picked = b;
+    await workspacePage.getByRole('button', { name: /新建工作区/ }).click();
+    assert.deepEqual(registry.map(ws => ws.path), [b,a]);
+    await workspacePage.getByText('接入', { exact:true }).first().click();
+    await workspacePage.getByText('插件与任务包', { exact:true }).first().click();
+    await workspacePage.getByRole('button', { name: /添加链接/ }).click();
+    const form = workspacePage.getByRole('dialog');
+    await form.getByLabel('名称').fill('橙子测试');
+    await form.getByPlaceholder(/完整链接/).fill('https://example.invalid/orange');
+    await form.getByRole('button', { name: '保存链接' }).click();
+    await form.waitFor({ state:'hidden' });
+    assert.deepEqual(await ipc(a, 'list_sources', {}).then(r => r.sources ?? r), []);
     const file = path.join(daemons.get(b).workspace.paths.rootDir, 'sources.json');
-    assert.equal(JSON.parse(await readFile(file, 'utf8'))[0].label, '橙子测试');
-    assert.deepEqual(JSON.parse(registry).map(ws => [ws.path, ws.sources.length]), [[b, 1], [a, 0]]);
-    registry = JSON.stringify(JSON.parse(registry).map(ws => ({ ...ws, id: 'ws-legacy' })));
-    await click('待办');
-    await click('工作区配置');
-    const bCard = workspacePage.locator('.task-row').filter({ hasText: b });
-    await bCard.getByRole('button', { name: '移除' }).click();
+    assert.equal(JSON.parse(await readFile(file,'utf8'))[0].label, '橙子测试');
+    assert.deepEqual(registry.map(ws => [ws.path,ws.sources.length]), [[b,1],[a,0]]);
+    registry.forEach(ws => { ws.id = 'ws-legacy'; });
+    await workspacePage.getByText('工作区', {exact:true}).first().click();
+    await workspacePage.getByText('工作区配置', {exact:true}).first().click();
+    const remove = workspacePage.locator('.workspace-row').filter({hasText:b}).getByRole('button',{name:'移除'});
+    await remove.click();
     const confirm = workspacePage.getByRole('alertdialog');
     await confirm.getByText('移除工作区「B」？').waitFor();
     assert.ok((await confirm.innerText()).includes(b));
-    await confirm.getByRole('button', { name: '取消' }).click();
-    assert.equal(JSON.parse(registry).length, 2);
-    await bCard.getByRole('button', { name: '移除' }).click();
-    await confirm.getByRole('button', { name: '确认移除' }).click();
-    await workspacePage.getByText('A · 外部链接 (0)').waitFor();
-    assert.deepEqual(JSON.parse(registry).map(ws => [ws.path, ws.id]), [[a, 'ws-legacy']]);
-    assert.equal(await input.inputValue(), a);
+    await confirm.getByRole('button',{name:'取消'}).click();
+    assert.equal(registry.length,2);
+    await remove.click();
+    await confirm.getByRole('button',{name:'确认移除'}).click();
+    await workspacePage.locator('.workspace-row').filter({hasText:b}).waitFor({ state:'hidden' });
+    assert.deepEqual(registry.map(ws => [ws.path,ws.id]), [[a,'ws-legacy']]);
     await workspacePage.close();
   });
   for (const project of [a, b]) assert.deepEqual(await readdir(project), []);

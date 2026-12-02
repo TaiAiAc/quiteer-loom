@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { listHistory, previewRestore, projectContext, readDocument, removeHistory, restoreHistory, saveDocument } from '../runtime/operation-history.mjs';
-import { addWorkspaceTodo, deleteWorkspaceTodo, listWorkspaceTodos } from '../src/tools/todos.js';
+import { addWorkspaceTodo, deleteWorkspaceTodo, editWorkspaceTodo, listWorkspaceTodos } from '../src/tools/todos.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 import { previewRecord, writeTrackedRecord } from '../../plugins/feishu-tables/src/record-history.mjs';
 import { getTaskPacket, manageTaskVersion } from '../src/tools/task-packet.js';
@@ -115,4 +115,19 @@ test('manual removal and automatic pruning restore immutable revisions with lega
   assert.equal(getTaskPacket(ws, 'legacy')?.versions.find(v => v.version === 4)?.pinned, true);
   assert.equal(pull('fifth').version, 5);
   assert.equal(restoreHistory(ctx, second.id, true, previewRestore(ctx, second.id).token).restored, false);
+});
+
+test('restoring a todo edit preserves creation receipts and invalidates open editors', t => {
+  const { ws, ctx } = workspace(t);
+  const input = { title: 'before', creationKey: 'c'.repeat(32) };
+  const created = addWorkspaceTodo(ws, input);
+  const changed = editWorkspaceTodo(ws, { id: created.id, title: 'after', expectedRevision: 0 });
+  const edit = listHistory(ctx).find(entry => entry.action === '编辑待办')!;
+  restoreHistory(ctx, edit.id, true, previewRestore(ctx, edit.id).token);
+  const retried = addWorkspaceTodo(ws, input);
+  assert.equal(retried.id, created.id);
+  assert.equal(retried.title, 'before');
+  assert.ok(retried.revision! > changed.revision!);
+  assert.throws(() => editWorkspaceTodo(ws, { id: created.id, title: 'stale', expectedRevision: changed.revision }), /已被其他操作更新/);
+  assert.equal(listWorkspaceTodos(ws).length, 1);
 });

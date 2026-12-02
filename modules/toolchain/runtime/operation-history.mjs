@@ -83,7 +83,7 @@ function rows(kind, doc) {
 function keyed(kind, items) {
   const result = new Map();
   for (const [index, item] of items.entries()) {
-    const id = kind === 'sources' ? item?.alias : item?.id;
+    const id = kind === 'sources' ? item?.alias : kind === 'workspaces' ? item?.path : item?.id;
     if (typeof id !== 'string' || !id || result.has(id)) throw new Error('本地数据包含缺失或重复的编号。');
     result.set(id, { item, index });
   }
@@ -176,7 +176,9 @@ function restoration(ctx, entry) {
   const scope = { ...ctx, project: entry.project };
   const current = readDocument(scope, entry.kind);
   const existing = keyed(entry.kind, rows(entry.kind, current));
-  const changes = entry.changes.map(c => ({ id: c.id, before: existing.get(c.id) ?? null, after: c.before }));
+  // Older journals keyed workspace changes by id. Recover the path from the stored row.
+  const original = entry.kind === 'workspaces' ? entry.changes.map(c => ({ ...c, id: c.after?.item.path ?? c.before?.item.path ?? c.id })) : entry.changes;
+  const changes = original.map(c => ({ id: c.id, before: existing.get(c.id) ?? null, after: c.before }));
   if (entry.kind === 'todos') {
     for (const change of changes) {
       if (change.after) change.after = { ...change.after, item: { ...change.after.item,
@@ -184,7 +186,7 @@ function restoration(ctx, entry) {
     }
   }
   const token = hash(JSON.stringify(changes.map(c => [c.id, c.before])));
-  const conflicts = entry.changes.filter(c => !isDeepStrictEqual(existing.get(c.id)?.item, c.after?.item)).length;
+  const conflicts = original.filter(c => !isDeepStrictEqual(existing.get(c.id)?.item, c.after?.item)).length;
   return { scope, current, changes, token, conflicts };
 }
 export function previewRestore(ctx, id) {

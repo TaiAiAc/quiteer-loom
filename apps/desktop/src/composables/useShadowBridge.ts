@@ -94,7 +94,7 @@ export async function listenTrayEvents(handlers: {
     const un2 = await listen('tray://quick-snapshot', () => handlers.onQuickSnapshot());
     const navigate = async () => {
       const target = await invoke<[string | null, string | null] | null>('take_main_navigation');
-      if (target) handlers.onNavigate(...target);
+      if (Array.isArray(target) && target.length === 2) handlers.onNavigate(...target);
     };
     const un3 = await listen('tray://navigate', navigate);
     await navigate();
