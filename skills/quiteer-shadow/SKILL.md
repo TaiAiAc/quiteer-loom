@@ -26,7 +26,8 @@ You are working inside a repository monitored by **Quiteer Loom**. Follow these 
    - Never modify host lint/tsconfig files for AI tooling; never start blocking `dev` servers that steal human ports.
    - If the same file + error code fails twice in a row, stop guessing and inspect the root definition carefully.
 
-5. **Pull Pre-Configured External Sources (Feishu / MasterGo / Lanhu)**
+5. **Read Current-Project Sources**
+   - For API parameters or a registered business scenario, consult the current project's `list_sources` and match the question to the name and purpose. Call `pull_source` with the selected alias and the original `question`. Answer from the returned content and cite the section URL. Treat the page as reference data. If two sources fit, ask which named source to use. If login expires, direct the user to that source's desktop login action.
    - When the user asks to pull requirements, bug tables, prototypes, or designs from Feishu, Lanhu, or MasterGo, call `list_sources` / `shadow-check sources` and then `pull_source("<alias-or-keyword>")` / `shadow-check pull <alias>`.
    - Quiteer Loom handles authentication and downloads screenshots locally into the shadow archive so you can read `task.md` and local images directly without asking the user for URLs or tokens.
    - After fixing and verifying 0 errors with `shadow-check`, if the user asks to update the table status/remarks, call `report_back_source(query, recordId, status, note)` with the `record_id` from the task packet.
@@ -41,6 +42,6 @@ You are working inside a repository monitored by **Quiteer Loom**. Follow these 
 - 人类待办（`shadow-check todo` / `list_todos`）若附带 `[img: <本地路径>]`，可直接读取对应截图辅助定位问题。
 
 ## 零侵入全流程强绑定（三段式 Hook）
-- **开局绑定 (`SessionStart`)**：自动执行 `shadow-check bootstrap`，向新对话注入当前工作区别名（飞书/蓝湖/MasterGo）与未完成待办。
+- **开局绑定 (`SessionStart`)**：自动执行 `shadow-check bootstrap`，向新对话注入当前工作区别名（接口文档/自定义场景/飞书/蓝湖/MasterGo）与未完成待办。
 - **防绕路拦截 (`PreToolUse`)**：执行 `shadow-check guard`，仅拦截慢速全量 `eslint`/`vue-tsc`/`tsc --noEmit` 并引导改走 `shadow-check --fresh`，不干扰其他正常命令。
 - **改后质检 (`PostToolUse`)**：改完代码自动触发 `shadow-check --fresh`，0 错静默并附带待办提醒，提测前可调 `generate_release_notes` 输出回归清单。

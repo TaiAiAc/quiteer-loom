@@ -8,9 +8,12 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
+import { documentUrl, relevance } from './document-reader.js';
+import { documentSession, readSourceDocument, type LoginAction } from './document-session.js';
+
 const execFileAsync = promisify(execFile);
 
-export type ExternalSourceKind = 'feishu-table' | 'mastergo' | 'lanhu' | 'custom';
+export type ExternalSourceKind = 'feishu-table' | 'mastergo' | 'lanhu' | 'custom' | 'api-doc' | 'scenario';
 
 export interface ConfiguredDataSource {
   /** 短别名，如 feishu-bugs / mastergo-ui / lanhu-prd */
@@ -26,6 +29,42 @@ export interface ConfiguredDataSource {
   releaseVersion: string;
   /** 可选自定义任务包 ID，默认使用 alias 大写 */
   taskId?: string;
+  purpose?: string;
+}
+
+export function isDocumentSource(source: ConfiguredDataSource): boolean {
+  return source.kind === 'api-doc' || source.kind === 'scenario';
+}
+
+export async function manageDocumentLogin(workspace: ShadowWorkspace, alias: string, action: LoginAction) {
+  const source = listConfiguredSources(workspace).find(s => s.alias === alias);
+  if (!source || !isDocumentSource(source)) throw new Error('请选择当前项目已登记的文档来源。');
+  return { compactText: await documentSession(workspace, source.url, action) };
+}
+
+function resolveSource(sources: ConfiguredDataSource[], query: string): ConfiguredDataSource {
+  const q = query.trim().toLowerCase();
+  if (!q) throw new Error('请指定要查询的来源或用途。');
+  const exact = sources.find(s => s.alias.toLowerCase() === q);
+  if (exact) return exact;
+  const kinds: [ExternalSourceKind, RegExp][] = [
+    ['api-doc', /接口文档|接口|参数|要传什么|api-doc|\b(?:api|openapi|swagger)\b/i],
+    ['scenario', /自定义场景|场景|scenario/i],
+    ['feishu-table', /飞书|feishu/i], ['lanhu', /蓝湖|lanhu/i], ['mastergo', /mastergo/i],
+  ];
+  const hinted = kinds.filter(([, keyword]) => keyword.test(q)).map(([kind]) => kind);
+  const topic = q.replace(/接口文档|接口|参数|自定义场景|场景|api-doc|\b(?:api|openapi|swagger)\b|查一下|查询|需要|哪些|要传什么/gi, ' ').trim();
+  const candidates = sources.map(source => {
+    const name = [source.alias, source.label, source.purpose || ''].join(' ').toLowerCase();
+    if (hinted.length && !hinted.includes(source.kind)) return { source, score: 0 };
+    const score = relevance(topic, name) +
+      (topic && name.includes(topic) ? 10 : 0) + (hinted.includes(source.kind) || source.kind === q ? 1 : 0);
+    return { source, score };
+  }).filter(c => c.score > 0).sort((a, b) => b.score - a.score);
+  if (!candidates.length) throw new Error('未找到匹配的来源。当前项目可用别名：' + (sources.map(s => s.alias).join(', ') || '暂无'));
+  const best = candidates.filter(c => c.score === candidates[0].score);
+  if (best.length > 1) throw new Error('请确认要查哪份来源：' + best.map(c => c.source.label + ' (' + c.source.alias + ')').join('、'));
+  return best[0].source;
 }
 
 export function resolvePluginDir(pluginId: string): string | null {
@@ -68,6 +107,7 @@ export function saveConfiguredSource(
   input: ConfiguredDataSource & { previousAlias?: string; caller?: string },
 ): ConfiguredDataSource[] {
   const { previousAlias, caller: _caller, ...source } = input;
+  if (isDocumentSource(source)) documentUrl(source.url);
   workspace.ensureInitialized();
   const before = listConfiguredSources(workspace);
   if (previousAlias && previousAlias !== source.alias.trim() && before.some(s => s.alias === source.alias.trim())) throw new Error('此链接别名已被使用。');
@@ -94,11 +134,12 @@ export function deleteConfiguredSource(
 
 export function formatSourcesCompact(sources: ConfiguredDataSource[]): string {
   if (sources.length === 0) {
-    return 'No pre-configured data sources for this project. Add Feishu/MasterGo/Lanhu URLs in Quiteer Loom desktop UI.';
+    return 'No pre-configured data sources for this project. Register links in the workspace first.';
   }
   const lines = ['# Pre-configured Data Sources (use `shadow-check pull <alias>`)'];
+  if (sources.some(isDocumentSource)) lines.push('For API or scenario questions use pull_source with the question or matching alias. Cite the returned section URL.');
   for (const s of sources) {
-    lines.push(`- ${s.alias} [${s.kind}] (${s.releaseVersion}) — ${s.label}`);
+    lines.push(`- ${s.alias} [${s.kind}] (${s.releaseVersion}) — ${s.label}${s.purpose ? " · " + s.purpose : ""}`);
   }
   return lines.join('\n');
 }
@@ -110,6 +151,7 @@ export function formatSourcesCompact(sources: ConfiguredDataSource[]): string {
 export async function pullConfiguredSource(
   workspace: ShadowWorkspace,
   query: string,
+  question?: string,
 ): Promise<{
   source: ConfiguredDataSource;
   packet: VersionedAgentTaskPacket | null;
@@ -117,21 +159,10 @@ export async function pullConfiguredSource(
   compactText: string;
 }> {
   const sources = listConfiguredSources(workspace);
-  const q = query.trim().toLowerCase();
-
-  const matched =
-    sources.find((s) => s.alias.toLowerCase() === q) ??
-    sources.find(
-      (s) =>
-        s.label.toLowerCase().includes(q) ||
-        s.kind.toLowerCase().includes(q) ||
-        s.alias.toLowerCase().includes(q),
-    );
-
-  if (!matched) {
-    throw new Error(
-      `未找到匹配 "${query}" 的预配置数据源。可用别名：${sources.map((s) => s.alias).join(', ') || '（暂无，请先在桌面端配置）'}`,
-    );
+  const matched = resolveSource(sources, query);
+  if (isDocumentSource(matched)) {
+    const compactText = await readSourceDocument(workspace, matched.url, question || query);
+    return { source: matched, packet: null, pluginStdout: '', compactText };
   }
 
   const pluginDir = resolvePluginDir(matched.pluginId);
@@ -210,6 +241,7 @@ export async function reportBackConfiguredSource(
     throw new Error(`未找到匹配 "${input.query}" 的预配置数据源`);
   }
 
+  if (isDocumentSource(matched)) throw new Error('文档来源仅支持读取。');
   const pluginDir = resolvePluginDir(matched.pluginId);
   if (!pluginDir) throw new Error(`未找到外部插件 ${matched.pluginId}`);
   const manifestPath = path.join(pluginDir, 'plugin.json');

@@ -31,6 +31,7 @@ export type IpcMethod =
   | 'save_source'
   | 'delete_source'
   | 'pull_source'
+  | 'document_login'
   | 'report_back_source'
   | 'list_todos'
   | 'add_todo'

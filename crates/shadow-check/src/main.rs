@@ -76,6 +76,8 @@ Usage:
   shadow-check ipc-check [--agent <name>] [--project <dir>]
   shadow-check snapshot [label] [--agent <name>] [--project <dir>]
   shadow-check task [task-id] [--agent <name>] [--project <dir>]
+  shadow-check sources add <kind> <alias> <url> [version] [purpose]
+  shadow-check sources login <alias> <start|finish|status|forget>
   shadow-check sources [--agent <name>] [--project <dir>]
   shadow-check pull <alias-or-keyword> [--agent <name>] [--project <dir>]
   shadow-check map [--focus <dir>] [--budget <tokens>] [--depth <n>] [--project <dir>]
@@ -1003,25 +1005,40 @@ fn main() -> ExitCode {
             let url = opts.files.get(3).map(|s| s.as_str()).unwrap_or("");
             let ver = opts.files.get(4).map(|s| s.as_str()).unwrap_or("v1.0.0");
             if url.is_empty() {
-                eprintln!("Usage: shadow-check sources add <feishu-table|lanhu|mastergo> <alias> <url> [version]");
+                eprintln!("Usage: shadow-check sources add <feishu-table|lanhu|mastergo|api-doc|scenario> <alias> <url> [version] [purpose]");
                 return ExitCode::from(1);
             }
             let plugin_id = match kind {
                 "lanhu" => "quiteer-plugin-lanhu",
                 "mastergo" => "quiteer-plugin-mastergo",
-                _ => "quiteer-plugin-feishu-tables",
+                "feishu-table" => "quiteer-plugin-feishu-tables",
+                "api-doc" | "scenario" => "builtin-document",
+                _ => { eprintln!("Unknown source kind: {}", kind); return ExitCode::from(1); }
             };
             let req = format!(
-                r#"{{"id":{},"method":"save_source","params":{{"source":{{"alias":{},"label":{},"kind":{},"pluginId":{},"url":{},"releaseVersion":{}}}}}}}"#,
+                r#"{{"id":{},"method":"save_source","params":{{"alias":{},"label":{},"kind":{},"pluginId":{},"url":{},"releaseVersion":{},"purpose":{}}}}}"#,
                 escape_json_string(&make_request_id("srcadd")),
                 escape_json_string(alias),
                 escape_json_string(alias),
                 escape_json_string(kind),
                 escape_json_string(plugin_id),
                 escape_json_string(url),
-                escape_json_string(ver)
+                escape_json_string(ver),
+                escape_json_string(opts.files.get(5).map(String::as_str).unwrap_or(""))
             );
             return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        }
+        if first == Some("login") {
+            let [_, alias, action] = opts.files.as_slice() else {
+                eprintln!("Usage: shadow-check sources login <alias> <start|finish|status|forget>");
+                return ExitCode::from(1);
+            };
+            let req = format!(
+                r#"{{"id":{},"method":"document_login","params":{{"alias":{},"action":{}}}}}"#,
+                escape_json_string(&make_request_id("source-login")),
+                escape_json_string(alias), escape_json_string(action)
+            );
+            return run_compact_response(send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 60_000), opts.json_output, true);
         }
         if first == Some("rm") || first == Some("delete") {
             let Some(alias) = opts.files.get(1) else {
