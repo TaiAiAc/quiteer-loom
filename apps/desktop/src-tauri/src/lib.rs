@@ -513,6 +513,26 @@ async fn pull_workspace_source(
 }
 
 #[tauri::command]
+async fn workspace_document_login(
+    state: State<'_, ManagedDaemons>,
+    project_root: String,
+    alias: String,
+    action: String,
+) -> Result<String, String> {
+    let daemons = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_daemon_started(&daemons, &project_root)?;
+        let ep = resolve_workspace_endpoint(&project_root, None);
+        let req = format!(
+            r#"{{"id":{},"method":"document_login","params":{{"alias":{},"action":{}}}}}"#,
+            escape_json_string(&next_id("document-login")),
+            escape_json_string(&alias), escape_json_string(&action)
+        );
+        shadow_core::ipc::send_ndjson_request_with_timeout(&ep.socket_path, &req, 60_000)
+    }).await.map_err(|e| format!("IPC 异步任务失败: {}", e))?
+}
+
+#[tauri::command]
 async fn save_workspace_source(
     state: State<'_, ManagedDaemons>,
     project_root: String,
@@ -863,6 +883,7 @@ pub fn run() {
             query_branch_overlaps,
             query_sources,
             pull_workspace_source,
+            workspace_document_login,
             save_workspace_source,
             remove_workspace_source,
             query_todos,

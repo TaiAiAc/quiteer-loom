@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { AgentTaskPacket, DaemonHealthResult, GetDiagnosticsResult, QuiteerPluginManifest, TaskPacketListItem, TelemetrySnapshot } from '@shadow/protocol';
+import DocumentSourceDialog from './components/DocumentSourceDialog.vue';
 import { SAlert, SAppShell, SIcon, SButton, SButtonIcon, SCard, SCheckbox, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SLayoutTrigger, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import {
@@ -979,6 +980,9 @@ function handleLogoutFeishu(): void {
   });
 }
 const sourceKindFilter = ref<'all' | WorkspaceSourceKind>('all');
+const documentInspector = ref<WorkspaceSourceItem | null>(null);
+const sourceKindOptions = (['feishu-table', 'api-doc', 'scenario', 'lanhu', 'mastergo'] as const)
+  .map(value => ({ value, label: sourceKindLabel(value) }));
 const sourceFormOpen = ref(false);
 const sourceSaving = ref(false);
 const sourceSaveError = ref('');
@@ -1024,6 +1028,7 @@ const activeWorkspace = computed(() =>
   workspaces.value.find((w) => workspaceFolders(w).includes(projectRoot.value.trim())),
 );
 watch(selectedWorkspacePath, () => {
+  documentInspector.value = null;
   sourceFormOpen.value = false;
   sourceSaveError.value = '';
 });
@@ -1056,6 +1061,8 @@ const filteredWorkspaceSources = computed(() => {
 });
 
 function sourceKindLabel(kind: WorkspaceSourceKind): string {
+  if (kind === 'api-doc') return '接口文档';
+  if (kind === 'scenario') return '自定义场景';
   if (kind === 'feishu-table') return '飞书表格';
   if (kind === 'lanhu') return '蓝湖原型';
   if (kind === 'mastergo') return 'MasterGo';
@@ -1063,6 +1070,7 @@ function sourceKindLabel(kind: WorkspaceSourceKind): string {
 }
 
 function defaultPluginForKind(kind: WorkspaceSourceKind): string {
+  if (kind === 'api-doc' || kind === 'scenario') return 'builtin-document';
   if (kind === 'feishu-table') return 'quiteer-plugin-feishu-tables';
   if (kind === 'lanhu') return 'quiteer-plugin-lanhu';
   if (kind === 'mastergo') return 'quiteer-plugin-mastergo';
@@ -2046,14 +2054,15 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           <SEmpty
             v-if="registryReady && !selectedWorkspace"
             size="sm"
-            description="请先在「工作区 → 工作区配置」添加本地工作区，再配置飞书表格链接。"
+            description="请先在「工作区 → 工作区配置」添加本地工作区，再配置来源链接。"
           />
             <div v-else-if="selectedWorkspace" class="section-stack">
             <div class="inline-group">
               <SButton :color="sourceKindFilter === 'all' ? 'primary' : 'accent'" :variant="sourceKindFilter === 'all' ? 'solid' : 'outline'" size="sm" @click="sourceKindFilter = 'all'">全部 ({{ selectedWorkspace.sources.length }})</SButton>
-              <SButton :color="sourceKindFilter === 'feishu-table' ? 'primary' : 'accent'" :variant="sourceKindFilter === 'feishu-table' ? 'solid' : 'outline'" size="sm" @click="sourceKindFilter = 'feishu-table'">飞书表格</SButton>
-              <SButton :color="sourceKindFilter === 'lanhu' ? 'primary' : 'accent'" :variant="sourceKindFilter === 'lanhu' ? 'solid' : 'outline'" size="sm" @click="sourceKindFilter = 'lanhu'">蓝湖原型</SButton>
-              <SButton :color="sourceKindFilter === 'mastergo' ? 'primary' : 'accent'" :variant="sourceKindFilter === 'mastergo' ? 'solid' : 'outline'" size="sm" @click="sourceKindFilter = 'mastergo'">MasterGo</SButton>
+              <SButton v-for="option in sourceKindOptions" :key="option.value"
+                :color="sourceKindFilter === option.value ? 'primary' : 'accent'"
+                :variant="sourceKindFilter === option.value ? 'solid' : 'outline'" size="sm"
+                @click="sourceKindFilter = option.value">{{ option.label }}</SButton>
             </div>
 
             <SEmpty v-if="filteredWorkspaceSources.length === 0" size="sm" description="该工作区下暂无对应链接，点右上角「+ 添加链接」录入" />
@@ -2073,6 +2082,8 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               </template>
               <template #url="{ row: src }">
                 <div class="source-actions">
+                  <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario'" size="sm" variant="outline"
+                    @click="documentInspector = src">试读 / 登录</SButton>
                   <SButton v-if="src.kind === 'feishu-table'" color="primary" variant="soft" size="sm"
                     :aria-busy="pullingFeishuSource === src.alias"
                     :disabled="Boolean(pullingFeishuSource)" @click="handlePullFeishuSource(src)">
@@ -2090,6 +2101,10 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           </div>
         </SCard>
 
+        <DocumentSourceDialog v-if="documentInspector && selectedWorkspace" :key="selectedWorkspace.path + documentInspector.alias"
+          :project-root="selectedWorkspace.path" :source="documentInspector" @close="documentInspector = null"
+          @request-confirm="requestConfirm" />
+
         <SDialog :open="sourceFormOpen" class="source-popup" :ui="{ content: 'field-focus-gutter' }"
           :title="editingSourceAlias === null ? '添加来源链接' : '编辑来源链接'"
           :description="selectedWorkspace ? '工作区：' + selectedWorkspace.name : undefined"
@@ -2097,8 +2112,10 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           <form id="workspace-source-form" class="section-stack" :aria-busy="sourceSaving" @submit.prevent="handleSaveSource">
             <SAlert v-if="sourceSaveError" color="destructive" variant="soft" :description="sourceSaveError" role="alert" />
             <div class="inline-group">
-              <span class="muted">来源类型</span>
-              <STag color="primary" variant="soft" size="sm">{{ sourceKindLabel(sourceDraft.kind) }}</STag>
+              <SLabel for="source-kind">来源类型</SLabel>
+              <STag v-if="editingSourceAlias" size="sm">{{ sourceKindLabel(sourceDraft.kind) }}</STag>
+              <SSelect v-else id="source-kind" v-model="sourceDraft.kind" :items="sourceKindOptions" :disabled="sourceSaving"
+                @update:model-value="kind => sourceDraft.pluginId = defaultPluginForKind(kind as WorkspaceSourceKind)" />
             </div>
             <div class="source-form-field">
               <SLabel for="source-label">链接名称</SLabel>
@@ -2108,6 +2125,10 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               <SLabel for="source-url">来源链接</SLabel>
               <SInput id="source-url" v-model="sourceDraft.url" :disabled="sourceSaving"
                 :placeholder="sourceDraft.kind === 'feishu-table' ? '粘贴飞书表格的完整链接' : '粘贴完整链接'" />
+            </div>
+            <div v-if="sourceDraft.kind === 'scenario' || sourceDraft.kind === 'api-doc'" class="source-form-field">
+              <SLabel for="source-purpose">什么时候用它</SLabel>
+              <SInput id="source-purpose" v-model="sourceDraft.purpose" :disabled="sourceSaving" placeholder="例如：查询退款接口、参数和返回值" />
             </div>
             <div class="source-form-meta">
               <div class="source-form-field">

@@ -800,12 +800,13 @@ export async function runStartupSelfCheck(): Promise<StartupSelfCheckResult> {
 }
 
 
-export type WorkspaceSourceKind = 'feishu-table' | 'lanhu' | 'mastergo' | 'custom';
+export type WorkspaceSourceKind = 'feishu-table' | 'lanhu' | 'mastergo' | 'custom' | 'api-doc' | 'scenario';
 
 export interface WorkspaceSourceItem {
   alias: string;
   label: string;
   kind: WorkspaceSourceKind;
+  purpose?: string;
   pluginId: string;
   url: string;
   releaseVersion: string;
@@ -818,6 +819,17 @@ export async function pullWorkspaceSource(projectRoot: string, alias: string): P
   if (response.error || !response.result?.packet) {
     throw new Error(response.error?.message ?? '拉取完成后未找到任务包');
   }
+}
+
+export async function inspectWorkspaceDocument(projectRoot: string, alias: string, action: 'read' | 'start' | 'finish' | 'status' | 'forget'): Promise<string> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const response = JSON.parse(action === 'read'
+    ? await invoke<string>('pull_workspace_source', { projectRoot, alias })
+    : await invoke<string>('workspace_document_login', { projectRoot, alias, action }));
+  if (response.error || typeof response.result?.compactText !== 'string') {
+    throw new Error(response.error?.message ?? '未收到文档读取结果');
+  }
+  return response.result.compactText;
 }
 
 export async function queryWorkspaceSources(projectRoot: string): Promise<WorkspaceSourceItem[]> {
