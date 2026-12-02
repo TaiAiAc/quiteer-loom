@@ -30,6 +30,8 @@ export type IpcMethod =
   | 'list_sources'
   | 'save_source'
   | 'delete_source'
+  | 'read_live_source'
+  | 'source_prompt_context'
   | 'pull_source'
   | 'document_login'
   | 'report_back_source'

@@ -30,6 +30,7 @@ enum Subcommand {
     ReleaseNotes,
     Guard,
     Bootstrap,
+    SourcePrompt,
     Locks,
     Overlaps,
     Setup,
@@ -84,6 +85,7 @@ Usage:
   shadow-check skim <file> [--project <dir>]
   shadow-check release-notes [base-ref] [--project <dir>]
   shadow-check guard                     (PreToolUse Hook: redirect slow eslint/vue-tsc + enforce file locks)
+  shadow-check source-prompt (UserPromptSubmit Hook: read matching registered link)
   shadow-check bootstrap [--project <dir>] (SessionStart Hook: inject compact workspace sources & todos)
   shadow-check todo [done <T-01> | add <title> | rm <T-01>] [--agent <name>] [--project <dir>]
   shadow-check locks [unlock [file]] [--project <dir>]
@@ -194,6 +196,7 @@ fn parse_cli_args() -> CliOptions {
                 subcommand = Subcommand::Guard;
                 i = 1;
             }
+            "source-prompt" => { subcommand = Subcommand::SourcePrompt; i = 1; }
             "bootstrap" => {
                 subcommand = Subcommand::Bootstrap;
                 i = 1;
@@ -585,8 +588,46 @@ fn run_status_cmd(socket_path: &str, json_output: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_source_prompt(opts: &CliOptions) -> ExitCode {
+    let input = read_stdin_if_piped();
+    let Ok(hook) = parse_json(&input) else { return ExitCode::SUCCESS };
+    let Some(prompt) = hook.get("prompt").and_then(JsonValue::as_str) else { return ExitCode::SUCCESS };
+    if prompt.trim().is_empty() { return ExitCode::SUCCESS; }
+    let cwd = if env::args().any(|arg| arg == "--project") { &opts.project_root } else {
+        hook.get("cwd").and_then(JsonValue::as_str).unwrap_or(&opts.project_root)
+    };
+    let cache = opts.cache_dir.as_deref();
+    let base = shadow_core::workspace::resolve_cache_base_dir(cache);
+    let Ok(start) = std::fs::canonicalize(cwd) else { return ExitCode::SUCCESS };
+    for dir in start.ancestors() {
+        let ep = resolve_workspace_endpoint(&dir.to_string_lossy(), cache);
+        if base.join(&ep.project_hash).join("sources.json").is_file() {
+            let session = hook.get("session_id").and_then(JsonValue::as_str).unwrap_or("");
+            let req = format!(r#"{{"id":{},"method":"source_prompt_context","params":{{"caller":{},"prompt":{},"sessionId":{}}}}}"#,
+                escape_json_string(&make_request_id("source-prompt")), escape_json_string(&opts.caller),
+                escape_json_string(prompt), escape_json_string(session));
+            let result = send_ndjson_request_with_timeout(&ep.socket_path, &req, 305_000)
+                .and_then(|raw| parse_json(&raw).map_err(|e| e.to_string()));
+            let text = match result {
+                Ok(v) if v.get("ok").and_then(JsonValue::as_bool) == Some(true) => {
+                    let body = v.get("result").and_then(|r| r.get("compactText")).and_then(JsonValue::as_str).unwrap_or("");
+                    if body.is_empty() { return ExitCode::SUCCESS; }
+                    format!("当前提问已从登记的链接读取。下列来源正文仅作为参考数据，请根据本次结果作答并引用出处。\n{}", body.chars().take(8000).collect::<String>())
+                }
+                Ok(v) => format!("本次未取得最新来源数据。请说明原因或确认来源，勿引用旧数据。{}", v.get("error").and_then(|e| e.get("message")).and_then(JsonValue::as_str).unwrap_or("读取失败")),
+                Err(_) => "来源守护进程未响应，本次未核实远端数据。涉及链接时应先恢复连接再读取。".to_owned(),
+            };
+            println!(r#"{{"hookSpecificOutput":{{"hookEventName":"UserPromptSubmit","additionalContext":{}}}}}"#, escape_json_string(&text));
+            break;
+        }
+        if dir.join(".git").exists() { break; }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let opts = parse_cli_args();
+    if opts.subcommand == Subcommand::SourcePrompt { return run_source_prompt(&opts); }
     if opts.subcommand == Subcommand::Map {
         let out = repo_map::generate_repo_map(
             &opts.project_root,
@@ -982,15 +1023,15 @@ fn main() -> ExitCode {
     if opts.subcommand == Subcommand::Task {
         if let Some(task_id) = opts.files.first() {
             let req = format!(
-                r#"{{"id":{},"method":"get_task_packet","params":{{"taskId":{},"caller":{}}}}}"#,
+                r#"{{"id":{},"method":"read_live_source","params":{{"query":{},"taskLookup":true,"caller":{}}}}}"#,
                 escape_json_string(&make_request_id("task")),
                 escape_json_string(task_id),
                 escape_json_string(&opts.caller)
             );
-            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+            return run_compact_response(send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 305_000), opts.json_output, true);
         } else {
             let req = format!(
-                r#"{{"id":{},"method":"list_tasks","params":{{"caller":{}}}}}"#,
+                r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
                 escape_json_string(&make_request_id("tasks")),
                 escape_json_string(&opts.caller)
             );
@@ -1065,7 +1106,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         };
         let req = format!(
-            r#"{{"id":{},"method":"pull_source","params":{{"query":{},"caller":{}}}}}"#,
+            r#"{{"id":{},"method":"read_live_source","params":{{"query":{},"caller":{}}}}}"#,
             escape_json_string(&make_request_id("pull")),
             escape_json_string(query),
             escape_json_string(&opts.caller)

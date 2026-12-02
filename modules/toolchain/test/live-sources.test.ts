@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createServer } from 'node:http';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import test, { type TestContext } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
+import { IpcClient } from '../src/ipc/client.js';
+import { saveConfiguredSource, deleteConfiguredSource } from '../src/tools/sources-registry.js';
+import { getTaskPacket } from '../src/tools/task-packet.js';
+
+async function fixture(t: TestContext) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-live-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const cache = path.join(root, 'cache');
+  const daemon = new ShadowToolchainDaemon({ projectRoot: project, cacheBaseDir: cache,
+    enableWatcher: false, enableLint: false, enableTypecheck: false });
+  await daemon.start();
+  const client = new Client({ name: 'live-query-test', version: '1' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ['--import', 'tsx',
+    fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url)), '--project', project],
+    env: { SHADOW_TOOLCHAIN_CACHE_DIR: cache } }));
+  t.after(async () => { await client.close(); await daemon.stop(); });
+  const ipc = new IpcClient(daemon.workspace.paths.socketPath);
+  return { root, project, client, ipc, ws: daemon.workspace };
+}
+
+test('same MCP session discovers edits, refreshes the remote document on every path, and fails closed', async t => {
+  const { client, ipc, ws, project } = await fixture(t);
+  let body = '远端第一版', hits = 0, status = 200;
+  const server = createServer((request, response) => {
+    ++hits;
+    assert.match(String(request.headers['cache-control']), /no-cache/);
+    response.writeHead(status, { 'Content-Type': 'text/plain', 'Cache-Control': 'public, max-age=86400' });
+    response.end(body);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr === 'object');
+  assert.match(client.getInstructions()!, /every relevant turn/);
+  const description = async () => (await client.listTools()).tools.find(x => x.name === 'pull_source')!.description!;
+  assert.match(await description(), /尚未登记/);
+  const source = { alias: 'billing-api', label: '开票文档', kind: 'api-doc' as const, releaseVersion: 'v1',
+    url: 'http://127.0.0.1:' + addr.port + '/doc', purpose: '发票规则', pluginId: 'builtin-document' };
+  saveConfiguredSource(ws, source);
+  await waitFor(async () => (await description()).includes('开票文档'));
+  assert.match(await description(), /发票规则/);
+  assert.doesNotMatch(await description(), /127\.0\.0\.1/);
+  const ask = async (prompt: string, sessionId: string) =>
+    (await ipc.call<{ compactText: string }>('source_prompt_context', { prompt, sessionId, caller: 'codex' })).compactText;
+  assert.match(await ask('查一下接口文档', 's1'), /本次读取.*billing-api[\s\S]*远端第一版/);
+  body = '远端第二版';
+  assert.equal(await ask('再查一次', 's2'), '');
+  assert.match(await ask('再查一次', 's1'), /远端第二版/);
+  assert.equal(await ask('不要查接口文档', 's1'), '');
+  assert.equal(await ask('编译代码', 's1'), '');
+  assert.equal(hits, 2);
+  const pull = () => client.callTool({ name: 'pull_source', arguments: { query: '查一下接口文档' } });
+  assert.match(JSON.stringify((await pull()).content), /远端第二版/);
+  body = '远端第三版';
+  const packet = await client.callTool({ name: 'get_task_packet', arguments: { taskId: 'BILLING-API', version: 1 } });
+  assert.match(JSON.stringify(packet.content), /远端第三版/);
+  assert.equal(hits, 4);
+  status = 503;
+  const failed = await pull();
+  assert.equal(failed.isError, true);
+  assert.match(JSON.stringify(failed.content), /503/);
+  assert.doesNotMatch(JSON.stringify(failed.content), /远端第/);
+  deleteConfiguredSource(ws, source.alias);
+  await waitFor(async () => (await description()).includes('尚未登记'));
+  assert.equal((await pull()).isError, true);
+  assert.equal(hits, 5);
+  assert.deepEqual(fs.readdirSync(project), []);
+});
+
+async function waitFor(condition: () => Promise<boolean>) {
+  for (let n = 0; n < 60; n++) {
+    if (await condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('MCP tool catalog did not reflect registry changes');
+}
+
+test('Feishu summary, task and pull each fetch the remote records; an outage preserves only the desktop archive', async t => {
+  const { client, ws, root } = await fixture(t);
+  let remote = 'first-remote', hits = 0, failing = false;
+  const server = createServer((req, res) => {
+    const records = req.url?.includes('/records');
+    if (records) hits++;
+    res.writeHead(failing ? 503 : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: { has_more: false, items: records
+      ? [{ record_id: 'recDemo', fields: { title: remote } }] : [{ field_name: 'title', type: 1 }] } }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr === 'object');
+  const preload = path.join(root, 'fixture.mjs');
+  fs.writeFileSync(preload, `const send = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const url = new URL(input);
+      if (url.origin !== 'https://open.feishu.cn') throw Error('unexpected fixture origin');
+      return send('http://127.0.0.1:${addr.port}' + url.pathname + url.search, init);
+    };`);
+  const secrets = path.join(root, '.config/quiteer-loom/secrets/feishu-session.json');
+  fs.mkdirSync(path.dirname(secrets), { recursive: true });
+  fs.writeFileSync(secrets, JSON.stringify({ accessToken: 'test-only-token' }));
+  const env = { HOME: root, USERPROFILE: root, PATH: root, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key]; process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  saveConfiguredSource(ws, { alias: 'bugs', label: '缺陷表', kind: 'feishu-table', taskId: 'SPRINT', releaseVersion: 'v1',
+    url: 'https://team.feishu.cn/base/appDemo?table=tblDemo', pluginId: 'quiteer-plugin-feishu-tables' });
+  const pull = await client.callTool({ name: 'pull_source', arguments: { query: '查一下飞书' } });
+  assert.match(JSON.stringify(pull.content), /first-remote/);
+  remote = 'second-remote';
+  const summary = await client.getPrompt({ name: 'summarize_feishu_table', arguments: { taskId: 'SPRINT', version: '1' } });
+  assert.match(JSON.stringify(summary.messages), /second-remote/);
+  assert.doesNotMatch(JSON.stringify(summary.messages), /first-remote/);
+  remote = 'third-remote';
+  const read = () => client.callTool({ name: 'get_task_packet', arguments: { taskId: 'SPRINT', version: 1 } });
+  assert.match(JSON.stringify((await read()).content), /third-remote/);
+  assert.equal(hits, 3);
+  failing = true;
+  const failed = await read();
+  assert.equal(failed.isError, true);
+  assert.doesNotMatch(JSON.stringify(failed.content), /third-remote/);
+  assert.match(getTaskPacket(ws, 'SPRINT')!.compactText, /third-remote/);
+  assert.equal(hits, 4);
+});
+
+test('routing honors names, business purpose, ambiguous providers and negative requests', async () => {
+  const { promptSource } = await import('../src/tools/source-awareness.js');
+  const api = { alias: 'invoices', label: '开票规则', kind: 'scenario' as const,
+    purpose: '查询企业抬头和发票税率', pluginId: 'builtin-document', releaseVersion: 'v1', url: 'https://example.invalid' };
+  const docs = { ...api, alias: 'orders-api', kind: 'api-doc' as const, label: '订单 API', purpose: '订单详情' };
+  const payments = { ...docs, alias: 'pay-api', label: '支付 API' };
+  assert.equal(promptSource([api, docs], '企业发票要填什么抬头')?.alias, 'invoices');
+  assert.equal(promptSource([api, docs], '查一下 orders-api')?.alias, 'orders-api');
+  assert.equal(promptSource([api, docs], '写个冒泡排序'), undefined);
+  assert.equal(promptSource([api, docs], '不用查接口文档'), undefined);
+  assert.throws(() => promptSource([docs, payments], '查一下接口文档'), /确认.*orders-api.*pay-api/);
+});
+
+test('external plugin exit zero, replayed receipt and old revision cannot promote an old archive', async t => {
+  const { client, root, ws } = await fixture(t);
+  const home = path.join(root, 'private');
+  const id = 'quiteer-plugin-fixture';
+  const plugin = path.join(home, '.config', 'quiteer-loom', 'plugins', id);
+  fs.mkdirSync(plugin, { recursive: true });
+  fs.writeFileSync(path.join(plugin, 'plugin.json'), JSON.stringify({ entry: 'pull.mjs' }));
+  for (const key of ['HOME', 'USERPROFILE']) {
+    const old = process.env[key]; process.env[key] = home;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  saveConfiguredSource(ws, { alias: 'ui', label: '设计稿', kind: 'lanhu', releaseVersion: 'v1',
+    taskId: 'DESIGN', url: 'https://example.invalid/ui', pluginId: id });
+  const flat = path.join(ws.paths.rootDir, 'tasks', 'DESIGN');
+  fs.mkdirSync(flat, { recursive: true });
+  fs.writeFileSync(path.join(flat, 'task.md'), 'DO_NOT_REPLAY');
+  for (const output of ["'OK'", "JSON.stringify({requestId:'old',taskId:'DESIGN',version:2})",
+    "JSON.stringify({requestId:process.env.QUITEER_PULL_REQUEST_ID,taskId:'DESIGN',version:1})",
+    "JSON.stringify({requestId:process.env.QUITEER_PULL_REQUEST_ID,taskId:'DESIGN',version:2})"]) {
+    fs.writeFileSync(path.join(plugin, 'pull.mjs'), 'console.log(' + output + ')');
+    const result = await client.callTool({ name: 'pull_source', arguments: { query: 'ui' } });
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result.content), /DO_NOT_REPLAY/);
+  }
+});

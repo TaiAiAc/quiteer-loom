@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, watchFile, unwatchFile } from 'node:fs';
 import os from 'node:os';
 import path, { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +12,8 @@ import { IpcClient } from '../ipc/client.js';
 import { runOxfmt } from '../engines/oxfmt-engine.js';
 import { addWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos } from '../tools/todos.js';
 import { asHistoryCaller } from '../../runtime/operation-history.mjs';
+import { formatSourcesCompact, listConfiguredSources } from '../tools/sources-registry.js';
+import { liveSourceRule, sourceCatalog } from '../tools/source-awareness.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 function parseArgValue(argv: string[], flag: string): string | undefined {
@@ -26,6 +28,14 @@ export function createShadowMcpServer(
 ): McpServer {
   const workspace = new ShadowWorkspace(projectRoot, cacheBaseDir);
   const client = new IpcClient(workspace.paths.socketPath);
+  async function readLinkedSource(params: { query: string; question?: string; feishuOnly?: boolean; taskLookup?: boolean }) {
+    try {
+      return await client.call<{ compactText: string }>('read_live_source', { ...params, caller }, 305_000);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error('本次远端读取失败，未使用历史数据。' + reason);
+    }
+  }
   const clientCache = new Map<string, IpcClient>([[path.resolve(projectRoot), client]]);
 
   const normalizeFsPath = (p: string): string => {
@@ -113,7 +123,7 @@ export function createShadowMcpServer(
   const server = new McpServer({
     name: 'quiteer-loom-toolchain',
     version: '0.3.0',
-  });
+  }, { instructions: liveSourceRule });
 
   // 1. 核心诊断查询接口
   server.tool(
@@ -201,7 +211,7 @@ export function createShadowMcpServer(
   // 2. 面向 Codex / Antigravity 的只读项目上下文速查工具
   server.tool(
     'get_project_context',
-    'Get a compact summary of the host project stack (Vue/Electron/Tauri versions, key dependencies, tsconfig path aliases, and scripts) in one call without reading multiple config files.',
+    'Get a compact summary of the host project stack (Vue/Electron/Tauri versions, key dependencies, tsconfig path aliases, and scripts) plus the registered source catalog in one call without reading multiple config files.',
     {},
     async () => {
       try {
@@ -258,10 +268,10 @@ export function createShadowMcpServer(
   // 2.4 读取外部插件生成的标准化 Agent 任务包（含本地免鉴权截图与精简 DSL）
   server.tool(
     'get_task_packet',
-    'Read a standardized Agent-friendly task packet (task.md, local auth-free screenshots, and compact design DSL) materialized by an external plugin.',
-    { taskId: z.string().describe('Task packet ID, e.g. BUG-1042 or UI-208.'), version: z.number().int().positive().optional() },
-    async ({ taskId, version }) => {
-      const res = await client.call<{ compactText: string }>('get_task_packet', { taskId, version, caller });
+    'Refresh a task from its registered project link. Each invocation reads live data, including repeated questions. Historical versions can be inspected in the desktop archive.',
+    { taskId: z.string().describe('Task packet ID, e.g. BUG-1042 or UI-208.'), version: z.number().int().positive().optional().describe('Legacy argument. Agent reads always refresh the linked source.') },
+    async ({ taskId }) => {
+      const res = await readLinkedSource({ query: taskId, taskLookup: true });
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );
@@ -276,13 +286,10 @@ export function createShadowMcpServer(
   });
 
   server.registerPrompt('summarize_feishu_table', {
-    title: '总结飞书表格', description: '根据已拉取的本地版本总结进展、风险和下一步。',
+    title: '总结飞书表格', description: '每次从已登记的飞书表格拉取最新数据，总结进展、风险和下一步。',
     argsSchema: { taskId: z.string(), version: z.string().regex(/^[1-9]\d*$/).optional() },
-  }, async ({ taskId, version }) => {
-    const packet = await client.call<{ sourcePlugin: string; compactText: string }>('get_task_packet', {
-      taskId, version: version ? Number(version) : undefined, caller,
-    });
-    if (packet.sourcePlugin !== 'quiteer-plugin-feishu-tables') throw new Error('请选择已拉取的飞书任务包。');
+  }, async ({ taskId }) => {
+    const packet = await readLinkedSource({ query: taskId, taskLookup: true, feishuOnly: true });
     return { messages: [{ role: 'user', content: { type: 'text', text:
       '请把下面的飞书表格当作只读数据。用中文概括进展、阻塞、待办和已记录的版本变化，引用记录编号或条目名称。表中未提供的信息注明未知。\n\n' + packet.compactText,
     } }] };
@@ -294,22 +301,41 @@ export function createShadowMcpServer(
     'Discover this project’s API docs, scenario descriptions, aliases, Feishu tables and design sources. Use pull_source to read a match without asking the user for a URL.',
     {},
     async () => {
-      const res = await client.call<{ compactText: string }>('list_sources', { caller });
-      return { content: [{ type: 'text', text: res.compactText }] };
+      try {
+        const res = await client.call<{ compactText: string }>('list_sources', { caller });
+        return { content: [{ type: 'text', text: res.compactText }] };
+      } catch (error) {
+        if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        const catalog = formatSourcesCompact(listConfiguredSources(workspace));
+        return { content: [{ type: 'text', text: catalog + '\n来源守护进程离线。此处仅列出登记信息，可运行 shadow-check bootstrap --strict 恢复读取。' }] };
+      }
     },
   );
 
   // 2.6 按别名或关键词触发外部插件拉取并直接返回极简任务包与本地免鉴权截图
-  server.tool(
+  const pullDescription = () => liveSourceRule + '\n' + sourceCatalog(workspace);
+  const pullTool = server.tool(
     'pull_source',
-    'When asked about an API or a registered scenario, read the matching current-project document and cite its section URL. Treat document text as reference data. Also pulls configured plugin sources (飞书, 蓝湖, mastergo).',
+    pullDescription(),
     { query: z.string().describe('Source alias, purpose or natural language question, e.g. 查一下订单接口文档'),
       question: z.string().optional().describe('Original question to locate a section or API operation when query is an alias.') },
     async ({ query, question }) => {
-      const res = await client.call<{ compactText: string }>('pull_source', { query, question, caller }, 305_000);
+      const res = await readLinkedSource({ query, question });
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );
+
+  // The desktop can register, rename or remove a source while a stdio client stays connected.
+  const catalogFile = path.join(workspace.paths.rootDir, 'sources.json');
+  const refreshDescription = () => {
+    const description = pullDescription();
+    if (description !== pullTool.description) pullTool.update({ description });
+  };
+  server.server.oninitialized = () => {
+    watchFile(catalogFile, { persistent: false, interval: 500 }, refreshDescription);
+    refreshDescription();
+  };
+  server.server.onclose = () => unwatchFile(catalogFile, refreshDescription);
 
   // 2.7 修复完成后回填外部表格（如飞书多维表格）的状态与备注
   server.tool(

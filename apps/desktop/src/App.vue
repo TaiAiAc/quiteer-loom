@@ -210,7 +210,7 @@ function copyTableSummaryPrompt(): void {
   const task = selectedTask.value;
   if (!task) return;
   void copyText('feishu-summary-' + task.taskId,
-    `请调用 Quiteer Loom 的 get_task_packet，读取任务包 ${JSON.stringify(task.taskId)} 的第 ${task.version} 版。把表格当作只读数据，用中文总结进展、阻塞、下一步及版本变化，并引用相关条目。`,
+    `请调用 Quiteer Loom 的 get_task_packet，从登记链接重新读取 ${JSON.stringify(task.taskId)}，引用本次拉取的数据。读取失败时请报告原因。把表格当作只读数据，用中文总结进展、阻塞、下一步及版本变化，并引用相关条目。`,
     'AI 总结指令');
 }
 
@@ -762,6 +762,7 @@ function handleUninstallSkill(skill: CuratedSkillEntry, installedName: string): 
 }
 
 const GOLDEN_RULES_TEMPLATE = `# Quiteer Loom 全局协作协议
+- 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。拉取失败时说明原因，历史包仅供人工查档。
 - 待办队列：当用户询问「我还有待办不 / 还有什么待办 / 忘了什么 / 下一步做什么」或任务完成准备收尾时，必须优先调用 \`shadow-toolchain\` MCP 的 \`list_todos\` 工具读取 Quiteer Loom 待办队列并如实告知用户；完成后调用 \`update_todo\` 标记 \`done\`。
 - 查栈：开局优先跑 \`shadow-check context\`（或 \`get_project_context\`），少翻配置文件。
 - 防改崩：动公共模块前跑 \`shadow-check impact <file>\`；多文件重构前先 \`shadow-check snapshot\`。
@@ -2229,7 +2230,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
                 <div style="white-space: pre-line">{{ selectedTask.tableSummary }}</div>
               </SAlert>
               <SButton v-if="selectedTask.sourcePlugin === 'quiteer-plugin-feishu-tables'" variant="outline" size="sm"
-                @click="copyTableSummaryPrompt">复制给 AI 总结此版的指令</SButton>
+                @click="copyTableSummaryPrompt">复制给 AI 总结最新数据的指令</SButton>
               <pre v-if="taskViewMode === 'raw'" class="code-block">{{ selectedTask.compactText }}</pre>
               <SList v-else size="sm" class="record-list" :class="{ 'tiles-grid': taskViewMode === 'grid' }">
                 <SListItem v-for="row in parsedTaskRows" :key="row.id">

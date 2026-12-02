@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
-import { getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
+import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
 import { documentUrl, relevance } from './document-reader.js';
@@ -42,17 +43,36 @@ export async function manageDocumentLogin(workspace: ShadowWorkspace, alias: str
   return { compactText: await documentSession(workspace, source.url, action) };
 }
 
-function resolveSource(sources: ConfiguredDataSource[], query: string): ConfiguredDataSource {
+export function resolveSource(sources: ConfiguredDataSource[], query: string): ConfiguredDataSource {
   const q = query.trim().toLowerCase();
   if (!q) throw new Error('请指定要查询的来源或用途。');
+  const urls = query.match(/https?:\/\/[^\s<>"，。！？）】]+/gi);
+  if (urls) {
+    const registered = sources.filter(s => urls.some(u => {
+      try { return new URL(u).href === new URL(s.url).href; } catch { return false; }
+    }));
+    if (registered.length === 1) return registered[0];
+    if (!registered.length) throw new Error('该链接未登记到当前项目，请检查工作区来源。');
+    throw new Error('请按别名选择要读取的链接：' + registered.map(s => s.alias).join(', '));
+  }
   const exact = sources.find(s => s.alias.toLowerCase() === q);
   if (exact) return exact;
+  const ids = sources.filter(s => s.taskId?.toLowerCase() === q);
+  if (ids.length === 1) return ids[0];
+  if (ids.length > 1) throw new Error('该任务编号对应多个来源，请按别名选择：' + ids.map(s => s.alias).join('、'));
+  const named = sources.filter(s => s.label.toLowerCase() === q);
+  if (named.length === 1) return named[0];
+  if (/^(?:请|帮我)?(?:查一下|看看?|读一下|刷新)?(?:我给的|项目的|已登记的|配置的|这个)?链接[？?。！!]*$/.test(q)) {
+    if (sources.length === 1) return sources[0];
+    throw new Error(sources.length ? '请确认要查哪份来源：' + sources.map(s => s.alias).join('、') : '当前项目尚未登记链接。');
+  }
   const kinds: [ExternalSourceKind, RegExp][] = [
     ['api-doc', /接口文档|接口|参数|要传什么|api-doc|\b(?:api|openapi|swagger)\b/i],
     ['scenario', /自定义场景|场景|scenario/i],
-    ['feishu-table', /飞书|feishu/i], ['lanhu', /蓝湖|lanhu/i], ['mastergo', /mastergo/i],
+    ['feishu-table', /飞书|feishu|多维表格|bug\s*表|缺陷表/i], ['lanhu', /蓝湖|lanhu|原型图|设计稿/i], ['mastergo', /mastergo|原型图|设计稿/i],
   ];
-  const hinted = kinds.filter(([, keyword]) => keyword.test(q)).map(([kind]) => kind);
+  const vendorQuery = /蓝湖|lanhu|mastergo/i.test(q) ? q.replace(/原型图|设计稿/g, '') : q;
+  const hinted = kinds.filter(([, keyword]) => keyword.test(vendorQuery)).map(([kind]) => kind);
   const topic = q.replace(/接口文档|接口|参数|自定义场景|场景|api-doc|\b(?:api|openapi|swagger)\b|查一下|查询|需要|哪些|要传什么/gi, ' ').trim();
   const candidates = sources.map(source => {
     const name = [source.alias, source.label, source.purpose || ''].join(' ').toLowerCase();
@@ -136,7 +156,7 @@ export function formatSourcesCompact(sources: ConfiguredDataSource[]): string {
   if (sources.length === 0) {
     return 'No pre-configured data sources for this project. Register links in the workspace first.';
   }
-  const lines = ['# Pre-configured Data Sources (use `shadow-check pull <alias>`)'];
+  const lines = ['# Registered project links · 每次相关提问都调用 pull_source（CLI: shadow-check pull），引用本次读取结果。'];
   if (sources.some(isDocumentSource)) lines.push('For API or scenario questions use pull_source with the question or matching alias. Cite the returned section URL.');
   for (const s of sources) {
     lines.push(`- ${s.alias} [${s.kind}] (${s.releaseVersion}) — ${s.label}${s.purpose ? " · " + s.purpose : ""}`);
@@ -152,6 +172,7 @@ export async function pullConfiguredSource(
   workspace: ShadowWorkspace,
   query: string,
   question?: string,
+  live?: { feishuOnly?: boolean; taskLookup?: boolean },
 ): Promise<{
   source: ConfiguredDataSource;
   packet: VersionedAgentTaskPacket | null;
@@ -159,10 +180,20 @@ export async function pullConfiguredSource(
   compactText: string;
 }> {
   const sources = listConfiguredSources(workspace);
-  const matched = resolveSource(sources, query);
+  const lookup = query.trim().toLowerCase();
+  const candidates = live?.taskLookup
+    ? sources.filter(s => s.taskId?.toLowerCase() === lookup || s.alias.toLowerCase() === lookup)
+    : sources;
+  if (live?.taskLookup && candidates.length !== 1) {
+    throw new Error(candidates.length ? '任务编号与多个来源关联，请在 pull_source 中选择登记的别名。'
+      : '该任务没有关联当前项目的登记链接。请检查 list_sources 或登记来源后重试。');
+  }
+  const matched = resolveSource(candidates, query);
+  if (live?.feishuOnly && matched.pluginId !== 'quiteer-plugin-feishu-tables') throw new Error('请选择已登记的飞书表格。');
+  const verified = (body: string) => live ? '[本次读取 ' + new Date().toISOString() + ' · ' + matched.alias + ']\n' + body : body;
   if (isDocumentSource(matched)) {
     const compactText = await readSourceDocument(workspace, matched.url, question || query);
-    return { source: matched, packet: null, pluginStdout: '', compactText };
+    return { source: matched, packet: null, pluginStdout: '', compactText: verified(compactText) };
   }
 
   const pluginDir = resolvePluginDir(matched.pluginId);
@@ -177,6 +208,8 @@ export async function pullConfiguredSource(
   const entryPath = path.resolve(pluginDir, manifest.entry || './src/cli.mjs');
   const taskId = matched.taskId || matched.alias.toUpperCase();
 
+  const previousVersion = live ? currentTaskVersion(workspace, taskId) : 0;
+  const requestId = live ? randomUUID() : undefined;
   const { stdout } = await execFileAsync(
     process.execPath,
     [
@@ -193,10 +226,21 @@ export async function pullConfiguredSource(
       '--title',
       matched.label,
     ],
-    { timeout: 300_000, windowsHide: true, env: { ...process.env, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } },
+    { timeout: 300_000, windowsHide: true, env: { ...process.env, QUITEER_PULL_REQUEST_ID: requestId, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } },
   );
 
-  const packet = getTaskPacket(workspace, taskId);
+  let revision: number | undefined;
+  if (live) {
+    // Bind the result to this invocation even when two processes pull the same task concurrently.
+    let receipt;
+    try { receipt = JSON.parse(stdout.trim()); } catch { /* Older plugins only print a status line. */ }
+    if (receipt?.requestId !== requestId || receipt?.taskId !== taskId || !Number.isSafeInteger(receipt?.version) || receipt.version <= previousVersion) {
+      throw new Error('插件未返回本次拉取的有效回执，无法核实最新内容。请更新来源插件。');
+    }
+    revision = receipt.version;
+  }
+  const packet = getTaskPacket(workspace, taskId, revision);
+  if (live && !packet) throw new Error('找不到本次拉取生成的版本，请重试。');
   const compactText = packet
     ? packet.compactText
     : `OK: pulled ${matched.alias}\n${stdout.trim()}`;
@@ -205,7 +249,7 @@ export async function pullConfiguredSource(
     source: matched,
     packet,
     pluginStdout: stdout.trim(),
-    compactText,
+    compactText: verified(compactText),
   };
 }
 

@@ -43,7 +43,7 @@ function originState(state: State, url: URL): State {
 async function readInBrowser(url: URL, query: string, state?: State): Promise<string> {
   const browser = await launch(true);
   try {
-    const context = await browser.newContext({ storageState: state, serviceWorkers: 'block', acceptDownloads: false });
+    const context = await browser.newContext({ storageState: state, serviceWorkers: 'block', extraHTTPHeaders: { 'Cache-Control': 'no-cache' }, acceptDownloads: false });
     // Direct downloads (including private YAML) may never produce a browser page.
     if (state?.cookies.length) {
       try {
