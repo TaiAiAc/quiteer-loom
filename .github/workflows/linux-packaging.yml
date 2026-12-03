@@ -38,5 +38,6 @@ jobs:
         run: |
           docker run --rm -v "$PWD/target/release/bundle/appimage:/packages:ro" -v "$PWD/scripts/check-appimage.sh:/check.sh:ro" debian:13 bash -ec '
             apt-get update -qq
-            apt-get install -y -qq xvfb xauth x11-utils dbus-x11 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2
-            runuser -u nobody -- dbus-run-session -- bash /check.sh /packages/*.AppImage'
+            apt-get install -y -qq xvfb xauth x11-utils xdotool dbus-x11 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2
+            useradd -m loom-qa
+            runuser -u loom-qa -- bash /check.sh /packages/*.AppImage'
