@@ -19,6 +19,10 @@ export class IpcServer {
     this.socketPath = socketPath;
   }
 
+  public registeredMethods(): IpcMethod[] {
+    return [...this.handlers.keys()];
+  }
+
   public register(method: IpcMethod, handler: IpcHandler): void {
     this.handlers.set(method, handler);
   }

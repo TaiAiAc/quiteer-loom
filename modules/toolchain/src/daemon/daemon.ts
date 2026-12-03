@@ -1,6 +1,7 @@
 import lockfile from 'proper-lockfile';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   AgentCaller,
   DaemonHealthResult,
@@ -201,6 +202,8 @@ export class ShadowToolchainDaemon {
   public getHealth(): DaemonHealthResult {
     return {
       pid: process.pid,
+      runtimePath: fileURLToPath(import.meta.url),
+      ipcMethods: this.ipcServer.registeredMethods(),
       projectRoot: this.workspace.paths.projectRoot,
       projectHash: this.workspace.paths.projectHash,
       shadowDir: this.workspace.paths.rootDir,

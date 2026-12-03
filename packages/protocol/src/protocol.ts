@@ -137,6 +137,8 @@ export interface EngineHealthMap {
 }
 
 export interface DaemonHealthResult {
+  ipcMethods?: IpcMethod[];
+  runtimePath?: string;
   pid: number;
   projectRoot: string;
   projectHash: string;

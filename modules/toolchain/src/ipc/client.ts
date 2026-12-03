@@ -11,6 +11,8 @@ import type {
   TriggerLintResult,
 } from '@shadow/protocol';
 
+export class IpcMethodNotFound extends Error {}
+
 export interface IpcClientOptions {
   timeoutMs?: number;
 }
@@ -68,9 +70,8 @@ export class IpcClient {
           if (resp.ok) {
             finish(() => resolve(resp.result as R));
           } else {
-            finish(() =>
-              reject(new Error(resp.error?.message ?? `IPC method '${method}' failed`)),
-            );
+            const message = resp.error?.message ?? `IPC method '${method}' failed`;
+            finish(() => reject(resp.error?.code === 'METHOD_NOT_FOUND' ? new IpcMethodNotFound(message) : new Error(message)));
           }
         } catch (err) {
           finish(() => reject(err));
