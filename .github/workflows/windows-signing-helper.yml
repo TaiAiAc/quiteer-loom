@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Sign and verify a disposable fixture using the native Windows invocation
-        shell: python
+        shell: python -X utf8 {0}
         run: |
           import os, pathlib, runpy, subprocess, tempfile
           helper = runpy.run_path("scripts/complete-v031.py")
