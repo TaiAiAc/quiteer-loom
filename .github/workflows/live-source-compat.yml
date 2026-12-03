@@ -7,6 +7,9 @@ on:
       - modules/toolchain/src/ipc/**
       - modules/toolchain/src/daemon/daemon.ts
       - modules/toolchain/src/tools/sources-registry.ts
+      - modules/toolchain/src/tools/lanhu-reader.ts
+      - modules/toolchain/src/tools/document-session.ts
+      - modules/toolchain/src/tools/source-awareness.ts
       - modules/toolchain/test/live-sources.test.ts
       - modules/plugins/feishu-tables/**
       - packages/protocol/**
@@ -35,6 +38,7 @@ jobs:
           git archive aa3cb02f358f0736474d488cc4fb5355a8907cde | tar -x -C .legacy-daemon
       - name: Exercise the current MCP over stdio against both daemons
         env:
+          LOOM_TEST_LANHU_BROWSER: '1'
           LOOM_TEST_LEGACY_DAEMON: .legacy-daemon/modules/toolchain/src/daemon/daemon.ts
         run: node --import tsx --test modules/toolchain/test/live-sources.test.ts
       - if: runner.os == 'Linux'
@@ -48,3 +52,10 @@ jobs:
           cargo build --release -p shadow-check
           node scripts/prepare-sidecars.mjs --strict
           cargo test --workspace
+      - name: Read a prototype from the isolated packaged runtime
+        if: runner.os == 'Linux'
+        env:
+          LOOM_TEST_LANHU_BROWSER: '1'
+        run: |
+          cp -R apps/desktop/src-tauri/resources/toolchain "$RUNNER_TEMP/lanhu-toolchain"
+          LOOM_TEST_PACKAGED_TOOLCHAIN="$RUNNER_TEMP/lanhu-toolchain" node --import tsx --test --test-name-pattern='Lanhu stdio' modules/toolchain/test/live-sources.test.ts

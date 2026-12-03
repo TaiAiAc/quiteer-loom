@@ -2048,7 +2048,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               </template>
               <template #url="{ row: src }">
                 <div class="source-actions">
-                  <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario'" size="sm" variant="outline"
+                  <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario' || src.kind === 'lanhu'" size="sm" variant="outline"
                     @click="documentInspector = src">试读 / 登录</SButton>
                   <SButton v-if="src.kind === 'feishu-table' && selectedWorkspace" variant="outline" size="sm"
                     @click="recordEditor = { source: src, root: selectedWorkspace.path }">管理记录</SButton>
@@ -2087,9 +2087,9 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               <SInput id="source-url" v-model="sourceDraft.url" :disabled="sourceSaving"
                 :placeholder="sourceDraft.kind === 'feishu-table' ? '粘贴飞书表格的完整链接' : '粘贴完整链接'" />
             </div>
-            <div v-if="sourceDraft.kind === 'scenario' || sourceDraft.kind === 'api-doc'" class="source-form-field">
+            <div v-if="sourceDraft.kind === 'scenario' || sourceDraft.kind === 'api-doc' || sourceDraft.kind === 'lanhu'" class="source-form-field">
               <SLabel for="source-purpose">什么时候用它</SLabel>
-              <SInput id="source-purpose" v-model="sourceDraft.purpose" :disabled="sourceSaving" placeholder="例如：查询退款接口、参数和返回值" />
+              <SInput id="source-purpose" v-model="sourceDraft.purpose" :disabled="sourceSaving" placeholder="例如：退款流程、审核期限和页面规则" />
             </div>
             <div class="source-form-meta">
               <div class="source-form-field">

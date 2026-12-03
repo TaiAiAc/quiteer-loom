@@ -29,7 +29,7 @@ export function promptSource(sources: ConfiguredDataSource[], prompt: string, la
   const named = sources.filter(s => [s.alias, s.label, s.taskId].some(key => key && lower.includes(key.toLowerCase())));
   if (named.length === 1 && (lookup.test(text) || [named[0].alias, named[0].label].some(k => k.toLowerCase() === lower))) return named[0];
   if (!lookup.test(text)) return;
-  const subject = /(?:我给的|项目的|已登记的|配置的|这个)链接|接口文档|接口.{0,10}(?:参数|文档)|飞书|蓝湖|多维表格|缺陷表|bug\s*表|设计稿|原型图|自定义场景|\b(api|swagger|openapi|feishu|lanhu|mastergo)\b/i;
+  const subject = /(?:我给的|项目的|已登记的|配置的|这个)链接|接口文档|接口.{0,10}(?:参数|文档)|飞书|蓝湖|多维表格|缺陷表|bug\s*表|设计稿|原型|自定义场景|\b(api|swagger|openapi|feishu|lanhu|mastergo|prd)\b/i;
   const topic = lower.replace(/(?:请问|帮我|查一下|看一下|查询|现在|哪些|什么|怎么|如何|是否|有没有|这个|一下|关于|最新|告诉我|的|\b(?:what|which|how|the|read|check|show|please)\b)/gi, ' ');
   const hasPurpose = sources.some(s => relevance(topic, [s.label, s.purpose || ''].join(' ')) >= 2);
   if (!named.length && !subject.test(text) && !hasPurpose) return;

@@ -110,38 +110,41 @@ test('rendered Swagger UI exposes operations hidden in the initial HTML shell', 
   assert.match((await pullConfiguredSource(ws, 'orders')).compactText, /POST \/refund refundOrder/);
 });
 
-test('manual login, saved session, expiry, forget and project isolation in real Chromium', {
-  skip: !process.env.LOOM_TEST_DOCUMENT_BROWSER && 'Set LOOM_TEST_DOCUMENT_BROWSER=1 with a desktop display and Chrome installed',
-}, async t => {
-  const [ws, other] = projects(t);
-  let allowLogin = false;
-  let expired = false;
-  const base = await site(t, (req, res) => {
-    res.setHeader('Content-Type', 'text/html');
-    if (allowLogin) res.setHeader('Set-Cookie', 'doc_fixture=private-fixture-value; HttpOnly; Path=/');
-    if (expired || (!allowLogin && !req.headers.cookie?.includes('doc_fixture=private-fixture-value'))) {
-      res.writeHead(401); res.end('login'); return;
-    }
-    res.end('<html><body><main>限定文档正文</main></body></html>');
-  });
-  for (const project of [ws, other]) saveConfiguredSource(project, source(base));
-  await assert.rejects(pullConfiguredSource(ws, 'orders'), /需要登录/);
-  allowLogin = true;
-  try {
-    await manageDocumentLogin(ws, 'orders', 'start');
-    allowLogin = false;
-    await manageDocumentLogin(ws, 'orders', 'finish');
-    const reopened = new ShadowWorkspace(ws.paths.projectRoot, path.dirname(ws.paths.rootDir));
-    const { compactText } = await pullConfiguredSource(reopened, 'orders');
-    assert.match(compactText, /限定文档正文/);
-    assert.doesNotMatch(compactText, /private-fixture-value/);
-    const dir = path.join(ws.paths.rootDir, 'document-sessions');
-    const [file] = fs.readdirSync(dir);
-    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
-    await assert.rejects(pullConfiguredSource(other, 'orders'), /需要登录/);
-    expired = true;
+for (const reader of ['api-doc', 'lanhu'] as const) {
+  test(`${reader} manual login, saved session, expiry, forget and project isolation in real Chromium`, {
+    skip: !process.env.LOOM_TEST_DOCUMENT_BROWSER && 'Set LOOM_TEST_DOCUMENT_BROWSER=1 with a desktop display and Chrome installed',
+  }, async t => {
+    const [ws, other] = projects(t);
+    let allowLogin = false;
+    let expired = false;
+    const base = await site(t, (req, res) => {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (allowLogin) res.setHeader('Set-Cookie', 'doc_fixture=private-fixture-value; HttpOnly; Path=/');
+      if (expired || (!allowLogin && !req.headers.cookie?.includes('doc_fixture=private-fixture-value'))) {
+        res.writeHead(401); res.end('login'); return;
+      }
+      res.end('<html><body><div id="base"><p class="ax_default">限定文档正文</p></div></body></html>');
+    });
+    for (const project of [ws, other]) saveConfiguredSource(project, { ...source(base), kind: reader,
+      pluginId: reader === 'lanhu' ? 'quiteer-plugin-lanhu' : 'builtin-document' });
     await assert.rejects(pullConfiguredSource(ws, 'orders'), /需要登录/);
-  } finally { await manageDocumentLogin(ws, 'orders', 'forget'); }
-  assert.equal((await manageDocumentLogin(ws, 'orders', 'status')).compactText, '未保存登录');
-  assert.deepEqual(fs.readdirSync(ws.paths.projectRoot), []);
-});
+    allowLogin = true;
+    try {
+      await manageDocumentLogin(ws, 'orders', 'start');
+      allowLogin = false;
+      await manageDocumentLogin(ws, 'orders', 'finish');
+      const reopened = new ShadowWorkspace(ws.paths.projectRoot, path.dirname(ws.paths.rootDir));
+      const { compactText } = await pullConfiguredSource(reopened, 'orders');
+      assert.match(compactText, /限定文档正文/);
+      assert.doesNotMatch(compactText, /private-fixture-value/);
+      const dir = path.join(ws.paths.rootDir, 'document-sessions');
+      const [file] = fs.readdirSync(dir);
+      if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
+      await assert.rejects(pullConfiguredSource(other, 'orders'), /需要登录/);
+      expired = true;
+      await assert.rejects(pullConfiguredSource(ws, 'orders'), /需要登录/);
+    } finally { await manageDocumentLogin(ws, 'orders', 'forget'); }
+    assert.equal((await manageDocumentLogin(ws, 'orders', 'status')).compactText, '未保存登录');
+    assert.deepEqual(fs.readdirSync(ws.paths.projectRoot), []);
+  });
+}

@@ -34,13 +34,14 @@ export interface ConfiguredDataSource {
 }
 
 export function isDocumentSource(source: ConfiguredDataSource): boolean {
-  return source.kind === 'api-doc' || source.kind === 'scenario';
+  return source.kind === 'api-doc' || source.kind === 'scenario' ||
+    (source.kind === 'lanhu' && source.pluginId === 'quiteer-plugin-lanhu' && !resolvePluginDir(source.pluginId));
 }
 
 export async function manageDocumentLogin(workspace: ShadowWorkspace, alias: string, action: LoginAction) {
   const source = listConfiguredSources(workspace).find(s => s.alias === alias);
   if (!source || !isDocumentSource(source)) throw new Error('请选择当前项目已登记的文档来源。');
-  return { compactText: await documentSession(workspace, source.url, action) };
+  return { compactText: await documentSession(workspace, source.url, action, source.kind === 'lanhu') };
 }
 
 export function resolveSource(sources: ConfiguredDataSource[], query: string): ConfiguredDataSource {
@@ -79,9 +80,9 @@ export function resolveSource(sources: ConfiguredDataSource[], query: string): C
   const kinds: [ExternalSourceKind, RegExp][] = [
     ['api-doc', /接口文档|接口|参数|要传什么|api-doc|\b(?:api|openapi|swagger)\b/i],
     ['scenario', /自定义场景|场景|scenario/i],
-    ['feishu-table', /飞书|feishu|多维表格|bug\s*表|缺陷表/i], ['lanhu', /蓝湖|lanhu|原型图|设计稿/i], ['mastergo', /mastergo|原型图|设计稿/i],
+    ['feishu-table', /飞书|feishu|多维表格|bug\s*表|缺陷表/i], ['lanhu', /蓝湖|lanhu|原型(?:图|文档)?|\bprd\b|设计稿/i], ['mastergo', /mastergo|原型图|设计稿/i],
   ];
-  const vendorQuery = /蓝湖|lanhu|mastergo/i.test(q) ? q.replace(/原型图|设计稿/g, '') : q;
+  const vendorQuery = /蓝湖|lanhu|mastergo/i.test(q) ? q.replace(/原型(?:图|文档)?|\bprd\b|设计稿/gi, '') : q;
   const hinted = kinds.filter(([, keyword]) => keyword.test(vendorQuery)).map(([kind]) => kind);
   const topic = q.replace(/接口文档|接口|参数|自定义场景|场景|api-doc|\b(?:api|openapi|swagger)\b|查一下|查询|需要|哪些|要传什么/gi, ' ').trim();
   const candidates = sources.map(source => {
@@ -167,7 +168,8 @@ export function formatSourcesCompact(sources: ConfiguredDataSource[]): string {
     return 'No pre-configured data sources for this project. Register links in the workspace first.';
   }
   const lines = ['# Registered project links · 每次相关提问都调用 pull_source（CLI: shadow-check pull），引用本次读取结果。'];
-  if (sources.some(isDocumentSource)) lines.push('For API or scenario questions use pull_source with the question or matching alias. Cite the returned section URL.');
+  if (sources.some(s => s.kind === 'lanhu')) lines.push('For prototype or PRD questions use pull_source with the original question; cite the returned page and its scope.');
+  if (sources.some(s => s.kind === 'api-doc' || s.kind === 'scenario')) lines.push('For API or scenario questions use pull_source with the question or matching alias. Cite the returned section URL.');
   for (const s of sources) {
     lines.push(`- ${s.alias} [${s.kind}] (${s.releaseVersion}) — ${s.label}${s.purpose ? " · " + s.purpose : ""}`);
   }
@@ -208,7 +210,7 @@ export async function pullConfiguredSource(
   const matched = selectLiveSource(sources, query, live);
   const verified = (body: string) => live ? '[本次读取 ' + new Date().toISOString() + ' · ' + matched.alias + ']\n' + body : body;
   if (isDocumentSource(matched)) {
-    const compactText = await readSourceDocument(workspace, matched.url, question || query);
+    const compactText = await readSourceDocument(workspace, matched.url, question || query, matched.kind === 'lanhu');
     return { source: matched, packet: null, pluginStdout: '', compactText: verified(compactText) };
   }
 

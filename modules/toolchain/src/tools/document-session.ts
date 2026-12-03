@@ -6,12 +6,14 @@ import { atomicJson } from '../../runtime/operation-history.mjs';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { BrowserDocumentRequired, documentUrl, fetchStaticDocument, loginRequired, maxDocumentBytes, readDocument } from './document-reader.js';
 
+import { hostedLanhu, lanhuOriginAllowed, readLanhu } from './lanhu-reader.js';
+
 type State = Awaited<ReturnType<BrowserContext['storageState']>>;
 interface Login { browser: Browser; context: BrowserContext }
 const pending = new Map<string, Promise<Login>>();
 
-function sessionFile(workspace: ShadowWorkspace, url: URL): string {
-  const key = createHash('sha256').update(url.origin).digest('hex');
+function sessionFile(workspace: ShadowWorkspace, url: URL, prototype = false): string {
+  const key = createHash('sha256').update(prototype ? 'lanhu:' + url.origin : url.origin).digest('hex');
   return path.join(workspace.paths.rootDir, 'document-sessions', key + '.json');
 }
 
@@ -40,10 +42,11 @@ function originState(state: State, url: URL): State {
   };
 }
 
-async function readInBrowser(url: URL, query: string, state?: State): Promise<string> {
+async function readInBrowser(url: URL, query: string, state?: State, prototype = false): Promise<string> {
   const browser = await launch(true);
   try {
     const context = await browser.newContext({ storageState: state, serviceWorkers: 'block', extraHTTPHeaders: { 'Cache-Control': 'no-cache' }, acceptDownloads: false });
+    if (prototype) return await readLanhu(context, url, query);
     // Direct downloads (including private YAML) may never produce a browser page.
     if (state?.cookies.length) {
       try {
@@ -85,10 +88,11 @@ async function readInBrowser(url: URL, query: string, state?: State): Promise<st
   } finally { await browser.close(); }
 }
 
-export async function readSourceDocument(workspace: ShadowWorkspace, address: string, query: string): Promise<string> {
+export async function readSourceDocument(workspace: ShadowWorkspace, address: string, query: string, prototype = false): Promise<string> {
   const url = documentUrl(address);
-  const file = sessionFile(workspace, url);
-  if (fs.existsSync(file)) return readInBrowser(url, query, JSON.parse(fs.readFileSync(file, 'utf8')));
+  const file = sessionFile(workspace, url, prototype);
+  if (fs.existsSync(file)) return readInBrowser(url, query, JSON.parse(fs.readFileSync(file, 'utf8')), prototype);
+  if (prototype) return readInBrowser(url, query, undefined, true);
   try { return await fetchStaticDocument(url, query); }
   catch (error) {
     if (!(error instanceof BrowserDocumentRequired)) throw error;
@@ -97,9 +101,9 @@ export async function readSourceDocument(workspace: ShadowWorkspace, address: st
 }
 
 export type LoginAction = 'start' | 'finish' | 'forget' | 'status';
-export async function documentSession(workspace: ShadowWorkspace, address: string, action: LoginAction): Promise<string> {
+export async function documentSession(workspace: ShadowWorkspace, address: string, action: LoginAction, prototype = false): Promise<string> {
   const url = documentUrl(address);
-  const file = sessionFile(workspace, url);
+  const file = sessionFile(workspace, url, prototype);
   if (action === 'status') return pending.has(file) ? '等待完成登录' : fs.existsSync(file) ? '已保存本机登录' : '未保存登录';
   if (action === 'forget') {
     const job = pending.get(file);
@@ -130,9 +134,13 @@ export async function documentSession(workspace: ShadowWorkspace, address: strin
   const job = pending.get(file);
   if (!job) throw new Error('登录窗口已关闭或已过期，请重新登录。');
   const { context, browser } = await job;
-  const state = originState(await context.storageState(), url);
+  const captured = await context.storageState();
+  const state = prototype && hostedLanhu(url) ? {
+    cookies: captured.cookies.filter(c => /(^|\.)lanhuapp\.com$/i.test(c.domain)),
+    origins: captured.origins.filter(site => lanhuOriginAllowed(url, new URL(site.origin))),
+  } : originState(captured, url);
   if (!state.cookies.length && !state.origins.length) throw new Error('未发现本站登录会话，请先完成登录。');
-  await readInBrowser(url, '', state);
+  await readInBrowser(url, prototype ? '页面目录' : '', state, prototype);
   if (pending.get(file) !== job) throw new Error('登录已取消，请重新登录。');
   atomicJson(file, state);
   await browser.close();

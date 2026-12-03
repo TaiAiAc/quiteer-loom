@@ -14,3 +14,18 @@ shadow-check sources login orders start
 shadow-check sources login orders finish
 shadow-check sources login orders status
 ```
+
+## 蓝湖原型
+
+在对应工作区添加「蓝湖原型」，粘贴分享地址，保留地址中 `#` 后的页面定位。在「什么时候用它」填写业务词，例如“退款审核期限”。选择「试读 / 登录」核对原型里一段你认识的文字。私有页面在独立浏览器中完成登录后，回到 Loom 点「完成登录」。需要本机已安装 Chrome、Chromium 或 Edge。
+
+在 Harness 中问“查看原型文档的页面目录”，再用目录里的页面名提问，例如“退款确认页的审核期限是多久”。每次查询都会重新打开登记的链接并读取当次可见文案。读取范围取决于分享者发布的内容；只有图片、空画布或导航工具栏时，试读会提示无法取得正文。若同名页面出现在不同分组，请提供目录路径。自托管蓝湖支持与登记链接同源的原型资源。
+
+CLI 也可以试读和管理会话：
+
+```sh
+shadow-check sources add lanhu checkout '<蓝湖原型分享链接>' v1 '退款审核期限'
+shadow-check sources login checkout start
+shadow-check sources login checkout finish
+shadow-check pull '查一下蓝湖原型文档'
+```

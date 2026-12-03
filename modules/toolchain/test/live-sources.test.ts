@@ -12,7 +12,8 @@ import { IpcClient } from '../src/ipc/client.js';
 import { saveConfiguredSource, deleteConfiguredSource } from '../src/tools/sources-registry.js';
 import { getTaskPacket } from '../src/tools/task-packet.js';
 
-async function fixture(t: TestContext, Daemon = ShadowToolchainDaemon) {
+async function fixture(t: TestContext, Daemon = ShadowToolchainDaemon, packaged?: string) {
+  if (packaged) Daemon = (await import(pathToFileURL(path.join(packaged, 'dist/daemon/daemon.js')).href)).ShadowToolchainDaemon;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-live-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, 'project');
@@ -22,8 +23,11 @@ async function fixture(t: TestContext, Daemon = ShadowToolchainDaemon) {
     enableWatcher: false, enableLint: false, enableTypecheck: false });
   await daemon.start();
   const client = new Client({ name: 'live-query-test', version: '1' });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: ['--import', 'tsx',
-    fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url)), '--project', project],
+  const entry = packaged ? [path.join(packaged, 'dist/mcp/server.js')] :
+    ['--import', 'tsx', fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url))];
+  await client.connect(new StdioClientTransport({
+    command: packaged ? path.join(packaged, 'bin/node') : process.execPath,
+    args: [...entry, '--project', project],
     env: { SHADOW_TOOLCHAIN_CACHE_DIR: cache } }));
   t.after(async () => { await client.close(); await daemon.stop(); });
   const ipc = new IpcClient(daemon.workspace.paths.socketPath);
@@ -232,3 +236,76 @@ test('legacy pulls reject a packet from a different concurrent revision', async 
   await assert.rejects(readLiveWithDaemon(ipc, ws, { query: 'bugs', caller: 'codex' }), /无法核实本次飞书拉取对应的批次/);
   assert.deepEqual(methods, ['list_sources', 'pull_source']);
 });
+
+test('prototype and PRD requests resolve a registered Lanhu source and preserve explicit vendor choice', async () => {
+  const { promptSource } = await import('../src/tools/source-awareness.js');
+  const { lanhuOriginAllowed } = await import('../src/tools/lanhu-reader.js');
+  const source = { alias: 'checkout', label: '交付材料', kind: 'lanhu' as const, releaseVersion: 'v1',
+    url: 'https://lanhuapp.com/web/#/prototype', pluginId: 'quiteer-plugin-lanhu' };
+  const design = {...source, alias: 'other', kind: 'mastergo' as const};
+  for (const q of ['查一下原型文档', '看一下 PRD', '查一下蓝湖原型图']) {
+    assert.equal(promptSource([source, design], q)?.alias, 'checkout');
+  }
+  assert.equal(promptSource([source, design], '看看 MasterGo 原型图')?.alias, 'other');
+  assert.equal(promptSource([source], '不用查原型文档'), undefined);
+  for (const [host, allowed] of [['axure-file.lanhuapp.com', true], ['lanhuapp.com.example.org', false]] as const) {
+    assert.equal(lanhuOriginAllowed(new URL(source.url), new URL('https://' + host)), allowed);
+  }
+});
+
+test('Lanhu stdio returns only the current prototype, selects sitemap pages and fails after access is revoked',
+  { skip: !process.env.LOOM_TEST_LANHU_BROWSER }, async t => {
+    const { client, ws, ipc, project } = await fixture(t, ShadowToolchainDaemon, process.env.LOOM_TEST_PACKAGED_TOOLCHAIN);
+    let rule = '三天', denied = false, shellOnly = false, detailHits = 0;
+    const server = createServer((request, response) => {
+      response.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (denied) { response.writeHead(403); response.end('无权限'); return; }
+      if (request.url === '/refund.html') {
+        detailHits++;
+        response.end('<html><title>退款确认</title><body><div id="base"><div class="ax_default">审核期限' +
+          rule + '</div><div style="display:none">未发布的文字</div></div></body></html>');
+      } else if (request.url === '/hidden.html') {
+        response.end('<html><body><div id="base"><div class="ax_default">隐藏页面内容</div></div></body></html>');
+      } else {
+        const pages = '<div id="sitemapTree"><a href="/refund.html">退款确认</a></div>';
+        const content = request.url === '/home.html'
+          ? '<div id="base"><div class="ax_default">首页内容</div></div>'
+          : pages + '<iframe hidden src="/hidden.html"></iframe><iframe src="/home.html"></iframe>';
+        response.end('<html><title>播放器</title><body>分享 · 返回项目' +
+          (shellOnly ? '' : content) + '</body></html>');
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const addr = server.address(); assert.ok(addr && typeof addr === 'object');
+    const url = 'http://127.0.0.1:' + addr.port + '/web/#/proto';
+    saveConfiguredSource(ws, {alias:'checkout', label:'交付材料', kind:'lanhu',
+      pluginId:'quiteer-plugin-lanhu', releaseVersion:'v1', url});
+    const pull = async (question: string) => {
+      const result = await client.callTool({ name:'pull_source', arguments:{query:'checkout', question} });
+      return { error: result.isError, text: JSON.stringify(result.content) };
+    };
+    assert.match((await pull('列出原型页面目录')).text, /退款确认/);
+    assert.equal(detailHits, 0);
+    const home = await pull('看原型');
+    assert.match(home.text, /首页内容/);
+    assert.doesNotMatch(home.text, /隐藏页面内容/);
+    for (const value of ['三天', '五天']) {
+      rule = value;
+      const result = await pull('退款确认页的审核期限是多久');
+      assert.ok(!result.error, result.text);
+      assert.ok(result.text.includes('审核期限' + value));
+      assert.doesNotMatch(result.text, /首页内容|未发布的文字|返回项目/);
+    }
+    assert.equal(detailHits, 2);
+    denied = true;
+    const read = await pull('退款确认页的审核期限是多久');
+    assert.equal(read.error, true);
+    assert.doesNotMatch(read.text, /审核期限五天/);
+    denied = false; shellOnly = true;
+    const empty = await pull('查看原型');
+    assert.equal(empty.error, true);
+    assert.match(empty.text, /未取得可验证/);
+    assert.equal((await ipc.call<{compactText:string}>('document_login', {alias:'checkout', action:'status'})).compactText, '未保存登录');
+    assert.deepEqual(fs.readdirSync(project), []);
+  });
