@@ -585,6 +585,21 @@ fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, stric
     run_compact_response(send_ndjson_request(socket_path, req), json_output, strict)
 }
 
+fn run_todo_write(socket_path: &str, req: &str, json_output: bool) -> ExitCode {
+    match send_ndjson_request(socket_path, req) {
+        Ok(raw) => run_compact_response(Ok(raw), json_output, true),
+        Err(error) => {
+            // A missing reply can also mean the write landed before the connection broke.
+            let message = format!("Todo write unconfirmed: {error}. Check daemon status and the todo list before retrying.");
+            if json_output {
+                println!(r#"{{"ok":false,"error":{{"code":"TODO_WRITE_UNCONFIRMED","message":{}}}}}"#, escape_json_string(&message));
+            }
+            eprintln!("[shadow-check] {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_compact_response(response: Result<String, String>, json_output: bool, strict: bool) -> ExitCode {
     let raw = match response {
         Ok(r) => r,
@@ -1229,7 +1244,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("todo")),
                 escape_json_string(id)
             );
-            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+            return run_todo_write(&endpoint.socket_path, &req, opts.json_output);
         }
         if first == Some("done") {
             let Some(id) = opts.files.get(1) else {
@@ -1242,7 +1257,7 @@ fn main() -> ExitCode {
                 escape_json_string(id),
                 escape_json_string(&opts.caller)
             );
-            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+            return run_todo_write(&endpoint.socket_path, &req, opts.json_output);
         }
         if first == Some("add") {
             let title = opts.files.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
@@ -1255,7 +1270,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("todo")),
                 escape_json_string(&title)
             );
-            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+            return run_todo_write(&endpoint.socket_path, &req, opts.json_output);
         }
         let req = format!(
             r#"{{"id":{},"method":"list_todos","params":{{"status":"all","caller":{}}}}}"#,
