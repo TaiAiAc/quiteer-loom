@@ -1,0 +1,42 @@
+name: Linux package regression
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/linux-packaging.yml
+      - scripts/check-appimage.sh
+      - scripts/package-cli.mjs
+      - scripts/prepare-sidecars.mjs
+      - scripts/install-cli.sh
+      - apps/desktop/src-tauri/tauri.conf.json
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    env:
+      TAURI_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+      LOOM_CLI_RUNTIME_ID: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare native resources and test the extracted CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          npm ci
+          npm run build:ts
+          cargo build --release -p shadow-check
+          node scripts/prepare-sidecars.mjs --strict
+          node scripts/package-cli.mjs
+      - name: Build AppImage
+        run: npm --workspace @shadow/desktop run tauri -- build --bundles appimage
+      - name: Launch AppImage on Debian 13
+        run: |
+          docker run --rm -v "$PWD/target/release/bundle/appimage:/packages:ro" -v "$PWD/scripts/check-appimage.sh:/check.sh:ro" debian:13 bash -ec '
+            apt-get update -qq
+            apt-get install -y -qq xvfb xauth x11-utils dbus-x11 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2
+            runuser -u nobody -- dbus-run-session -- bash /check.sh /packages/*.AppImage'

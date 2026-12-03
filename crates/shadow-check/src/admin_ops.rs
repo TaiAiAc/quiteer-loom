@@ -73,6 +73,9 @@ pub fn resolve_toolchain_script(rel_path: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = env::current_exe() {
         if let Some(d) = exe.parent() {
+            // Standalone installations keep each build's runtime beside the CLI.
+            let revision = option_env!("LOOM_CLI_RUNTIME_ID").unwrap_or(env!("CARGO_PKG_VERSION"));
+            candidates.push(d.join("quiteer-loom-runtime").join(revision).join("toolchain").join(rel_path));
             candidates.push(d.join("resources/toolchain").join(rel_path));
             candidates.push(d.join("../Resources/resources/toolchain").join(rel_path));
             candidates.push(d.join("../Resources/toolchain").join(rel_path));
@@ -113,14 +116,31 @@ pub fn resolve_toolchain_script(rel_path: &str) -> Option<PathBuf> {
 }
 
 /// 优先解析为随包内置的 `node + <abs>/dist/mcp/server.js`，杜绝用户未全局装 shadow-mcp 时 MCP 断链
-pub fn resolve_mcp_command() -> (String, Vec<String>) {
+pub fn resolve_mcp_command() -> Result<(String, Vec<String>), String> {
     if let Some(script) = resolve_toolchain_script("dist/mcp/server.js") {
-        let node_bin = shadow_core::bundled_node(&script).or_else(|| resolve_executable("node"))
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "node".to_string());
-        return (node_bin, vec![script.to_string_lossy().to_string()]);
+        let node = runtime_node(&script)?;
+        return Ok((node.to_string_lossy().into_owned(), vec![script.to_string_lossy().into_owned()]));
     }
-    ("shadow-mcp".to_string(), Vec::new())
+    // A separately installed stdio server need not implement --version.
+    let path = env::var_os("PATH").unwrap_or_default();
+    for dir in env::split_paths(&path).filter(|dir| dir.is_absolute()) {
+        for name in if cfg!(windows) { &["shadow-mcp.exe", "shadow-mcp.cmd"][..] } else { &["shadow-mcp"][..] } {
+            let file = dir.join(name);
+            if !file.is_file() { continue; }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if !fs::metadata(&file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0) { continue; }
+            }
+            return Ok((file.to_string_lossy().into_owned(), vec![]));
+        }
+    }
+    Err("未找到 shadow-mcp，请安装包含运行时的完整 CLI 归档或桌面版。".into())
+}
+
+fn runtime_node(script: &Path) -> Result<PathBuf, String> {
+    shadow_core::bundled_node(script).or_else(|| resolve_executable("node"))
+        .ok_or_else(|| "未找到 Node 运行时，请重新安装完整 CLI 或桌面版。".into())
 }
 
 /// SessionStart Hook 静默保活：若当前项目的 shadow-daemon 未运行，自动后台拉起并短暂等待 IPC 就绪
@@ -221,7 +241,10 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
         other => return Err(format!("未知 AI 工具目标: {}（可选: all | claude-code | antigravity | codex | cursor | deepseek）", other)),
     };
 
-    let (mcp_cmd, mcp_prefix_args) = resolve_mcp_command();
+    // DeepSeek needs the CLI script as well as the MCP entry. Resolve both before
+    // creating any client file or backup, including in a mixed setup all.
+    if agents.contains(&"deepseek") { toolchain_command("setup")?; }
+    let (mcp_cmd, mcp_prefix_args) = resolve_mcp_command()?;
     let mcp_prefix_str = if mcp_prefix_args.is_empty() {
         String::new()
     } else {
@@ -518,7 +541,10 @@ pub fn run_ui(project: Option<&str>, args: &[String]) -> Result<(), String> {
 
 /// 5. `shadow-check doctor` — 全量命令行环境与宿主项目体检
 pub fn run_doctor(project_root: &str, json_output: bool) -> Result<(), String> {
-    let node_ok = resolve_executable("node").is_some();
+    let daemon = resolve_toolchain_script("dist/cli/daemon-cli.js");
+    let node_ok = daemon.as_deref().and_then(shadow_core::bundled_node).is_some() || resolve_executable("node").is_some();
+    let daemon_ok = daemon.is_some() && node_ok;
+    let mcp_ok = resolve_mcp_command().is_ok();
     let npx_ok = resolve_executable("npx").is_some();
     let uvx_ok = resolve_executable("uvx").is_some();
     let cache_dir = home_dir().join(".cache/shadow-toolchain");
@@ -530,12 +556,14 @@ pub fn run_doctor(project_root: &str, json_output: bool) -> Result<(), String> {
 
     if json_output {
         println!(
-            r#"{{"ok":{},"node":{},"npx":{},"uvx":{},"cacheWritable":{},"projectRoot":{},"hasVue":{},"hasTauri":{},"hasElectron":{}}}"#,
-            node_ok && npx_ok && cache_ok,
+            r#"{{"ok":{},"node":{},"npx":{},"uvx":{},"cacheWritable":{},"daemonRuntime":{},"mcpRuntime":{},"projectRoot":{},"hasVue":{},"hasTauri":{},"hasElectron":{}}}"#,
+            node_ok && npx_ok && cache_ok && daemon_ok && mcp_ok,
             node_ok,
             npx_ok,
             uvx_ok,
             cache_ok,
+            daemon_ok,
+            mcp_ok,
             escape_json_string(project_root),
             has_vue,
             has_tauri,
@@ -544,6 +572,8 @@ pub fn run_doctor(project_root: &str, json_output: bool) -> Result<(), String> {
     } else {
         println!("[Quiteer Loom Doctor]");
         println!("  ✓ Rust shadow-check CLI : ready");
+        println!("    shadow-daemon runtime : {}", if daemon_ok { "ready" } else { "missing" });
+        println!("    MCP runtime           : {}", if mcp_ok { "ready" } else { "missing" });
         println!("  {} Node.js runtime       : {}", if node_ok { "✓" } else { "✗" }, if node_ok { "ready" } else { "missing" });
         println!("  {} npx runner            : {}", if npx_ok { "✓" } else { "✗" }, if npx_ok { "ready" } else { "missing" });
         println!("  {} uvx runner (Win-MCP)  : {}", if uvx_ok { "✓" } else { "!" }, if uvx_ok { "ready" } else { "optional (install uv for Windows-MCP)" });
@@ -665,8 +695,7 @@ pub fn run_list_snapshots(project_root: &str) -> Result<(), String> {
 fn toolchain_command(command: &str) -> Result<Command, String> {
     let script = resolve_toolchain_script("dist/cli/daemon-cli.js")
         .ok_or_else(|| "未找到内置 shadow-daemon".to_string())?;
-    let node = shadow_core::bundled_node(&script).or_else(|| resolve_executable("node")).unwrap_or_else(|| PathBuf::from("node"));
-    let mut cmd = Command::new(node);
+    let mut cmd = Command::new(runtime_node(&script)?);
     cmd.arg(script).arg(command);
     Ok(cmd)
 }
@@ -705,7 +734,7 @@ mod tests {
         let script = root.join("resources/toolchain/dist/mcp/server.js");
         fs::create_dir_all(script.parent().unwrap()).unwrap();
         fs::write(&script, "// bundled fixture").unwrap();
-        let (cmd, args) = resolve_mcp_command();
+        let (cmd, args) = resolve_mcp_command().unwrap();
         assert_eq!(Path::new(&cmd).file_stem().unwrap(), "node");
         assert_eq!(args.len(), 1);
         assert_eq!(Path::new(&args[0]), script);

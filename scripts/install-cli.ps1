@@ -17,6 +17,27 @@ try {
   Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
 
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+  $Runtime = Join-Path $TmpDir "quiteer-loom-runtime"
+  if (Test-Path $Runtime) {
+    $Parent = Join-Path $InstallDir "quiteer-loom-runtime"
+    New-Item -ItemType Directory -Force -Path $Parent | Out-Null
+    foreach ($Build in Get-ChildItem -Directory $Runtime) {
+      foreach ($Entry in @("dist/cli/daemon-cli.js", "dist/mcp/server.js")) {
+        if (!(Test-Path (Join-Path $Build.FullName "toolchain/$Entry"))) { throw "CLI 运行时不完整: $Entry" }
+      }
+      $Destination = Join-Path $Parent $Build.Name
+      if (!(Test-Path $Destination)) {
+        $Stage = Join-Path $Parent (".install-" + [guid]::NewGuid().ToString("N"))
+        try {
+          Copy-Item $Build.FullName $Stage -Recurse
+          try { [IO.Directory]::Move($Stage, $Destination) }
+          catch { if (!(Test-Path -PathType Container $Destination)) { throw } }
+        } finally {
+          if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
+        }
+      }
+    }
+  }
   $TargetBin = Join-Path $InstallDir "shadow-check.exe"
   Move-Item -Force (Join-Path $TmpDir "shadow-check.exe") $TargetBin
 
@@ -29,6 +50,7 @@ try {
 
   if ($env:SHADOW_AUTO_SETUP -eq "1") {
     & $TargetBin setup all --project (Get-Location).Path
+    if ($LASTEXITCODE -ne 0) { throw "接入失败 (exit $LASTEXITCODE)" }
   }
   if ($env:SHADOW_AUTO_UI -eq "1") {
     & $TargetBin ui --project (Get-Location).Path

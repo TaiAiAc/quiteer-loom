@@ -38,15 +38,41 @@ esac
 
 URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+stage=''
+bin_stage=''
+cleanup() {
+  rm -rf "$TMP_DIR"
+  if [ -n "$stage" ]; then rm -rf "$stage"; fi
+  if [ -n "$bin_stage" ]; then rm -f "$bin_stage"; fi
+}
+trap cleanup EXIT
 
 echo "正在从 GitHub Releases 下载 ${ASSET}..."
 curl -fsSL "$URL" -o "${TMP_DIR}/${ASSET}"
 tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
 
 mkdir -p "$INSTALL_DIR"
-mv "${TMP_DIR}/shadow-check" "${INSTALL_DIR}/shadow-check"
-chmod +x "${INSTALL_DIR}/shadow-check"
+# Publish complete immutable runtimes first. Older CLI processes and saved MCP
+# commands may still refer to a previous build after the executable is upgraded.
+if [ -d "$TMP_DIR/quiteer-loom-runtime" ]; then
+  runtimes="$INSTALL_DIR/quiteer-loom-runtime"
+  mkdir -p "$runtimes"
+  for src in "$TMP_DIR"/quiteer-loom-runtime/*; do
+    [ -f "$src/toolchain/dist/cli/daemon-cli.js" ] && [ -f "$src/toolchain/dist/mcp/server.js" ] || exit 1
+    dst="$runtimes/${src##*/}"
+    if [ ! -d "$dst" ]; then
+      stage="$(mktemp -d "$runtimes/.install-XXXXXX")"
+      cp -R "$src" "$stage/"
+      mv "$stage/${src##*/}" "$runtimes/" || [ -d "$dst" ]
+      rm -rf "$stage"
+      stage=''
+    fi
+  done
+fi
+bin_stage="$(mktemp "$INSTALL_DIR/.shadow-check-XXXXXX")"
+cp "${TMP_DIR}/shadow-check" "$bin_stage"
+chmod +x "$bin_stage"
+mv -f "$bin_stage" "${INSTALL_DIR}/shadow-check"
 
 echo "安装完成: ${INSTALL_DIR}/shadow-check"
 
