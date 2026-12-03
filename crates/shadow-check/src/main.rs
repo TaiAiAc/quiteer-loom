@@ -458,43 +458,138 @@ fn extract_files_from_hook_payload(raw_stdin: &str) -> Vec<String> {
     out
 }
 
-fn is_redundant_lint_command(raw_stdin: &str) -> bool {
-    let payload = parse_json(raw_stdin.trim()).ok();
-    let command = match payload.as_ref() {
-        Some(value) => {
-            let input = value.get("tool_input").unwrap_or(value);
-            let Some(command) = ["command", "CommandLine", "cmd"]
-                .iter()
-                .find_map(|key| input.get(key)) else { return false };
-            if let Some(text) = command.as_str() {
-                text.to_owned()
-            } else if let Some(argv) = command.as_array() {
-                argv.iter().filter_map(|arg| arg.as_str()).collect::<Vec<_>>().join(" ")
-            } else {
-                return false;
+fn lint_invocation(argv: &[&str], depth: u8) -> bool {
+    let mut args = argv;
+    while let Some((word, rest)) = args.split_first() {
+        if matches!(*word, "env" | "command" | "exec")
+            || word.split_once('=').is_some_and(|(key, _)| {
+                !key.is_empty() && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            })
+        {
+            args = rest;
+        } else {
+            break;
+        }
+    }
+    let Some((exe, args)) = args.split_first() else {
+        return false;
+    };
+    let name = exe
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(exe)
+        .to_ascii_lowercase();
+    let name = name
+        .strip_suffix(".cmd")
+        .or_else(|| name.strip_suffix(".exe"))
+        .unwrap_or(&name);
+    if depth < 4 && matches!(name, "bash" | "sh" | "zsh" | "dash") {
+        if let [flag, script, ..] = args {
+            if matches!(*flag, "-c" | "-lc") {
+                return shell_runs_lint(script, depth + 1);
             }
         }
-        None => raw_stdin.to_owned(),
+    }
+
+    let tool_args = match (name, args) {
+        ("pnpm" | "npm", ["exec", rest @ ..]) => rest,
+        ("npx" | "pnpm" | "yarn", rest) => rest,
+        _ => &[][..],
     };
-    let lower = command.to_lowercase();
-    let redundant = [
-        "npm run lint",
-        "npm run typecheck",
-        "pnpm lint",
-        "pnpm run lint",
-        "pnpm typecheck",
-        "pnpm run typecheck",
-        "pnpm exec eslint",
-        "pnpm exec vue-tsc",
-        "pnpm eslint",
-        "pnpm vue-tsc",
-        "yarn lint",
-        "npx eslint",
-        "npx vue-tsc",
-        "vue-tsc --noemit",
-        "tsc --noemit",
-    ];
-    redundant.iter().any(|pat| lower.contains(pat))
+    if let [compiler, flag, ..] = tool_args {
+        if matches!(*compiler, "tsc" | "vue-tsc") && flag.eq_ignore_ascii_case("--noemit") {
+            return true;
+        }
+    }
+
+    let first = args
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let second = args
+        .get(1)
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        (name, first.as_str(), second.as_str()),
+        ("npm" | "pnpm", "run", "lint" | "typecheck")
+            | ("pnpm", "lint" | "typecheck" | "eslint" | "vue-tsc", _)
+            | ("pnpm", "exec", "eslint" | "vue-tsc")
+            | ("yarn", "lint", _)
+            | ("npx", "eslint" | "vue-tsc", _)
+            | ("tsc" | "vue-tsc", "--noemit", _)
+    )
+}
+
+fn shell_runs_lint(command: &str, depth: u8) -> bool {
+    let mut args = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut quote = None;
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if quote.is_none() && ch == '#' && !started {
+            while chars.next_if(|c| *c != '\n').is_some() {}
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            if let Some(next) = chars.next_if(|c| c.is_whitespace() || "'\"\\;&|".contains(*c)) {
+                if next != '\n' {
+                    word.push(next);
+                    started = true;
+                }
+                continue;
+            }
+        }
+        if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            started = true;
+        } else if quote.is_none() && (ch.is_whitespace() || ";&|".contains(ch)) {
+            if started {
+                args.push(std::mem::take(&mut word));
+                started = false;
+            }
+            if ";&|\n".contains(ch) {
+                if lint_invocation(&args.iter().map(String::as_str).collect::<Vec<_>>(), depth) {
+                    return true;
+                }
+                args.clear();
+            }
+        } else {
+            word.push(ch);
+            started = true;
+        }
+    }
+    if started {
+        args.push(word);
+    }
+    lint_invocation(&args.iter().map(String::as_str).collect::<Vec<_>>(), depth)
+}
+
+fn is_redundant_lint_command(raw_stdin: &str) -> bool {
+    let Ok(value) = parse_json(raw_stdin.trim()) else {
+        return shell_runs_lint(raw_stdin, 0);
+    };
+    let input = value.get("tool_input").unwrap_or(&value);
+    let Some(command) = ["command", "CommandLine", "cmd"]
+        .iter()
+        .find_map(|key| input.get(key))
+    else {
+        return false;
+    };
+    if let Some(text) = command.as_str() {
+        return shell_runs_lint(text, 0);
+    }
+    command
+        .as_array()
+        .and_then(|argv| {
+            argv.iter()
+                .map(|arg| arg.as_str())
+                .collect::<Option<Vec<_>>>()
+        })
+        .is_some_and(|argv| lint_invocation(&argv, 0))
 }
 
 fn read_stdin_if_piped() -> String {
@@ -1454,6 +1549,26 @@ mod tests {
         assert!(!is_redundant_lint_command(r#"{"tool_input":{"CommandLine":"git status"}}"#));
         assert!(!is_redundant_lint_command(r#"{"tool_input":{"Path":"README.md","content":"Run pnpm typecheck"}}"#));
         assert!(is_redundant_lint_command(r#"{"tool_input":{"cmd":"pnpm exec vue-tsc"}}"#));
+    }
+
+    #[test]
+    fn guard_distinguishes_shell_commands_from_printed_arguments() {
+        for command in [
+            r#"{"tool_input":{"command":"printf '%s\\n' 'pnpm typecheck'"}}"#,
+            r#"echo "text && pnpm exec eslint"; git status"#,
+            r#"{"tool_input":{"cmd":["printf","%s","pnpm","typecheck"]}}"#,
+            "git status # pnpm typecheck",
+            "pnpm typecheck-docs",
+        ] {
+            assert!(!is_redundant_lint_command(command), "{command}");
+        }
+        for command in [
+            "cd app && pnpm typecheck", "git status; npm run lint", "npx tsc --noEmit",
+            r#"{"tool_input":{"cmd":["bash","-lc","cd app && pnpm exec eslint"]}}"#,
+            r#"{"tool_input":{"cmd":["pnpm","exec","vue-tsc"]}}"#,
+        ] {
+            assert!(is_redundant_lint_command(command), "{command}");
+        }
     }
 
     #[test]
