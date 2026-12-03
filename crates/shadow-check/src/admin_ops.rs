@@ -599,27 +599,32 @@ pub fn run_skills(project_root: &str, args: &[String]) -> Result<(), String> {
         ("modern-web-guidance", "GoogleChrome/modern-web-guidance", "官方认证 · Chrome Modern Web Guidance"),
         ("chrome-devtools", "ChromeDevTools/chrome-devtools-mcp", "官方认证 · Chrome DevTools Skill"),
         ("playwright-cli", "microsoft/playwright-cli", "官方认证 · Playwright CLI E2E"),
-        ("frontend-design", "vercel-labs/agent-skills", "官方认证 · Vercel Frontend Design"),
+        ("web-design-guidelines", "vercel-labs/agent-skills", "官方认证 · Vercel Web Design Guidelines"),
     ];
 
     if sub == "install" {
         let target = args.get(1).ok_or_else(|| "Usage: shadow-check skills install <id-or-source>".to_string())?;
+        let target = if target == "frontend-design" { "web-design-guidelines" } else { target };
         let matched = whitelist
             .iter()
             .find(|(id, src, _)| *id == target || *src == target)
             .ok_or_else(|| format!("安全拦截：{} 不在 Quiteer Loom 官方白名单中", target))?;
 
-        let npx = resolve_executable("npx").unwrap_or_else(|| PathBuf::from("npx"));
-        let status = Command::new(npx)
-            .args(["skills", "add", matched.1, "-g", "-y"])
-            .current_dir(project_root)
-            .status()
-            .map_err(|e| format!("执行 npx skills add 失败: {}", e))?;
-        if status.success() {
-            println!("OK: installed skill {} ({})", matched.0, matched.1);
-            return Ok(());
+        if matched.1 == "builtin:quiteer-shadow" {
+            for path in shadow_core::skills::install_builtin()? { println!("{}", path.display()); }
+        } else {
+            let daemon = resolve_toolchain_script("dist/cli/daemon-cli.js")
+                .ok_or("未找到工具链，请重新安装完整的 Quiteer Loom。")?;
+            let skill = match matched.0 {
+                "antfu-vue" => Some("vue"),
+                "web-design-guidelines" | "playwright-cli" | "chrome-devtools" => Some(matched.0),
+                _ => None,
+            };
+            shadow_core::skills::install_external(&daemon, &runtime_node(&daemon)?, project_root,
+                matched.1, skill, None, true)?;
         }
-        return Err(format!("安装 Skill {} 失败", matched.0));
+        println!("OK: installed skill {} ({})", matched.0, matched.1);
+        return Ok(());
     }
 
     println!("[Quiteer Loom Curated Skills Whitelist]");

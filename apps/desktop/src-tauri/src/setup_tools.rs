@@ -25,7 +25,7 @@ fn expand_target_path(raw: &str, project_root: &str) -> PathBuf {
 }
 
 /// 兼容 macOS Finder / GUI 启动 PATH 缺失的场景，探测可执行文件是否可用
-fn resolve_executable(cmd: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_executable(cmd: &str) -> Option<PathBuf> {
     let runnable = |program: &Path| -> bool {
         Command::new(program)
             .arg("--version")
