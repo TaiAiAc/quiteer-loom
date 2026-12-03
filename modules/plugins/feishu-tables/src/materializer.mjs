@@ -25,27 +25,120 @@ export function resolveShadowProjectDir(projectRoot, cacheBaseDir) {
   return path.join(base, hash);
 }
 
-function storeDeduplicatedBuffer(projectShadowDir, versionDir, filename, buffer) {
-  const poolDir = path.join(projectShadowDir, 'assets-pool');
-  fs.mkdirSync(poolDir, { recursive: true });
-  const ext = path.extname(filename) || '.png';
-  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
-  const poolPath = path.join(poolDir, `${hash}${ext}`);
-  if (!fs.existsSync(poolPath)) {
-    fs.writeFileSync(poolPath, buffer);
-  }
-
+function linkPoolAsset(poolPath, versionDir, filename, hashPrefix) {
   const assetsDir = path.join(versionDir, 'assets');
   fs.mkdirSync(assetsDir, { recursive: true });
   const basename = path.basename(filename).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') || 'attachment';
   let dest = path.join(assetsDir, basename);
-  if (fs.existsSync(dest)) dest = path.join(assetsDir, hash + '-' + basename);
+  if (fs.existsSync(dest)) dest = path.join(assetsDir, hashPrefix + '-' + basename);
   try {
     if (!fs.existsSync(dest)) fs.linkSync(poolPath, dest);
   } catch {
     fs.copyFileSync(poolPath, dest);
   }
   return dest;
+}
+
+function loadTokenIndex(poolDir) {
+  const indexPath = path.join(poolDir, 'token-index.json');
+  if (!fs.existsSync(indexPath)) return Object.create(null);
+  try {
+    const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : Object.create(null);
+  } catch {
+    return Object.create(null);
+  }
+}
+
+function saveTokenIndex(poolDir, tokenIndex) {
+  fs.mkdirSync(poolDir, { recursive: true });
+  const indexPath = path.join(poolDir, 'token-index.json');
+  const tmpPath = path.join(poolDir, `.token-index-${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(tokenIndex, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmpPath, indexPath);
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
+  }
+}
+
+/**
+ * 按 file_token 查询本地去重附件池中是否已缓存该附件，命中则可直接硬链接复用而跳过网络下载
+ */
+export function resolveCachedPoolAsset(projectRoot, fileToken, cacheBaseDir) {
+  if (!fileToken) return null;
+  const shadowDir = resolveShadowProjectDir(projectRoot, cacheBaseDir);
+  const poolDir = path.join(shadowDir, 'assets-pool');
+  const tokenIndex = loadTokenIndex(poolDir);
+  const poolFileName = tokenIndex[fileToken];
+  if (!poolFileName || typeof poolFileName !== 'string') return null;
+  const poolPath = path.join(poolDir, path.basename(poolFileName));
+  return fs.existsSync(poolPath) ? poolPath : null;
+}
+
+/**
+ * 汇总待拉取附件：命中本地 file_token 缓存的直接跳过下载；未命中的按 fileToken 去重后并发下载
+ */
+export async function collectAttachmentsWithCache(
+  pendingAttachments,
+  { projectRoot, cacheBaseDir, downloader, concurrency = 6 },
+) {
+  if (!pendingAttachments.length) return [];
+  const results = [];
+  const uniquePending = new Map();
+
+  for (const att of pendingAttachments) {
+    const cachedPoolPath = att.fileToken ? resolveCachedPoolAsset(projectRoot, att.fileToken, cacheBaseDir) : null;
+    if (cachedPoolPath) {
+      results.push({ ...att, poolPath: cachedPoolPath });
+      continue;
+    }
+    const key = att.fileToken || `${att.rowRef}:${att.filename}`;
+    if (!uniquePending.has(key)) {
+      uniquePending.set(key, { primary: att, copies: [att] });
+    } else {
+      uniquePending.get(key).copies.push(att);
+    }
+  }
+
+  const queue = Array.from(uniquePending.values());
+  const workerCount = Math.min(Math.max(1, concurrency), queue.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < queue.length) {
+      const idx = cursor++;
+      const { primary, copies } = queue[idx];
+      try {
+        const buffer = await downloader(primary);
+        for (const copy of copies) {
+          results.push({ ...copy, buffer });
+        }
+      } catch (err) {
+        console.warn(`跳过下载失败附件 ${primary.filename}: ${err.message}`);
+      }
+    }
+  }
+
+  if (workerCount > 0) {
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
+  return results;
+}
+
+function storeDeduplicatedBuffer(projectShadowDir, versionDir, filename, buffer) {
+  const poolDir = path.join(projectShadowDir, 'assets-pool');
+  fs.mkdirSync(poolDir, { recursive: true });
+  const ext = path.extname(filename) || '.png';
+  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
+  const poolFileName = `${hash}${ext}`;
+  const poolPath = path.join(poolDir, poolFileName);
+  if (!fs.existsSync(poolPath)) {
+    fs.writeFileSync(poolPath, buffer);
+  }
+
+  const dest = linkPoolAsset(poolPath, versionDir, filename, hash);
+  return { dest, poolFileName };
 }
 
 function dirSize(dirPath) {
@@ -101,8 +194,27 @@ export function materializeTableArchive({
   const staging = fs.mkdtempSync(path.join(taskDir, '.pull-'));
   let unlock;
   try {
+    const poolDir = path.join(shadowDir, 'assets-pool');
+    let tokenIndex = null;
+    let tokenIndexDirty = false;
     for (const att of attachments) {
-      storeDeduplicatedBuffer(shadowDir, staging, att.filename, att.buffer);
+      if (att.poolPath && fs.existsSync(att.poolPath)) {
+        const hashPrefix = path.basename(att.poolPath, path.extname(att.poolPath)) || 'cached';
+        linkPoolAsset(att.poolPath, staging, att.filename, hashPrefix);
+        continue;
+      }
+      if (!att.buffer) continue;
+      const { poolFileName } = storeDeduplicatedBuffer(shadowDir, staging, att.filename, att.buffer);
+      if (att.fileToken) {
+        if (!tokenIndex) tokenIndex = loadTokenIndex(poolDir);
+        if (tokenIndex[att.fileToken] !== poolFileName) {
+          tokenIndex[att.fileToken] = poolFileName;
+          tokenIndexDirty = true;
+        }
+      }
+    }
+    if (tokenIndexDirty && tokenIndex) {
+      saveTokenIndex(poolDir, tokenIndex);
     }
     unlock = lockArchive(taskDir);
     const indexPath = path.join(taskDir, 'index.json');
