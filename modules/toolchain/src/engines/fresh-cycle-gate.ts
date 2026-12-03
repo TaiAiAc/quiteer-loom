@@ -14,7 +14,7 @@ export class FreshCycleGate {
   private currentCycleStartedAt: number | null = null;
   private lastCycleStartedAt: number | null = null;
   private lastCycleCompletedAt: number | null = null;
-  private waiters: Array<{ cutoffMs: number; resolve: (bound: boolean) => void }> = [];
+  private waiters: Array<{ readCutoff: () => number; resolve: (bound: boolean) => void }> = [];
 
   public reset(): void {
     this.compiling = false;
@@ -64,7 +64,7 @@ export class FreshCycleGate {
 
     const stillWaiting: typeof this.waiters = [];
     for (const waiter of this.waiters) {
-      if (this.isBoundTo(waiter.cutoffMs)) {
+      if (this.isBoundTo(waiter.readCutoff())) {
         waiter.resolve(true);
       } else {
         stillWaiting.push(waiter);
@@ -77,14 +77,15 @@ export class FreshCycleGate {
    * Resolves true once a cycle that started at or after cutoffMs has completed.
    * Resolves false if the timeout elapses first. Not a fixed-timer "sleep then read".
    */
-  public waitForCutoff(cutoffMs: number, timeoutMs: number): Promise<boolean> {
-    if (this.isBoundTo(cutoffMs)) {
+  public waitForCutoff(cutoff: number | (() => number), timeoutMs: number): Promise<boolean> {
+    const readCutoff = typeof cutoff === 'function' ? cutoff : () => cutoff;
+    if (this.isBoundTo(readCutoff())) {
       return Promise.resolve(true);
     }
 
     return new Promise((resolve) => {
       const waiter = {
-        cutoffMs,
+        readCutoff,
         resolve: (bound: boolean) => {
           clearTimeout(timer);
           resolve(bound);
@@ -138,7 +139,7 @@ const FRESH_WALK_IGNORED_DIRS = new Set([
   '.cache',
 ]);
 
-function safeMtimeMs(filePath: string): number {
+export function safeMtimeMs(filePath: string): number {
   try {
     const stat = fs.statSync(filePath);
     return Math.max(stat.mtimeMs, stat.ctimeMs);
@@ -152,7 +153,7 @@ function safeMtimeMs(filePath: string): number {
  * or of typecheck-relevant sources and tsconfig files when no file list is given.
  */
 export function collectTypecheckFreshCutoffMs(
-  projectRoot: string, files?: string[], programFiles?: ReadonlySet<string>,
+  projectRoot: string, files?: string[], programFiles?: ReadonlySet<string>, generatedInputs?: ReadonlyMap<string, number>,
 ): number {
   let maxMtime = 0;
   const visit = (target: string): void => {
@@ -163,7 +164,11 @@ export function collectTypecheckFreshCutoffMs(
   // --listFiles includes imports outside the project as well as declaration files.
   for (const input of programFiles ?? []) {
     // A deleted input from the previous program needs a new batch too.
-    maxMtime = Math.max(maxMtime, safeMtimeMs(input) || Date.now());
+    const stamp = safeMtimeMs(input);
+    // vue-tsc can rewrite its own global declarations during compilation.
+    // A later edit or deletion must still invalidate the completed batch.
+    if (stamp && generatedInputs?.get(input) === stamp) continue;
+    maxMtime = Math.max(maxMtime, stamp || Date.now());
   }
   const root = path.resolve(projectRoot);
 

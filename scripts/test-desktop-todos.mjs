@@ -573,6 +573,10 @@ test('desktop todo form and project isolation', async t => {
     await workspacePage.getByRole('button', { name: '新建工作区' }).click();
     await workspacePage.getByText('工作区', { exact: true }).first().click();
     await workspacePage.getByText('工作区配置', { exact: true }).first().click();
+    const nameInput = workspacePage.getByPlaceholder(/输入工作区项目名称/);
+    await nameInput.fill('renamed A');
+    await nameInput.press('Enter');
+    await workspacePage.getByLabel('选择工作区', {exact:true}).filter({hasText:'renamed A'}).waitFor();
     picked = b;
     await workspacePage.getByRole('button', { name: /新建工作区/ }).click();
     assert.deepEqual(registry.map(ws => ws.path), [b,a]);

@@ -43,6 +43,12 @@ test('startup installs five clients, off survives another startup, and an open M
     [script, 'harness', action, '--project', path.join(home,project), '--sidecar', process.execPath, ...extra], { env })).stdout);
   assert.equal((await run('sync')).agents.length, 5);
   const cursor = path.join(home,'.cursor','mcp.json');
+  const state = path.join(home, '.config/quiteer-loom/harness/state.json');
+  const before = [state, cursor].map(file => fs.readFileSync(file));
+  for (const target of ['missing', '.cursor/mcp.json']) {
+    await assert.rejects(run('sync', target), /项目目录无效/);
+    assert.deepEqual([state, cursor].map(file => fs.readFileSync(file)), before);
+  }
   const config = JSON.parse(fs.readFileSync(cursor,'utf8'));
   const command = config.mcpServers['shadow-toolchain'];
   config.mcpServers.personal = { command: 'other' };

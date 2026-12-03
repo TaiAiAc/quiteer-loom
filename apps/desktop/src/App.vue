@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { version as desktopVersion } from "../package.json";
 import type { AgentTaskPacket, DaemonHealthResult, GetDiagnosticsResult, QuiteerPluginManifest, TaskPacketListItem, TelemetrySnapshot } from '@shadow/protocol';
 import DocumentSourceDialog from './components/DocumentSourceDialog.vue';
 import { SAlert, SAppShell, SIcon, SButton, SButtonIcon, SCard, SCheckbox, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SLayoutTrigger, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
@@ -282,7 +283,10 @@ const expandedNavGroups = ref<string[]>([]);
 const appShellMenuProps = computed(() => ({
   tree: {
     expanded: expandedNavGroups.value,
-    'onUpdate:expanded': (groups: string[]) => { expandedNavGroups.value = groups.slice(-1); },
+    'onUpdate:expanded': (groups: string[]) => {
+      const opened = groups.find(group => !expandedNavGroups.value.includes(group));
+      expandedNavGroups.value = opened ? [opened] : groups;
+    },
   },
 }));
 watch(projectRoot, () => {
@@ -347,9 +351,16 @@ async function triggerSelfCheck(manual = false): Promise<void> {
     ? `启动自检完成：${selfCheck.value.items.filter((i) => i.ok).length}/${selfCheck.value.items.length} 项通过`
     : '请在桌面端运行环境自检');
 }
-const integrationToggles = ref<typeof DEFAULT_AGENT_BUNDLE_OPTIONS>({ ...DEFAULT_AGENT_BUNDLE_OPTIONS });
+const integrationToggles = ref<typeof DEFAULT_AGENT_BUNDLE_OPTIONS>({
+  ...DEFAULT_AGENT_BUNDLE_OPTIONS,
+  includeWindowsMcp: /Windows/i.test(navigator.userAgent),
+  includeMacPeekaboo: /Macintosh/i.test(navigator.userAgent),
+});
+const platformSwitches = INTEGRATION_SWITCHES.filter(item =>
+  (item.key !== 'includeWindowsMcp' || integrationToggles.value.includeWindowsMcp) &&
+  (item.key !== 'includeMacPeekaboo' || integrationToggles.value.includeMacPeekaboo));
 const visibleIntegrationSwitches = computed(() => activeAgent.value === 'deepseek'
-  ? INTEGRATION_SWITCHES.filter(item => item.key === 'enableRepoMap' || item.key === 'enableWorkspaceTodos') : INTEGRATION_SWITCHES);
+  ? INTEGRATION_SWITCHES.filter(item => item.key === 'enableRepoMap' || item.key === 'enableWorkspaceTodos') : platformSwitches);
 const dshDisabled = computed(() => computeDisabledCapabilities({
   enableRepoMap: integrationToggles.value.enableRepoMap,
   enableWorkspaceTodos: integrationToggles.value.enableWorkspaceTodos,
@@ -469,7 +480,7 @@ async function refreshWorkspaceFoldersHealth(ws?: RegisteredWorkspace): Promise<
 async function connectAndStart(): Promise<void> {
   const targetRoot = projectRoot.value.trim();
   if (!targetRoot) {
-    showToast('请先点击顶部「选择目录」或粘贴真实的本地项目路径');
+    showToast('请点击顶部「选择仓库」，选择一个存在的本地目录');
     return;
   }
   localStorage.setItem('quiteer_last_project', targetRoot);
@@ -513,6 +524,7 @@ async function connectAndStart(): Promise<void> {
     if (targetRoot !== projectRoot.value) return;
     health.value = null;
     diagResult.value = null;
+    folderHealthMap.value = { ...folderHealthMap.value, [targetRoot]: null };
     errorMsg.value = err instanceof Error ? err.message : String(err);
     await updateTrayStatus('未连接守护进程');
   } finally {
@@ -525,7 +537,12 @@ async function stopCurrentDaemon(): Promise<void> {
   try {
     const ws = activeWorkspace.value;
     const targets = ws ? workspaceFolders(ws) : [projectRoot.value];
-    await Promise.allSettled(targets.map((f) => stopManagedDaemon(f)));
+    const stopped = await Promise.allSettled(targets.map(f => stopManagedDaemon(f)));
+    const failures = stopped.flatMap((result, i) => result.status === 'rejected' ? [targets[i] + '：' + String(result.reason)] : []);
+    if (failures.length) {
+      observingDaemon = true;
+      throw new Error('部分守护进程停止失败：' + failures.join('、'));
+    }
     health.value = null;
     diagResult.value = null;
     const cleared: Record<string, DaemonHealthResult | null> = { ...folderHealthMap.value };
@@ -933,10 +950,13 @@ function handleStartFeishuQr(): Promise<void> {
   });
 }
 
-function handleInstallFeishuCli(): Promise<void> {
-  return runFeishuAction('install', async () => {
-    await manageFeishuCli({ action: 'install' });
-    showToast('飞书 CLI 已就绪');
+function handleInstallFeishuCli(): void {
+  requestConfirm({
+    title: '安装飞书 CLI？', message: '将官方飞书 CLI 安装到本机，之后可在这里卸载。', confirmLabel: '安装',
+    onConfirm: () => runFeishuAction('install', async () => {
+      await manageFeishuCli({ action: 'install' });
+      showToast('飞书 CLI 已就绪');
+    }),
   });
 }
 
@@ -1123,7 +1143,7 @@ async function handleSaveWorkspaceName(): Promise<void> {
     workspaceNameDraft.value = ws.name;
     return;
   }
-  ws.name = nextName;
+  workspaces.value = workspaces.value.map(item => item.path === ws.path ? { ...item, name: nextName } : item);
   await persistWorkspaces();
   showToast(`工作区名称已更新为「${nextName}」`);
 }
@@ -1210,7 +1230,6 @@ function activateWorkspace(ws: RegisteredWorkspace): void {
   projectRoot.value = ws.path;
   localStorage.setItem('quiteer_last_project', ws.path);
   selectedWorkspacePath.value = ws.path;
-  showToast(`已切换当前激活工作区：${ws.name}`);
   void connectAndStart();
   void refreshTodos();
   void refreshShieldState();
@@ -1380,9 +1399,6 @@ async function handleTodoModalSubmit(payload: TodoSubmission): Promise<boolean> 
     return false;
   }
   try {
-    if (!health.value) {
-      await connectAndStart();
-    }
     if (payload.id) {
       await editWorkspaceTodoItem(project, { ...payload, id: payload.id });
       showToast(`已更新待办 ${payload.id}`);
@@ -1615,7 +1631,7 @@ async function pollLiveCockpit(): Promise<void> {
       }
     }
   } catch (err) {
-    if (target === projectRoot.value) { health.value = null; diagResult.value = null; telemetry.value = null; errorMsg.value = String(err); await updateTrayStatus('未连接守护进程'); }
+    if (target === projectRoot.value) { folderHealthMap.value = { ...folderHealthMap.value, [target]: null }; health.value = null; diagResult.value = null; telemetry.value = null; errorMsg.value = String(err); await updateTrayStatus('未连接守护进程'); }
   } finally {
     pollInFlight = false;
   }
@@ -1691,7 +1707,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
         <SLayoutTrigger aria-label="展开或收起侧栏" title="展开或收起侧栏" />
       </div>
       <div v-if="sidebarOpen" class="sidebar-settings">
-        <SSelect v-if="workspaces.length"
+        <SSelect v-if="workspaces.length" :key="activeWorkspace?.name"
           :model-value="activeWorkspace?.path ?? ''" :items="workspaceSelectItems"
           size="sm" placeholder="选择工作区" class="full-width"
           :trigger-props="{ 'aria-label': '选择工作区' }"
@@ -1714,6 +1730,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
             size="sm" @update:model-value="toggleNotifications" />
         </div>
         <DesktopThemeControls />
+        <small class="supporting">Quiteer Loom {{ desktopVersion }}</small>
       </div>
     </template>
 
@@ -1771,7 +1788,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
                 {{ loading ? '启动中...' : health ? '重新同步' : '启动守护进程' }}
               </SButton>
               <SButton v-if="health" variant="pure" size="sm" @click="runLintNow">增量 Lint</SButton>
-              <SButton v-if="health" variant="pure" size="sm" @click="requestConfirm({ title: '停止守护进程？', message: '将停止当前项目或工作区的后台守护进程。', confirmLabel: '停止', onConfirm: stopCurrentDaemon })">停止</SButton>
+              <SButton v-if="health" variant="pure" size="sm" @click="requestConfirm({ title: '停止守护进程？', message: '将停止当前项目或工作区的后台守护进程。', confirmLabel: '停止', danger: true, onConfirm: stopCurrentDaemon })">停止</SButton>
             </div>
           </template>
         </SCard>
@@ -1814,7 +1831,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           <template #header>
             <div>
               <h2 class="panel-title">诊断结果</h2>
-              <div class="muted">与 MCP 及 Rust shadow-check 喂给 AI 的内容完全一致</div>
+              <div class="muted">这里显示当前项目的检查结果，编码助手也可以读取同一份诊断。</div>
             </div>
 
           </template>
@@ -2219,7 +2236,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           <template #header>
             <div>
               <h2 class="panel-title">监听端口 ({{ filteredPorts.length }} / {{ ports.length }})</h2>
-              <div class="muted">自动识别进程名与用途，默认隐藏 Windows 系统端口，避免误杀关键系统服务。</div>
+              <div class="muted">按进程名和用途查看监听端口。终止进程前，请确认它属于当前项目。</div>
             </div>
             <SButton color="primary" size="sm" @click="refreshPorts">重新扫描端口</SButton>
           </template>
@@ -2381,7 +2398,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           </template>
           <div class="inline-group">
             <SInput v-model="snapshotLabel" size="sm" class="search-field" placeholder="快照标签（如 before-refactor）" clearable />
-            <SButton color="primary" size="sm" :disabled="!projectRoot.trim()" @click="handleCreateSnapshot">
+            <SButton color="primary" size="sm" :disabled="!worktrees.length" @click="handleCreateSnapshot">
               立即打安全快照
             </SButton>
           </div>
@@ -2392,7 +2409,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           <template #content="{ value }">
             <SCard v-if="value === 'snapshots'" :scrollable="false">
               <SEmpty v-if="!snapshots.length" size="sm"
-                :description="projectRoot.trim() ? '当前仓库暂无安全快照，可在上方创建。' : '请先选择本地 Git 仓库。'" />
+                :description="worktrees.length ? '当前仓库暂无安全快照，可在上方创建。' : '请先选择本地 Git 仓库。'" />
               <SList v-else class="record-list">
                 <SListItem v-for="snap in snapshots" :key="snap.refName" class="git-list-item">
                   <div class="git-history-entry">

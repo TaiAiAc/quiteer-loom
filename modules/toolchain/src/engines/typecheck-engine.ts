@@ -6,7 +6,7 @@ import type { DiagnosticSeverity, DiagnosticSource, UnifiedDiagnostic } from '@s
 import type { EngineState, TypecheckFreshness } from '@shadow/protocol';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { resolveSolutionTypecheckConfig } from '../config/tsconfig-generator.js';
-import { collectTypecheckFreshCutoffMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FRESH_FILE_CLOCK_MARGIN_MS, FreshCycleGate, TYPECHECK_FRESH_EXTS } from './fresh-cycle-gate.js';
+import { collectTypecheckFreshCutoffMs, safeMtimeMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FRESH_FILE_CLOCK_MARGIN_MS, FreshCycleGate, TYPECHECK_FRESH_EXTS } from './fresh-cycle-gate.js';
 
 /**
  * 匹配标准 tsc / tsgo / vue-tsc --pretty false 输出：
@@ -230,6 +230,7 @@ export class TypecheckEngine {
   private child: ChildProcess | null = null;
   private mode: DiagnosticSource = 'ts7';
   private stopped = false;
+  private generatedInputs = new Map<string, number>();
   private lastBatch: ParsedWatchBatch | null = null;
   private checkingConfig: string | undefined;
   private failure: Extract<TypecheckFreshness, { detail: string }> | null = null;
@@ -287,18 +288,10 @@ export class TypecheckEngine {
     });
     const cutoffFiles = relevant.length && this.checkingConfig
       ? [...relevant, this.checkingConfig] : relevant;
-    const readCutoff = () => collectTypecheckFreshCutoffMs(root, cutoffFiles, this.lastBatch?.programFiles) + FRESH_FILE_CLOCK_MARGIN_MS;
-    const deadline = Date.now() + timeoutMs;
-    let cutoff = readCutoff();
-    let bound = await this.cycleGate.waitForCutoff(cutoff, timeoutMs);
-    // If a later save happened while we were waiting, do not report the
-    // earlier cycle as covering the files currently on disk.
-    while (bound && !this.failure) {
-      const latest = readCutoff();
-      if (latest <= cutoff) break;
-      cutoff = latest;
-      bound = await this.cycleGate.waitForCutoff(cutoff, Math.max(0, deadline - Date.now()));
-    }
+    const readCutoff = () => collectTypecheckFreshCutoffMs(root, cutoffFiles, this.lastBatch?.programFiles, this.generatedInputs) + FRESH_FILE_CLOCK_MARGIN_MS;
+    // Re-evaluate inputs at completion: a dependency may be saved while waiting,
+    // or a compiler-generated declaration may now belong to the completed batch.
+    const bound = await this.cycleGate.waitForCutoff(readCutoff, timeoutMs);
     if (this.failure) return this.failure;
     if (!this.lastBatch) {
       return { status: 'timeout', detail: 'Timed out waiting for a completed TypeScript watch cycle' };
@@ -310,7 +303,7 @@ export class TypecheckEngine {
       return { status: 'unverified', detail: 'The TypeScript watch cycle reported errors that were not parsed' };
     }
     const uncovered = missing();
-    const current = bound && this.cycleGate.isBoundTo(cutoff);
+    const current = bound && this.cycleGate.isBoundTo(readCutoff());
     if (uncovered.length || this.lastBatch.programFiles.size === 0) return notCovered(uncovered, current);
     if (!current) {
       return { status: 'timeout', detail: 'Timed out waiting for a TypeScript watch cycle covering the save' };
@@ -434,6 +427,14 @@ export class TypecheckEngine {
 
         this.store.replaceSourceDiagnostics(source, batch.diagnostics);
         this.lastBatch = batch;
+        this.generatedInputs.clear();
+        if (source === 'vue-tsc') {
+          for (const file of batch.programFiles) {
+            if (/[\\/]node_modules[\\/]\.vue-global-types[\\/]vue_[\d._-]+\.d\.ts$/i.test(file)) {
+              this.generatedInputs.set(file, safeMtimeMs(file));
+            }
+          }
+        }
         if (batch.cycleStartedAt != null) {
           // A chunk may contain several watch starts and completions.
           this.cycleGate.onWatchStart(batch.cycleStartedAt);

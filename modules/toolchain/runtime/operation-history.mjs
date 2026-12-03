@@ -158,12 +158,13 @@ export function listHistory(ctx, filter = {}) {
   const dir = historyDirectory(ctx);
   if (!fs.existsSync(dir)) return [];
   const needle = String(filter.search || '').trim().toLowerCase();
+  const aliases = { snapshot: '快照', todo: '待办', workspace: '工作区', daemon: '守护进程', lock: '锁' };
   return fs.readdirSync(dir).filter(name => name.endsWith('.json')).flatMap(name => {
     const entry = readJson(path.join(dir, name), null);
     if (!entry || (filter.project && entry.project !== filter.project)) return [];
     const row = publicEntry(entry);
     if (filter.status && filter.status !== row.status) return [];
-    return !needle || [row.action, row.target, row.caller, row.project, row.id].some(v => v?.toLowerCase().includes(needle)) ? [row] : [];
+    return !needle || (Object.hasOwn(aliases, needle) && row.action.includes(aliases[needle])) || [row.action, row.target, row.caller, row.project, row.id].some(v => v?.toLowerCase().includes(needle)) ? [row] : [];
   }).toSorted((a, b) => b.at - a.at || b.id.localeCompare(a.id));
 }
 export function lookupHistory(ctx, id) {

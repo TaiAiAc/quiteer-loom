@@ -1,7 +1,7 @@
 use shadow_core::ipc::send_ndjson_request;
 use shadow_core::json::escape_json_string;
 use shadow_core::workspace::resolve_workspace_endpoint;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,9 +10,25 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ManagedDaemons {
-    pub children: Arc<Mutex<HashMap<String, Child>>>,
+    children: Arc<Mutex<HashMap<String, Child>>>,
+    explicitly_stopped: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Default for ManagedDaemons {
+    fn default() -> Self {
+        let children = Arc::new(Mutex::new(HashMap::<String, Child>::new()));
+        let weak = Arc::downgrade(&children);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(1));
+            let Some(children) = weak.upgrade() else { break };
+            if let Ok(mut entries) = children.lock() {
+                entries.retain(|_, child| !matches!(child.try_wait(), Ok(Some(_))));
+            };
+        });
+        Self { children, explicitly_stopped: Default::default() }
+    }
 }
 
 #[cfg(windows)]
@@ -199,10 +215,7 @@ fn locate_daemon_entry() -> Result<(String, Vec<String>), String> {
     Err("未找到内置 shadow-daemon（resources/toolchain/dist/cli/daemon-cli.js）。请先执行 npm run build:ts && node scripts/prepare-sidecars.mjs，或下载完整正式版安装包。".to_string())
 }
 
-pub fn ensure_daemon_started(
-    state: &ManagedDaemons,
-    project_root: &str,
-) -> Result<String, String> {
+pub(crate) fn existing_project(project_root: &str) -> Result<&str, String> {
     let trimmed = project_root.trim();
     if trimmed.is_empty() {
         return Err("请先选择一个真实存在的本地项目目录".to_string());
@@ -214,8 +227,18 @@ pub fn ensure_daemon_started(
     if !root_path.is_dir() {
         return Err(format!("输入路径不是有效目录，请检查路径或重新选择目录：{}", trimmed));
     }
+    Ok(trimmed)
+}
 
+pub fn ensure_daemon_started(
+    state: &ManagedDaemons,
+    project_root: &str,
+    explicit_connect: bool,
+) -> Result<String, String> {
+    let trimmed = existing_project(project_root)?;
     let ep = resolve_workspace_endpoint(trimmed, None);
+    let mut stopped = state.explicitly_stopped.lock().map_err(|_| "守护进程状态不可用")?;
+    if explicit_connect { stopped.remove(&ep.socket_path); }
     if is_daemon_alive(&ep.socket_path) {
         return Ok(format!(
             r#"{{"started":false,"alreadyRunning":true,"projectHash":{},"socketPath":{}}}"#,
@@ -224,6 +247,9 @@ pub fn ensure_daemon_started(
         ));
     }
 
+    if stopped.contains(&ep.socket_path) {
+        return Err("守护进程已停止，请点击连接后重试".into());
+    }
     let (cmd, mut args) = locate_daemon_entry()?;
     args.push("start".to_string());
     args.push("--project".to_string());
@@ -231,17 +257,20 @@ pub fn ensure_daemon_started(
 
     let mut command = Command::new(&cmd);
     hide_console_window(&mut command);
-    let child = command
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("拉起后台守护进程失败 ({}): {}", cmd, e))?;
-
-    if let Ok(mut map) = state.children.lock() {
-        map.insert(ep.socket_path.clone(), child);
+    {
+        let mut children = state.children.lock().map_err(|_| "守护进程状态不可用")?;
+        let starting = match children.get_mut(&ep.socket_path) {
+            Some(child) => child.try_wait().map_err(|e| e.to_string())?.is_none(),
+            None => false,
+        };
+        if !starting {
+            let child = command.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .spawn().map_err(|e| format!("拉起后台守护进程失败 ({}): {}", cmd, e))?;
+            children.insert(ep.socket_path.clone(), child);
+        }
     }
+
+    drop(stopped);
 
     // 轮询等待 IPC 端点就绪（最多 2.5s）
     for _ in 0..25 {
@@ -260,6 +289,8 @@ pub fn ensure_daemon_started(
 
 pub fn stop_managed_daemon(state: &ManagedDaemons, project_root: &str) -> Result<String, String> {
     let ep = resolve_workspace_endpoint(project_root, None);
+    let mut stopped = state.explicitly_stopped.lock().map_err(|_| "守护进程状态不可用")?;
+    stopped.insert(ep.socket_path.clone());
     let req = format!(
         r#"{{"id":{},"method":"shutdown"}}"#,
         escape_json_string(&next_id("stop"))
@@ -299,6 +330,40 @@ pub fn stop_all_managed_daemons(state: &ManagedDaemons) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_workspace_fails_validation_before_any_ipc_probe() {
+        let root = env::temp_dir().join(next_id("moved-workspace"));
+        fs::create_dir(&root).unwrap();
+        assert!(existing_project(root.to_str().unwrap()).is_ok());
+        fs::remove_dir(&root).unwrap();
+        assert!(existing_project(root.to_str().unwrap()).unwrap_err().contains("不存在"));
+    }
+
+    #[test]
+    fn archive_reads_cannot_restart_an_explicitly_stopped_project() {
+        let root = env::temp_dir().join(next_id("explicit-stop"));
+        fs::create_dir(&root).unwrap();
+        let project = root.to_str().unwrap();
+        let state = ManagedDaemons::default();
+        stop_managed_daemon(&state, project).unwrap();
+        assert!(ensure_daemon_started(&state, project, false).unwrap_err().contains("点击连接"));
+        assert!(state.children.lock().unwrap().is_empty());
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn externally_exited_child_is_reaped_while_desktop_stays_open() {
+        let state = ManagedDaemons::default();
+        let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        state.children.lock().unwrap().insert("fixture".into(), child);
+        for _ in 0..50 {
+            if state.children.lock().unwrap().is_empty() { return; }
+            thread::sleep(Duration::from_millis(100));
+        }
+        panic!("exited daemon still registered");
+    }
 
     #[test]
     fn finds_linux_appimage_lib_product_resource_path() {
@@ -356,14 +421,14 @@ mod tests {
                 .unwrap_or(0)
         ));
         let missing = tmp.join("does-not-exist");
-        let missing_err = ensure_daemon_started(&state, missing.to_string_lossy().as_ref())
+        let missing_err = ensure_daemon_started(&state, missing.to_string_lossy().as_ref(), true)
             .expect_err("missing directory must fail");
         assert!(missing_err.contains("项目目录不存在"), "got: {missing_err}");
 
         fs::create_dir_all(&tmp).unwrap();
         let file_path = tmp.join("not-a-dir.txt");
         fs::write(&file_path, b"hello").unwrap();
-        let file_err = ensure_daemon_started(&state, file_path.to_string_lossy().as_ref())
+        let file_err = ensure_daemon_started(&state, file_path.to_string_lossy().as_ref(), true)
             .expect_err("file path must fail");
         assert!(file_err.contains("不是有效目录"), "got: {file_err}");
 

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { cliWorkspaces, historyRequest } from '../src/cli/history.js';
-import { listHistory, projectContext } from '../runtime/operation-history.mjs';
+import { listHistory, projectContext, traceOperation } from '../runtime/operation-history.mjs';
 
 test('the desktop and CLI history handler restores a Feishu record once and exports only the filtered metadata', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-history-api-'));
@@ -74,4 +74,20 @@ test('a first CLI edit migrates SQLite-only workspaces and an intentionally empt
   await cliWorkspaces(['remove', 'legacy', '--yes']);
   await cliWorkspaces(['list']);
   assert.deepEqual(await historyRequest({ action: 'registry-read' }), []);
+});
+
+test('history supports English action searches and exports to an explicit outside path', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-history-export-'));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  t.mock.method(os, 'homedir', () => root);
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  await traceOperation(projectContext(project), '创建 Git 快照', 'v1', () => true);
+  const request = {action:'export-file', project, search:'snapshot', destination:path.join(root, 'reports', 'history.json')};
+  const result = await historyRequest(request);
+  assert.equal(result.path, request.destination);
+  assert.equal(JSON.parse(fs.readFileSync(result.path,'utf8'))[0].action,'创建 Git 快照');
+  await assert.rejects(historyRequest(request), /EEXIST/);
+  await assert.rejects(historyRequest({...request,destination:path.join(project,'export.json')}), /宿主项目/);
+  assert.deepEqual(fs.readdirSync(project),[]);
 });

@@ -82,7 +82,11 @@ function replaceConfig(file: string, before: string | undefined, text: string) {
 export async function configureHarness(action: HarnessAction, project: string | undefined, binary: string, disabled?: string[]) {
   if (!['sync', 'on', 'off', 'status'].includes(action)) throw new Error('支持 status、sync、on、off。');
   const dir = harnessDir();
-  const selected = project && fs.statSync(project, { throwIfNoEntry: false })?.isDirectory() ? fs.realpathSync(project) : '';
+  let selected = '';
+  if (project && (action === 'sync' || action === 'on')) {
+    if (!fs.statSync(project, { throwIfNoEntry: false })?.isDirectory()) throw new Error('项目目录无效：' + project);
+    selected = fs.realpathSync(project);
+  }
   if (selected && inside(selected, canonical(dir))) throw new Error('自动接入设置必须在项目目录之外。');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const release = await lockfile.lock(dir, { retries: { retries: 20, minTimeout: 15, maxTimeout: 100 }, stale: 30_000 });

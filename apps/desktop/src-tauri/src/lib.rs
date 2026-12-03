@@ -113,7 +113,8 @@ fn update_tray_status(app: AppHandle, status_text: String) {
 
 async fn ipc_call(project_root: String, req: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let ep = resolve_workspace_endpoint(&project_root, None);
+        let root = daemon_manager::existing_project(&project_root)?;
+        let ep = resolve_workspace_endpoint(root, None);
         send_ndjson_request(&ep.socket_path, &req)
     })
     .await
@@ -123,7 +124,7 @@ async fn ipc_call(project_root: String, req: String) -> Result<String, String> {
 async fn workspace_archive_call(state: &ManagedDaemons, project_root: String, req: String) -> Result<String, String> {
     let daemons = state.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_daemon_started(&daemons, &project_root)?;
+        ensure_daemon_started(&daemons, &project_root, false)?;
         let ep = resolve_workspace_endpoint(&project_root, None);
         send_ndjson_request(&ep.socket_path, &req)
     }).await.map_err(|e| format!("IPC 异步任务失败: {}", e))?
@@ -136,7 +137,7 @@ async fn start_daemon(
     project_root: String,
 ) -> Result<String, String> {
     let daemons = state.inner().clone();
-    let res = tauri::async_runtime::spawn_blocking(move || shadow_core::history::tracked("desktop", "启动守护进程", &project_root, "", || ensure_daemon_started(&daemons, &project_root)))
+    let res = tauri::async_runtime::spawn_blocking(move || shadow_core::history::tracked("desktop", "启动守护进程", &project_root, "", || ensure_daemon_started(&daemons, &project_root, true)))
         .await
         .map_err(|e| format!("异步任务失败: {}", e))??;
     if res.contains("\"started\":true") {
@@ -500,7 +501,7 @@ async fn pull_workspace_source(
 ) -> Result<String, String> {
     let daemons = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_daemon_started(&daemons, &project_root)?;
+        ensure_daemon_started(&daemons, &project_root, false)?;
         let ep = resolve_workspace_endpoint(&project_root, None);
         let req = format!(
             r#"{{"id":{},"method":"pull_source","params":{{"query":{},"caller":"desktop"}}}}"#,
@@ -522,7 +523,7 @@ async fn workspace_document_login(
 ) -> Result<String, String> {
     let daemons = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_daemon_started(&daemons, &project_root)?;
+        ensure_daemon_started(&daemons, &project_root, false)?;
         let ep = resolve_workspace_endpoint(&project_root, None);
         let req = format!(
             r#"{{"id":{},"method":"document_login","params":{{"alias":{},"action":{}}}}}"#,
@@ -574,7 +575,6 @@ async fn query_todos(app: AppHandle, state: State<'_, ManagedDaemons>, project_r
 
 #[tauri::command]
 async fn create_todo(
-    state: State<'_, ManagedDaemons>,
     project_root: String,
     creation_key: String,
     title: String,
@@ -600,12 +600,11 @@ async fn create_todo(
         att_part,
         prio_part
     );
-    workspace_archive_call(state.inner(), project_root, req).await
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
 async fn edit_todo(
-    state: State<'_, ManagedDaemons>,
     project_root: String,
     id: String,
     title: Option<String>,
@@ -634,17 +633,17 @@ async fn edit_todo(
         escape_json_string(&id),
         extra
     );
-    workspace_archive_call(state.inner(), project_root, req).await
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
-async fn remove_todo(state: State<'_, ManagedDaemons>, project_root: String, id: String) -> Result<String, String> {
+async fn remove_todo(project_root: String, id: String) -> Result<String, String> {
     let req = format!(
         r#"{{"id":{},"method":"delete_todo","params":{{"caller":"desktop","id":{}}}}}"#,
         escape_json_string(&next_id("todo-del")),
         escape_json_string(&id)
     );
-    workspace_archive_call(state.inner(), project_root, req).await
+    ipc_call(project_root, req).await
 }
 
 #[tauri::command]
