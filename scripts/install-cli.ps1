@@ -26,7 +26,35 @@ try {
         if (!(Test-Path (Join-Path $Build.FullName "toolchain/$Entry"))) { throw "CLI 运行时不完整: $Entry" }
       }
       $Destination = Join-Path $Parent $Build.Name
-      if (!(Test-Path $Destination)) {
+      if (Test-Path $Destination) {
+        # Never publish through a junction or symlink in a damaged installation.
+        $Links = @(Get-Item -LiteralPath $Destination) + @(Get-ChildItem -LiteralPath $Destination -Recurse -Attributes ReparsePoint -Force)
+        foreach ($Item in $Links) {
+          if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "运行时包含链接，请检查: $($Item.FullName)" }
+        }
+        # Repair in place without replacing a healthy node.exe that may be running.
+        foreach ($File in Get-ChildItem -LiteralPath $Build.FullName -Recurse -File -Force) {
+          $Relative = $File.FullName.Substring($Build.FullName.Length + 1)
+          $Target = Join-Path $Destination $Relative
+          if (Test-Path -LiteralPath $Target -PathType Leaf) {
+            if ((Get-Item -LiteralPath $Target).Length -eq $File.Length) { continue }
+            throw "已安装的运行时文件与归档不符，请检查: $Target"
+          }
+          $Directory = Split-Path -Parent $Target
+          New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+          $TempFile = Join-Path $Directory (".repair-" + [guid]::NewGuid().ToString("N"))
+          try {
+            [IO.File]::Copy($File.FullName, $TempFile)
+            try { [IO.File]::Move($TempFile, $Target) }
+            catch {
+              if (!(Test-Path -LiteralPath $Target -PathType Leaf) -or
+                  (Get-FileHash -LiteralPath $Target).Hash -ne (Get-FileHash -LiteralPath $File.FullName).Hash) { throw }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $TempFile) { Remove-Item -LiteralPath $TempFile -Force }
+          }
+        }
+      } else {
         $Stage = Join-Path $Parent (".install-" + [guid]::NewGuid().ToString("N"))
         try {
           Copy-Item $Build.FullName $Stage -Recurse
