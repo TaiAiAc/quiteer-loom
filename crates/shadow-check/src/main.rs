@@ -423,13 +423,13 @@ fn extract_files_from_hook_payload(raw_stdin: &str) -> Vec<String> {
         }
     };
 
-    for key in ["file_path", "path", "target_file"] {
+    for key in ["file_path", "path", "Path", "target_file", "TargetFile"] {
         if let Some(s) = val.get(key).and_then(|v| v.as_str()) {
             push_unique(s);
         }
     }
     if let Some(tool_input) = val.get("tool_input") {
-        for key in ["file_path", "path", "target_file", "TargetFile"] {
+        for key in ["file_path", "path", "Path", "target_file", "TargetFile"] {
             if let Some(s) = tool_input.get(key).and_then(|v| v.as_str()) {
                 push_unique(s);
             }
@@ -456,6 +456,28 @@ fn extract_files_from_hook_payload(raw_stdin: &str) -> Vec<String> {
     }
 
     out
+}
+
+fn is_redundant_lint_command(raw_stdin: &str) -> bool {
+    let lower = raw_stdin.to_lowercase();
+    let redundant = [
+        "npm run lint",
+        "npm run typecheck",
+        "pnpm lint",
+        "pnpm run lint",
+        "pnpm typecheck",
+        "pnpm run typecheck",
+        "pnpm exec eslint",
+        "pnpm exec vue-tsc",
+        "pnpm eslint",
+        "pnpm vue-tsc",
+        "yarn lint",
+        "npx eslint",
+        "npx vue-tsc",
+        "vue-tsc --noemit",
+        "tsc --noemit",
+    ];
+    redundant.iter().any(|pat| lower.contains(pat))
 }
 
 fn read_stdin_if_piped() -> String {
@@ -786,18 +808,7 @@ fn main() -> ExitCode {
         if !io::stdin().is_terminal() {
             let _ = io::stdin().read_to_string(&mut stdin_buf);
         }
-        let lower = stdin_buf.to_lowercase();
-        let redundant = [
-            "npm run lint",
-            "pnpm lint",
-            "pnpm run lint",
-            "yarn lint",
-            "npx eslint",
-            "npx vue-tsc",
-            "vue-tsc --noemit",
-            "tsc --noemit",
-        ];
-        if redundant.iter().any(|pat| lower.contains(pat)) {
+        if is_redundant_lint_command(&stdin_buf) {
             eprintln!("[Quiteer Loom Guard] Skip slow full lint/tsc; use `shadow-check --fresh` or MCP `get_diagnostics` instead.");
             return ExitCode::from(2);
         }
@@ -1410,6 +1421,21 @@ fn handle_unreachable(strict: bool, err: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_antigravity_path_and_blocks_pnpm_typecheck() {
+        assert_eq!(
+            extract_files_from_hook_payload(r#"{"tool_input":{"Path":"src/components/user-card.vue"}}"#),
+            vec!["src/components/user-card.vue".to_string()]
+        );
+        assert_eq!(
+            extract_files_from_hook_payload(r#"{"Path":"src/App.vue"}"#),
+            vec!["src/App.vue".to_string()]
+        );
+        assert!(is_redundant_lint_command(r#"{"tool_input":{"CommandLine":"pnpm typecheck"}}"#));
+        assert!(is_redundant_lint_command(r#"{"tool_input":{"CommandLine":"pnpm exec eslint src/App.vue"}}"#));
+        assert!(!is_redundant_lint_command(r#"{"tool_input":{"CommandLine":"git status"}}"#));
+    }
 
     #[test]
     fn strict_fresh_fails_if_only_lint_is_unavailable() {
