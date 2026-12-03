@@ -463,15 +463,18 @@ fn is_redundant_lint_command(raw_stdin: &str) -> bool {
     let command = match payload.as_ref() {
         Some(value) => {
             let input = value.get("tool_input").unwrap_or(value);
-            let command = ["command", "CommandLine", "cmd"]
+            let Some(command) = ["command", "CommandLine", "cmd"]
                 .iter()
-                .find_map(|key| input.get(key).and_then(|v| v.as_str()));
-            match command {
-                Some(command) => command,
-                None => return false,
+                .find_map(|key| input.get(key)) else { return false };
+            if let Some(text) = command.as_str() {
+                text.to_owned()
+            } else if let Some(argv) = command.as_array() {
+                argv.iter().filter_map(|arg| arg.as_str()).collect::<Vec<_>>().join(" ")
+            } else {
+                return false;
             }
         }
-        None => raw_stdin,
+        None => raw_stdin.to_owned(),
     };
     let lower = command.to_lowercase();
     let redundant = [
