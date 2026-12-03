@@ -21,6 +21,18 @@ function parseArgValue(argv: string[], flag: string): string | undefined {
   return idx !== -1 && argv[idx + 1] ? argv[idx + 1] : undefined;
 }
 
+// Older manual configurations set SHADOW_CALLER. Untagged installations can
+// use the MCP handshake when the client identifies itself unambiguously.
+export function mcpCaller(explicit?: string, clientName?: string): AgentCaller {
+  const configured = [explicit, process.env.SHADOW_AGENT, process.env.SHADOW_CALLER]
+    .find(value => value && value !== 'unknown');
+  const identity = (configured ?? clientName ?? '').trim();
+  if (/^(?:(?:google[ ._-])?antigravity(?:[ ._-](?:ide|client|cli|mcp[ ._-]client))?|agy)$/i.test(identity)) {
+    return 'antigravity';
+  }
+  return (configured as AgentCaller | undefined) ?? 'unknown';
+}
+
 export function createShadowMcpServer(
   projectRoot: string,
   caller: AgentCaller = 'unknown',
@@ -304,6 +316,7 @@ export function createShadowMcpServer(
     if (description !== pullTool.description) pullTool.update({ description });
   };
   server.server.oninitialized = () => {
+    caller = mcpCaller(caller, server.server.getClientVersion()?.name);
     connectedHealth = client.health().catch(() => undefined);
     watchFile(catalogFile, { persistent: false, interval: 500 }, refreshDescription);
     refreshDescription();
@@ -539,10 +552,7 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const projectRoot =
     parseArgValue(argv, '--project') ?? process.env.SHADOW_TOOLCHAIN_PROJECT ?? process.cwd();
-  const caller =
-    (parseArgValue(argv, '--agent') as AgentCaller | undefined) ??
-    (process.env.SHADOW_AGENT as AgentCaller | undefined) ??
-    'unknown';
+  const caller = mcpCaller(parseArgValue(argv, '--agent'));
   const server = createShadowMcpServer(projectRoot, caller);
   const transport = new StdioServerTransport();
   await server.connect(transport);

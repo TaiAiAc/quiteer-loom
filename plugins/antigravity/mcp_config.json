@@ -2,7 +2,7 @@
   "mcpServers": {
     "shadow-toolchain": {
       "command": "shadow-mcp",
-      "args": []
+      "args": ["--agent", "antigravity"]
     },
     "chrome-devtools": {
       "command": "npx",

@@ -5,15 +5,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, GetPromptRequestSchema, ListPromptsRequestSchema, ListToolsRequestSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { AgentCaller } from '@shadow/protocol';
-import { createShadowMcpServer } from './server.js';
+import { createShadowMcpServer, mcpCaller } from './server.js';
 import { activeHarnessProject, harnessStateFile, readHarnessState } from '../cli/harness-state.js';
 import { liveSourceRule } from '../tools/source-awareness.js';
 
 const server = new Server({ name: 'quiteer-loom', version: '0.3.1' }, {
   capabilities: { tools: { listChanged: true }, prompts: { listChanged: true } }, instructions: liveSourceRule,
 });
-const caller = (process.argv[2] || 'unknown') as AgentCaller;
 // Some clients start stdio servers in their own installation directory. When they
 // supply a Git working directory, also require the active project to belong to it.
 function clientRepository() {
@@ -40,7 +38,7 @@ const active = () => {
   return path.relative(bound, project) === '';
 };
 async function connect() {
-  const inner = createShadowMcpServer(bound, caller);
+  const inner = createShadowMcpServer(bound, mcpCaller(process.argv[2], server.getClientVersion()?.name));
   const client = new Client({ name: 'loom-managed-session', version: '1' });
   const [frontend, backend] = InMemoryTransport.createLinkedPair();
   client.setNotificationHandler(ToolListChangedNotificationSchema, () => server.sendToolListChanged());

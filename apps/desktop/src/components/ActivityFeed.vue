@@ -3,7 +3,7 @@ import type { ActivityEvent } from '@shadow/protocol';
 import { SButton, SCard, SDialog, SEmpty, SInput, SLabel, SPagination, SSelect, STable, STag, STimeField, type TableColumn } from '@vean/ui';
 import { computed, onMounted, ref, shallowRef, watch } from 'vue';
 import { dbQueryTelemetryHistory } from '../composables/useShadowBridge';
-import { toolDisplayName } from '../modules/telemetry-display';
+import { callerDisplayName, toolDisplayName } from '../modules/telemetry-display';
 
 const props = defineProps<{ projectRoot: string; events: readonly ActivityEvent[] }>();
 const emit = defineEmits<{ refreshActivity: [] }>();
@@ -260,7 +260,7 @@ const activityColumns: TableColumn<ActivityEvent>[] = [
         <time class="mono muted" :datetime="ev.timestamp" :title="new Date(ev.timestamp).toLocaleString()">{{ formatActivityTimestamp(ev.timestamp) }}</time>
       </template>
       <template #caller="{ row: ev }">
-        <STag :color="ev.caller === 'codex' || ev.caller === 'antigravity' ? 'primary' : 'accent'" variant="soft" size="sm">{{ ev.caller }}</STag>
+        <STag :color="ev.caller === 'codex' || ev.caller === 'antigravity' ? 'primary' : 'accent'" variant="soft" size="sm">{{ callerDisplayName(ev.caller) }}</STag>
       </template>
       <template #tool="{ row: ev }">
         <div class="activity-text" :title="`${toolDisplayName(ev.tool)} · ${ev.tool}`">

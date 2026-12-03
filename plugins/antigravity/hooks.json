@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "shadow-check --fresh"
+            "command": "shadow-check --fresh --agent antigravity"
           }
         ]
       }

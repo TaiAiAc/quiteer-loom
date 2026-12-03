@@ -1,3 +1,7 @@
+export function callerDisplayName(caller: string): string {
+  return caller === 'antigravity' ? '反重力' : caller;
+}
+
 export function formatTokens(tokens: number): string {
   if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')}B`;
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;

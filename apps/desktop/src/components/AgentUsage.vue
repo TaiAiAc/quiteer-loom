@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { SCard } from '@vean/ui';
 import type { TelemetrySnapshot } from '@shadow/protocol';
-import { formatTokens } from '../modules/telemetry-display';
+import { callerDisplayName, formatTokens } from '../modules/telemetry-display';
 
 defineProps<{ telemetry: TelemetrySnapshot; detailed?: boolean }>();
 </script>
@@ -14,7 +14,7 @@ defineProps<{ telemetry: TelemetrySnapshot; detailed?: boolean }>();
       <div><dt>累计节省上下文</dt><dd :title="telemetry.totalTokensSaved.toLocaleString()">{{ formatTokens(telemetry.totalTokensSaved) }} <small>Tokens</small></dd></div>
     </dl>
     <template v-if="detailed && Object.keys(telemetry.byCaller).length" #footer>
-      <small class="supporting">{{ Object.entries(telemetry.byCaller).map(([agent, calls]) => agent + ' ' + calls + ' 次').join(' · ') }}</small>
+      <small class="supporting">{{ Object.entries(telemetry.byCaller).map(([agent, calls]) => callerDisplayName(agent) + ' ' + calls + ' 次').join(' · ') }}</small>
     </template>
   </SCard>
 </template>
