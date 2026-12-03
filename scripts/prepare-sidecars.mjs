@@ -99,6 +99,9 @@ for (const pkg of runtimePaths) {
     filter: src => src === pkg || path.basename(src) !== 'node_modules',
   });
 }
+if (!fs.existsSync(path.join(resDir, 'node_modules/skills/bin/cli.mjs'))) {
+  throw new Error('Missing the bundled Skills installer');
+}
 console.log('[prepare-sidecars] Bundled toolchain production dependencies');
 
 // 3. 复制内置插件（含飞书表格与扫码登录模块）至 resources/plugins

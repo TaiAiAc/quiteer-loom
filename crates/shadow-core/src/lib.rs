@@ -1,3 +1,4 @@
+pub mod skills;
 pub mod backup;
 pub mod ipc;
 pub mod json;

@@ -1,6 +1,7 @@
 use shadow_core::json::escape_json_string;
+use shadow_core::skills::{install_external, skill_workspace};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -364,13 +365,6 @@ const ALLOWED_SKILL_SOURCES: [&str; 8] = [
     "vercel-labs/agent-skills",
 ];
 
-const BUILTIN_QUITEER_SKILL_MD: &str = include_str!("../../../../skills/quiteer-shadow/SKILL.md");
-
-fn skill_workspace(project_root: &str) -> PathBuf {
-    let ep = shadow_core::workspace::resolve_workspace_endpoint(project_root, None);
-    shadow_core::workspace::resolve_cache_base_dir(None).join(ep.project_hash).join("skills")
-}
-
 pub fn install_curated_skill(
     project_root: &str,
     source: &str,
@@ -382,28 +376,11 @@ pub fn install_curated_skill(
     }
 
     if source == "builtin:quiteer-shadow" {
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".to_string());
-        let targets = vec![
-            Path::new(&home).join(".gemini/config/skills/quiteer-shadow/SKILL.md"),
-            Path::new(&home).join(".claude/skills/quiteer-shadow/SKILL.md"),
-            Path::new(&home).join(".codex/skills/quiteer-shadow/SKILL.md"),
-        ];
-
-        let mut written = Vec::new();
-        for dest in targets {
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("创建 Skill 目录失败: {}", e))?;
-            }
-            fs::write(&dest, BUILTIN_QUITEER_SKILL_MD)
-                .map_err(|e| format!("写入 SKILL.md 失败: {}", e))?;
-            written.push(escape_json_string(&dest.to_string_lossy()));
-        }
+        let written: Vec<_> = shadow_core::skills::install_builtin()?.iter()
+            .map(|dest| escape_json_string(&dest.to_string_lossy())).collect();
         return Ok(format!(r#"{{"installed":true,"paths":[{}]}}"#, written.join(",")));
     }
 
-    let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
     let node_skill = source == NODE_SKILLS_SOURCE;
     if node_skill {
         match skill_flag.as_deref() {
@@ -415,55 +392,15 @@ pub fn install_curated_skill(
         }
     }
 
-    let mut args = Vec::new();
-    if node_skill {
-        args.push("--yes".to_string());
-    }
-    args.extend(["skills".to_string(), "add".to_string(), source.to_string()]);
-    if let Some(flag) = skill_flag {
-        if !flag.is_empty() {
-            args.push("--skill".to_string());
-            args.push(flag);
-        }
-    }
-    if node_skill {
-        args.extend(["--agent".to_string(), "claude-code".to_string()]);
-    }
-    if !node_skill || global_scope {
-        args.push("-g".to_string());
-    }
-    args.push("-y".to_string());
-
-    let mut command = Command::new(npx);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    command.args(&args);
-    let work = skill_workspace(project_root);
-    let parent = work.ancestors().find(|p| p.exists())
-        .ok_or_else(|| "无效的影子缓存路径".to_string())?;
-    let resolved = parent.canonicalize().map_err(|e| e.to_string())?
-        .join(work.strip_prefix(parent).map_err(|e| e.to_string())?);
-    if !project_root.trim().is_empty() && Path::new(project_root).canonicalize()
-        .is_ok_and(|host| resolved.starts_with(host)) {
-        return Err("影子缓存必须位于宿主项目之外".into());
-    }
-    fs::create_dir_all(&resolved).map_err(|e| e.to_string())?;
-    command.current_dir(resolved);
-    let out = command.output()
-        .map_err(|e| format!("调用 npx skills add 失败: {}", e))?;
-
-    if out.status.success() {
-        Ok(format!(
-            r#"{{"installed":true,"source":{}}}"#,
-            escape_json_string(source)
-        ))
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        Err(format!("安装 Skill 失败: {}", stderr.trim()))
-    }
+    let daemon = crate::daemon_manager::find_daemon_cli_script()
+        .ok_or("未找到工具链，请重新安装完整的 Quiteer Loom。")?;
+    let node = shadow_core::bundled_node(&daemon)
+        .or_else(|| crate::setup_tools::resolve_executable("node"))
+        .ok_or("未找到 Node 运行时，请重新安装完整的 Quiteer Loom。")?;
+    install_external(&daemon, &node, project_root, source,
+        skill_flag.as_deref().filter(|s| !s.is_empty()), node_skill.then_some("claude-code"),
+        !node_skill || global_scope)?;
+    Ok(format!(r#"{{"installed":true,"source":{}}}"#, escape_json_string(source)))
 }
 
 fn estimate_skill_tokens(skill_md: &str) -> (usize, usize) {
@@ -492,6 +429,8 @@ pub fn list_installed_skills(project_root: &str) -> String {
         shadow.join(".claude/skills"),
         Path::new(project_root).join(".agents/skills"),
         Path::new(project_root).join(".claude/skills"),
+        Path::new(&home).join(".agents/skills"),
+        Path::new(&home).join(".codex/skills"),
         Path::new(&home).join(".gemini/config/skills"),
         Path::new(&home).join(".claude/skills"),
     ];
