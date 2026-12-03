@@ -10,52 +10,6 @@ permissions:
   contents: write
 
 jobs:
-  build-cli:
-    name: Build Rust shadow-check CLI (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: shadow-check-macos-arm64.tar.gz
-            bin: shadow-check
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            asset: shadow-check-macos-x64.tar.gz
-            bin: shadow-check
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            asset: shadow-check-linux-x64.tar.gz
-            bin: shadow-check
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: shadow-check-windows-x64.zip
-            bin: shadow-check.exe
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: Build shadow-check
-        run: cargo build --release -p shadow-check --target ${{ matrix.target }}
-      - name: Package CLI archive (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          mkdir -p dist-cli
-          tar -czf dist-cli/${{ matrix.asset }} -C target/${{ matrix.target }}/release ${{ matrix.bin }}
-      - name: Package CLI archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
-          Compress-Archive -Path target/${{ matrix.target }}/release/${{ matrix.bin }} -DestinationPath dist-cli/${{ matrix.asset }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cli-${{ matrix.target }}
-          path: dist-cli/${{ matrix.asset }}
-
   build-desktop:
     name: Build Desktop Installer (${{ matrix.platform }})
     strategy:
@@ -75,10 +29,13 @@ jobs:
             target: x86_64-pc-windows-msvc
             tauri_args: '--target x86_64-pc-windows-msvc'
           - platform: linux-x64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             tauri_args: '--target x86_64-unknown-linux-gnu'
     runs-on: ${{ matrix.os }}
+    env:
+      LOOM_CLI_RUNTIME_ID: ${{ github.sha }}
+      TAURI_TARGET_TRIPLE: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -100,6 +57,12 @@ jobs:
           npm run build:ts
           cargo build --release -p shadow-check --target ${{ matrix.target }}
           node scripts/prepare-sidecars.mjs --strict
+      - name: Build and smoke-test standalone CLI archive
+        run: node scripts/package-cli.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist-cli/shadow-check-*
       - name: Load packaged macOS oxlint binding for the installer architecture
         if: runner.os == 'macOS'
         env:
@@ -142,7 +105,7 @@ jobs:
           prerelease: false
 
   attach-cli-to-release:
-    needs: [build-cli, build-desktop]
+    needs: build-desktop
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:

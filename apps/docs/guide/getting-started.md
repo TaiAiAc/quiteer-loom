@@ -4,13 +4,13 @@
 
 ## 选择安装包
 
-先安装桌面版。安装包中带有 `shadow-check` 和它需要的守护进程、Node 运行时及工具资源。单独下载的 CLI 压缩包适合把命令加入终端，完整的后台功能还需要桌面资源或已安装的工具链。 [官方发行页](https://github.com/TaiAiAc/quiteer-loom/releases/latest)
+先安装桌面版。安装包中带有 `shadow-check` 和它需要的守护进程、Node 运行时及工具资源。新版独立 CLI 归档也随附运行时。手动解压时，请将 `quiteer-loom-runtime/` 与可执行文件放在同一目录。旧归档如果只有一个可执行文件，可安装同版桌面资源。 [官方发行页](https://github.com/TaiAiAc/quiteer-loom/releases/latest)
 
 | 系统 | 在发布页选择 | 第一次打开 |
 | --- | --- | --- |
 | macOS | Apple 芯片选 `aarch64.dmg`，Intel 芯片选 `x64.dmg` | 将应用拖到「应用程序」，从那里启动 |
 | Windows x64 | `x64-setup.exe` 或 `x64_en-US.msi` | 安装完成后从开始菜单打开 Quiteer Loom |
-| Linux x64 | Debian/Ubuntu 选 `amd64.deb`，RPM 系选 `.x86_64.rpm`，单文件运行可选 `.AppImage` | AppImage 需有执行权限 |
+| Linux x64 | Debian/Ubuntu 选 `amd64.deb`，RPM 系选 `.x86_64.rpm`，单文件运行可选 `.AppImage` | 新版 AppImage 以 Ubuntu 24.04（glibc 2.39）为构建基线，需有执行权限 |
 
 ### macOS 首次允许打开
 

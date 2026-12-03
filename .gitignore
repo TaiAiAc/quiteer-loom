@@ -3,6 +3,7 @@ node_modules/
 
 # Build outputs & TypeScript
 dist/
+/dist-cli/
 *.tsbuildinfo
 
 # Rust / Cargo
