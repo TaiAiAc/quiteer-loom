@@ -7,6 +7,7 @@ on:
       - modules/toolchain/src/ipc/**
       - modules/toolchain/src/daemon/daemon.ts
       - modules/toolchain/src/tools/sources-registry.ts
+      - modules/toolchain/test/ipc-e2e.test.ts
       - modules/toolchain/test/live-sources.test.ts
       - modules/plugins/feishu-tables/**
       - packages/protocol/**
@@ -27,6 +28,8 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build:ts
+      - name: Verify IPC responses and Feishu attachment archives
+        run: node --import tsx --test modules/toolchain/test/ipc-e2e.test.ts modules/plugins/feishu-tables/src/materializer.test.mjs
       - name: Stage released v0.3.0 daemon
         shell: bash
         run: |
