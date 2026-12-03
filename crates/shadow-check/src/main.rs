@@ -459,7 +459,21 @@ fn extract_files_from_hook_payload(raw_stdin: &str) -> Vec<String> {
 }
 
 fn is_redundant_lint_command(raw_stdin: &str) -> bool {
-    let lower = raw_stdin.to_lowercase();
+    let payload = parse_json(raw_stdin.trim()).ok();
+    let command = match payload.as_ref() {
+        Some(value) => {
+            let input = value.get("tool_input").unwrap_or(value);
+            let command = ["command", "CommandLine", "cmd"]
+                .iter()
+                .find_map(|key| input.get(key).and_then(|v| v.as_str()));
+            match command {
+                Some(command) => command,
+                None => return false,
+            }
+        }
+        None => raw_stdin,
+    };
+    let lower = command.to_lowercase();
     let redundant = [
         "npm run lint",
         "npm run typecheck",
@@ -1435,6 +1449,8 @@ mod tests {
         assert!(is_redundant_lint_command(r#"{"tool_input":{"CommandLine":"pnpm typecheck"}}"#));
         assert!(is_redundant_lint_command(r#"{"tool_input":{"CommandLine":"pnpm exec eslint src/App.vue"}}"#));
         assert!(!is_redundant_lint_command(r#"{"tool_input":{"CommandLine":"git status"}}"#));
+        assert!(!is_redundant_lint_command(r#"{"tool_input":{"Path":"README.md","content":"Run pnpm typecheck"}}"#));
+        assert!(is_redundant_lint_command(r#"{"tool_input":{"cmd":"pnpm exec vue-tsc"}}"#));
     }
 
     #[test]
