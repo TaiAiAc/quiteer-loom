@@ -5,9 +5,6 @@ hero:
   name: Quiteer Loom
   text: 把项目现场交给你的编码助手
   tagline: 在桌面连接项目，让 Agent 从同一个工作区读待办、查类型错误、取飞书表格。这里从第一次连接讲到每个结果如何产生。
-  image:
-    src: /logo.svg
-    alt: Quiteer Loom
   actions:
     - theme: brand
       text: 连接第一个项目

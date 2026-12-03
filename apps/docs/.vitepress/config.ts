@@ -16,6 +16,7 @@ const featureGuides = [
 
 export default defineConfig({
   lang: 'zh-CN',
+  markdown: { codeCopyButtonTitle: '复制代码' },
   title: 'Quiteer Loom',
   description: '从连接第一个项目到读懂每一次诊断。Quiteer Loom 桌面工作台、CLI 与 MCP 中文手册。',
   base: process.env.VITEPRESS_BASE || '/',
@@ -45,7 +46,23 @@ export default defineConfig({
         { text: '版本与升级', link: '/reference/preview' },
       ] },
     ].concat(featureGuides.length ? [{ text: '集成操作指南', items: featureGuides }] : []),
-    search: { provider: 'local' },
+    search: {
+      provider: 'local',
+      options: {
+        translations: {
+          button: { buttonText: '搜索文档', buttonAriaLabel: '搜索文档' },
+          modal: {
+            displayDetails: '显示详细内容', resetButtonTitle: '清空搜索', backButtonTitle: '返回',
+            noResultsText: '未找到相关内容',
+            footer: {
+              selectText: '打开', selectKeyAriaLabel: '回车键', navigateText: '选择',
+              navigateUpKeyAriaLabel: '向上键', navigateDownKeyAriaLabel: '向下键',
+              closeText: '关闭', closeKeyAriaLabel: '退出键',
+            },
+          },
+        },
+      },
+    },
     outline: { level: [2, 3], label: '本页内容' },
     docFooter: { prev: '上一篇', next: '下一篇' },
     returnToTopLabel: '返回顶部',

@@ -39,7 +39,18 @@
   background-size: 12px 12px;
   mask-image: radial-gradient(ellipse, black 32%, transparent 72%);
 }
-.VPHome .VPHero .image-src { width: clamp(5rem, 10vw, 8.5rem); }
+.VPHome .VPHero .heading .text { text-wrap: balance; }
+.VPHome .VPHero .image-container {
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  height: auto;
+  transform: none;
+}
+@media (max-width: 959px) {
+  .VPHome .VPHero .image { order: 3; margin: 2rem 0 0; }
+}
 .VPHome a.VPFeature {
   background: linear-gradient(155deg, var(--loom-panel), var(--loom-paper));
   border-color: var(--loom-line);
@@ -72,4 +83,54 @@
 @keyframes loom-home-enter {
   from { opacity: .75; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* Reading surfaces share the neutral paper and selected-state ink of the home page. */
+.VPDoc .vp-doc h1 + p {
+  margin-block: 1.25rem 2rem;
+  color: var(--loom-detail);
+  font-size: 1.075rem;
+  line-height: 1.85;
+}
+.VPDoc .vp-doc :is(h2, h3):target {
+  text-decoration: underline;
+  text-decoration-color: var(--loom-leaf-line);
+  text-underline-offset: .23em;
+}
+.VPSidebarItem.is-active > .item > a.link {
+  background: var(--loom-wash);
+  box-shadow: inset 2px 0 var(--loom-leaf);
+}
+.VPSidebarItem > .item > a.link { padding-inline: .55rem; border-radius: 4px; }
+.VPDocAsideOutline a.outline-link.active { font-weight: 650; color: var(--loom-leaf); }
+.VPDocFooter a.pager-link { background: linear-gradient(145deg, var(--loom-panel), var(--loom-paper)); }
+.VPDocFooter a.pager-link:focus-visible,
+.VPSidebarItem a.link:focus-visible { outline: 2px solid var(--loom-leaf); outline-offset: 2px; }
+
+/* Reserve the top row for language and copy so neither can cover a command. */
+.VPDoc .vp-doc div[class*='language-'] {
+  padding-block-start: 2.5rem;
+}
+.VPDoc .vp-doc div[class*='language-'] > pre { padding-top: .5rem; }
+.VPDoc .vp-doc div[class*='language-'] > button.copy {
+  inset-block-start: .25rem;
+  inset-inline-end: .5rem;
+  width: 36px;
+  height: 36px;
+  opacity: 1;
+}
+.VPDoc .vp-doc div[class*='language-'] > button.copy.copied::before { height: 36px; }
+.VPDoc .vp-doc div[class*='language-'] > span.lang {
+  inset: .65rem auto auto 1.5rem;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .VPDoc .vp-doc h1 { animation: loom-home-enter 220ms ease-out; }
+  .VPDoc .vp-doc button.copy.copied { animation: loom-copy-confirm 160ms ease-out; }
+}
+@keyframes loom-copy-confirm { 50% { transform: scale(1.04); } }
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .VPDocFooter a.pager-link { transition: transform 150ms ease-out, border-color 150ms ease-out; }
+  .VPDocFooter a.pager-link:hover { transform: translateY(-2px); }
 }
