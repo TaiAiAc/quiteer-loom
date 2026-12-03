@@ -115,6 +115,13 @@ for (const reader of ['api-doc', 'lanhu'] as const) {
     skip: !process.env.LOOM_TEST_DOCUMENT_BROWSER && 'Set LOOM_TEST_DOCUMENT_BROWSER=1 with a desktop display and Chrome installed',
   }, async t => {
     const [ws, other] = projects(t);
+    t.mock.method(os, 'homedir', () => path.dirname(ws.paths.projectRoot));
+    let clock = Date.now();
+    t.mock.method(Date, 'now', () => clock);
+    const pull = (project: ShadowWorkspace) => {
+      clock += 610_000;
+      return pullConfiguredSource(project, 'orders', undefined, undefined, true);
+    };
     let allowLogin = false;
     let expired = false;
     const base = await site(t, (req, res) => {
@@ -127,22 +134,22 @@ for (const reader of ['api-doc', 'lanhu'] as const) {
     });
     for (const project of [ws, other]) saveConfiguredSource(project, { ...source(base), kind: reader,
       pluginId: reader === 'lanhu' ? 'quiteer-plugin-lanhu' : 'builtin-document' });
-    await assert.rejects(pullConfiguredSource(ws, 'orders'), /需要登录/);
+    await assert.rejects(pull(ws), /需要登录/);
     allowLogin = true;
     try {
       await manageDocumentLogin(ws, 'orders', 'start');
       allowLogin = false;
       await manageDocumentLogin(ws, 'orders', 'finish');
       const reopened = new ShadowWorkspace(ws.paths.projectRoot, path.dirname(ws.paths.rootDir));
-      const { compactText } = await pullConfiguredSource(reopened, 'orders');
+      const { compactText } = await pull(reopened);
       assert.match(compactText, /限定文档正文/);
       assert.doesNotMatch(compactText, /private-fixture-value/);
       const dir = path.join(ws.paths.rootDir, 'document-sessions');
       const [file] = fs.readdirSync(dir);
       if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
-      await assert.rejects(pullConfiguredSource(other, 'orders'), /需要登录/);
+      await assert.rejects(pull(other), /需要登录/);
       expired = true;
-      await assert.rejects(pullConfiguredSource(ws, 'orders'), /需要登录/);
+      await assert.rejects(pull(ws), /需要登录/);
     } finally { await manageDocumentLogin(ws, 'orders', 'forget'); }
     assert.equal((await manageDocumentLogin(ws, 'orders', 'status')).compactText, '未保存登录');
     assert.deepEqual(fs.readdirSync(ws.paths.projectRoot), []);

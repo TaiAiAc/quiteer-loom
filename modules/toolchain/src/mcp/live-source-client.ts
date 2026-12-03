@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { AgentCaller, DaemonHealthResult } from '@shadow/protocol';
 import { IpcClient, IpcMethodNotFound } from '../ipc/client.js';
-import { selectLiveSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
+import { listConfiguredSources, selectLiveSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentTaskVersion } from '../tools/task-packet.js';
 
@@ -43,6 +43,14 @@ export async function readLiveWithDaemon(client: IpcClient, workspace: ShadowWor
   connectedHealth?: DaemonHealthResult): Promise<{ compactText: string }> {
   // Each IPC call opens a connection. The desktop may replace the daemon during a long-lived MCP session.
   let health = connectedHealth?.ipcMethods?.includes('read_live_source') ? connectedHealth : await client.health();
+  const sources = listConfiguredSources(workspace);
+  if (sources.some(s => s.kind === 'lanhu') && selectLiveSource(sources, params.query, params).kind === 'lanhu') {
+    try { return await client.call('read_lanhu_snapshot', params, pullTimeout); }
+    catch (error) {
+      if (!(error instanceof IpcMethodNotFound)) throw error;
+      throw new Error('旧守护进程不支持蓝湖主动拉取间隔。' + await upgradeHint(health));
+    }
+  }
   if (!health.ipcMethods || health.ipcMethods.includes('read_live_source')) {
     try {
       return await client.call('read_live_source', params, pullTimeout);

@@ -31,6 +31,7 @@ export type IpcMethod =
   | 'save_source'
   | 'delete_source'
   | 'read_live_source'
+  | 'read_lanhu_snapshot'
   | 'source_prompt_context'
   | 'pull_source'
   | 'document_login'

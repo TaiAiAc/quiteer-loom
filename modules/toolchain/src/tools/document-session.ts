@@ -42,11 +42,11 @@ function originState(state: State, url: URL): State {
   };
 }
 
-async function readInBrowser(url: URL, query: string, state?: State, prototype = false): Promise<string> {
+async function readInBrowser(url: URL, query: string, state?: State, prototype = false, started?: () => void): Promise<string> {
   const browser = await launch(true);
   try {
     const context = await browser.newContext({ storageState: state, serviceWorkers: 'block', extraHTTPHeaders: { 'Cache-Control': 'no-cache' }, acceptDownloads: false });
-    if (prototype) return await readLanhu(context, url, query);
+    if (prototype) return await readLanhu(context, url, query, started);
     // Direct downloads (including private YAML) may never produce a browser page.
     if (state?.cookies.length) {
       try {
@@ -88,11 +88,11 @@ async function readInBrowser(url: URL, query: string, state?: State, prototype =
   } finally { await browser.close(); }
 }
 
-export async function readSourceDocument(workspace: ShadowWorkspace, address: string, query: string, prototype = false): Promise<string> {
+export async function readSourceDocument(workspace: ShadowWorkspace, address: string, query: string, prototype = false, started?: () => void): Promise<string> {
   const url = documentUrl(address);
   const file = sessionFile(workspace, url, prototype);
-  if (fs.existsSync(file)) return readInBrowser(url, query, JSON.parse(fs.readFileSync(file, 'utf8')), prototype);
-  if (prototype) return readInBrowser(url, query, undefined, true);
+  if (fs.existsSync(file)) return readInBrowser(url, query, JSON.parse(fs.readFileSync(file, 'utf8')), prototype, started);
+  if (prototype) return readInBrowser(url, query, undefined, true, started);
   try { return await fetchStaticDocument(url, query); }
   catch (error) {
     if (!(error instanceof BrowserDocumentRequired)) throw error;
@@ -140,11 +140,11 @@ export async function documentSession(workspace: ShadowWorkspace, address: strin
     origins: captured.origins.filter(site => lanhuOriginAllowed(url, new URL(site.origin))),
   } : originState(captured, url);
   if (!state.cookies.length && !state.origins.length) throw new Error('未发现本站登录会话，请先完成登录。');
-  await readInBrowser(url, prototype ? '页面目录' : '', state, prototype);
+  if (!prototype) await readInBrowser(url, '', state);
   if (pending.get(file) !== job) throw new Error('登录已取消，请重新登录。');
   atomicJson(file, state);
   await browser.close();
-  return '登录已保存，已成功试读文档';
+  return prototype ? '登录已保存；点击「拉取最新」读取原型。' : '登录已保存，已成功试读文档';
 }
 
 export async function closeDocumentLogins(workspace: ShadowWorkspace): Promise<void> {

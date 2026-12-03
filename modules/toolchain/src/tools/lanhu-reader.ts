@@ -1,4 +1,5 @@
 import type { BrowserContext, Frame, Page } from 'playwright-core';
+import { LanhuRateLimit, retryAfter } from './lanhu-policy.js';
 import { loginRequired } from './document-reader.js';
 
 // A self-hosted installation stays on its registered origin. The hosted player
@@ -22,7 +23,7 @@ interface PrototypeFrame {
 async function inspect(frame: Frame, contentFrame: boolean): Promise<PrototypeFrame> {
   return frame.evaluate((contentFrame) => {
     const bodyText = document.body?.innerText.trim().slice(0, 600) ?? '';
-    const denied = /^(?:请先登录|请登录后|无权访问|没有访问权限|分享已失效|分享已过期|请输入访问密码)/.test(bodyText) ||
+    const denied = /^(?:请先登录|请登录后|无权访问|没有访问权限|分享已失效|分享已过期|请输入访问密码|请完成验证|请输入验证码|安全验证|人机验证)/.test(bodyText) ||
       /\/(?:login|signin)(?:\/|$)/i.test(location.pathname) ||
       Array.from(document.querySelectorAll<HTMLElement>('input[type=password]')).some(el => el.checkVisibility({ visibilityProperty: true }));
     let visited = 0;
@@ -69,12 +70,13 @@ function safePage(url: string, base: string, source: URL): URL | undefined {
 async function navigate(page: Page, target: URL, source: URL) {
   const response = await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 15_000 });
   if (!lanhuOriginAllowed(source, new URL(page.url()))) throw new Error('原型跳转到其他站点，请在工作区登录或登记最终原型链接。');
+  if (response?.status() === 429) throw new LanhuRateLimit(retryAfter(response.headers()['retry-after']));
   if (!response || [401, 403].includes(response.status())) throw new Error(loginRequired);
   if (!response.ok()) throw new Error('原型访问失败，HTTP ' + response.status());
 }
 
 async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean) {
-  const end = Date.now() + 7000;
+  const end = performance.now() + 7000;
   let pages: Entry[] = [];
   do {
     const byUrl = new Map<string, Entry>();
@@ -99,7 +101,7 @@ async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean) {
         if (frame.isDetached() || /execution context was destroyed/i.test(String(error))) continue;
         throw error;
       }
-      if (data.denied) throw new Error('原型要求登录、访问口令或当前分享不可访问，请在工作区试读并确认权限。');
+      if (data.denied) throw new Error('原型要求登录或人工验证，或当前分享不可访问，请在工作区试读并确认权限。');
       for (const entry of data.pages) {
         const target = safePage(entry.url, frame.url(), source);
         if (target && !byUrl.has(target.href)) byUrl.set(target.href, { title: entry.title, url: target.href });
@@ -109,24 +111,34 @@ async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean) {
     pages = [...byUrl.values()];
     if (bodies.length || (directoryOnly && pages.length)) return { pages, bodies };
     await new Promise(resolve => setTimeout(resolve, 200));
-  } while (Date.now() < end);
+  } while (performance.now() < end);
   return { pages, bodies: [] };
 }
 
-export async function readLanhu(context: BrowserContext, source: URL, query: string): Promise<string> {
-  await context.route('**/*', route => {
+export async function readLanhu(context: BrowserContext, source: URL, query: string, started?: () => void): Promise<string> {
+  let backoff: LanhuRateLimit | undefined;
+  await context.route('**/*', async route => {
     const request = route.request();
-    return ['GET','HEAD'].includes(request.method()) && lanhuOriginAllowed(source, new URL(request.url()))
-      ? route.continue() : route.abort();
+    if (backoff || !['GET','HEAD'].includes(request.method()) || !lanhuOriginAllowed(source, new URL(request.url()))) return route.abort();
+    return route.continue();
   });
   const failedDocuments = new Map<string, number>();
   context.on('response', response => {
+    if (response.status() === 429 && lanhuOriginAllowed(source, new URL(response.url()))) {
+      backoff = new LanhuRateLimit(Math.max(backoff?.until ?? 0, retryAfter(response.headers()['retry-after'])));
+    }
     if (response.request().resourceType() === 'document' && response.status() >= 400) {
       failedDocuments.set(response.url().split('#')[0], response.status());
     }
   });
+  try { return await readPages(context, source, query, failedDocuments, started); }
+  finally { if (backoff) throw backoff; }
+}
+
+async function readPages(context: BrowserContext, source: URL, query: string, failedDocuments: Map<string, number>, started?: () => void) {
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
+  started?.();
   await navigate(page, source, source);
   const directoryOnly = /目录|页面列表|有哪些页|哪些页面|list pages|sitemap/i.test(query);
   const initial = await inspectPlayer(page, source, directoryOnly);

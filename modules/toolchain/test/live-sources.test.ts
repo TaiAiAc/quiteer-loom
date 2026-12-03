@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -195,6 +196,8 @@ test('routing honors names, business purpose, ambiguous providers and negative r
 
 test('external plugin exit zero, replayed receipt and old revision cannot promote an old archive', async t => {
   const { client, root, ws } = await fixture(t);
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
   const home = path.join(root, 'private');
   const id = 'quiteer-plugin-fixture';
   const plugin = path.join(home, '.config', 'quiteer-loom', 'plugins', id);
@@ -212,8 +215,9 @@ test('external plugin exit zero, replayed receipt and old revision cannot promot
   for (const output of ["'OK'", "JSON.stringify({requestId:'old',taskId:'DESIGN',version:2})",
     "JSON.stringify({requestId:process.env.QUITEER_PULL_REQUEST_ID,taskId:'DESIGN',version:1})",
     "JSON.stringify({requestId:process.env.QUITEER_PULL_REQUEST_ID,taskId:'DESIGN',version:2})"]) {
+    clock += 610_000;
     fs.writeFileSync(path.join(plugin, 'pull.mjs'), 'console.log(' + output + ')');
-    const result = await client.callTool({ name: 'pull_source', arguments: { query: 'ui' } });
+    const result = await client.callTool({ name: 'pull_source', arguments: { query: 'ui', question: '拉取蓝湖' } });
     assert.equal(result.isError, true);
     assert.doesNotMatch(JSON.stringify(result.content), /DO_NOT_REPLAY/);
   }
@@ -256,8 +260,13 @@ test('prototype and PRD requests resolve a registered Lanhu source and preserve 
 test('Lanhu stdio returns only the current prototype, selects sitemap pages and fails after access is revoked',
   { skip: !process.env.LOOM_TEST_LANHU_BROWSER }, async t => {
     const { client, ws, ipc, project } = await fixture(t, ShadowToolchainDaemon, process.env.LOOM_TEST_PACKAGED_TOOLCHAIN);
+    t.mock.method(os, 'homedir', () => path.dirname(project));
+    let clock = Date.now(), totalHits = 0, throttled = false;
+    t.mock.method(Date, 'now', () => clock);
     let rule = '三天', denied = false, shellOnly = false, detailHits = 0;
     const server = createServer((request, response) => {
+      totalHits++;
+      if (throttled) { response.writeHead(429, {'Retry-After': '3600'}); response.end(); return; }
       response.setHeader('Content-Type', 'text/html; charset=utf-8');
       if (denied) { response.writeHead(403); response.end('无权限'); return; }
       if (request.url === '/refund.html') {
@@ -285,27 +294,90 @@ test('Lanhu stdio returns only the current prototype, selects sitemap pages and 
       const result = await client.callTool({ name:'pull_source', arguments:{query:'checkout', question} });
       return { error: result.isError, text: JSON.stringify(result.content) };
     };
-    assert.match((await pull('列出原型页面目录')).text, /退款确认/);
+    for (let i = 0; i < 20; i++) assert.match((await pull('退款确认页的审核期限是多久')).text, /尚无.*快照/);
+    assert.equal(totalHits, 0);
+    assert.match((await pull('拉取蓝湖页面目录')).text, /退款确认/);
     assert.equal(detailHits, 0);
-    const home = await pull('看原型');
+    clock += 610_000;
+    const home = await pull('刷新蓝湖原型');
     assert.match(home.text, /首页内容/);
     assert.doesNotMatch(home.text, /隐藏页面内容/);
     for (const value of ['三天', '五天']) {
       rule = value;
-      const result = await pull('退款确认页的审核期限是多久');
+      clock += 610_000;
+      const before = totalHits;
+      await pull('再看一下原型');
+      assert.equal(totalHits, before);
+      const [result, desktop] = await Promise.all([
+        pull('拉取退款确认页'),
+        ipc.call<{compactText:string}>('pull_source', {query:'checkout', question:'退款确认页', refresh:true, caller:'desktop'}),
+      ]);
       assert.ok(!result.error, result.text);
+      assert.match(desktop.compactText, new RegExp('审核期限' + value));
       assert.ok(result.text.includes('审核期限' + value));
       assert.doesNotMatch(result.text, /首页内容|未发布的文字|返回项目/);
+      const hits = totalHits;
+      assert.match((await pull('拉取退款确认页')).text, /冷却中.*本地快照/);
+      for (let n = 0; n < 20; n++) assert.match((await pull('退款审核期限')).text, /本地快照/);
+      assert.equal(totalHits, hits);
     }
     assert.equal(detailHits, 2);
-    denied = true;
-    const read = await pull('退款确认页的审核期限是多久');
+    denied = true; clock += 610_000;
+    const read = await pull('拉取退款确认页');
     assert.equal(read.error, true);
     assert.doesNotMatch(read.text, /审核期限五天/);
-    denied = false; shellOnly = true;
-    const empty = await pull('查看原型');
+    denied = false; shellOnly = true; clock += 610_000;
+    const empty = await pull('拉取蓝湖');
     assert.equal(empty.error, true);
     assert.match(empty.text, /未取得可验证/);
+    throttled = true; clock += 610_000;
+    assert.match((await pull('刷新蓝湖')).text, /429/);
+    clock += 1_800_000;
+    const hits = totalHits;
+    assert.match((await pull('刷新蓝湖')).text, /冷却中/);
+    assert.equal(totalHits, hits);
     assert.equal((await ipc.call<{compactText:string}>('document_login', {alias:'checkout', action:'status'})).compactText, '未保存登录');
     assert.deepEqual(fs.readdirSync(project), []);
   });
+
+test('Lanhu cooldown survives daemon restart, shares a user slot, and keeps snapshot contents project-private', async t => {
+  const { readLanhuSnapshot, retryAfter, requestsLanhuPull } = await import('../src/tools/lanhu-policy.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lanhu-policy-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const one = path.join(home, 'project1'), two = path.join(home, 'project2');
+  const url = 'https://lanhuapp.com/web/#/prototype?docId=d1&page=home';
+  const url2 = url.replace('home', 'other');
+  const at = Date.now();
+  assert.equal(retryAfter(undefined, at), at + 1_800_000);
+  assert.equal(retryAfter('3600', at), at + 3_600_000);
+  const date = new Date(at + 1_200_000).toUTCString();
+  assert.equal(retryAfter(date, at), Date.parse(date));
+  for (const q of ['不要拉取蓝湖', '如何刷新蓝湖', 'refresh interval?', '再看一下', '蓝湖刷新了吗']) {
+    assert.equal(requestsLanhuPull(q), false, q);
+  }
+  let begun!: () => void, done!: () => void;
+  const started = new Promise<void>(r => { begun = r; });
+  const finish = new Promise<void>(r => { done = r; });
+  const never = async () => { throw Error('unexpected network request'); };
+  const winner = readLanhuSnapshot(one, url, true, async mark => {
+    mark(); begun(); await finish; return '仅项目一可见的正文';
+  });
+  await started;
+  let busy;
+  try { busy = await readLanhuSnapshot(two, url2, true, never); }
+  finally { done(); }
+  await winner;
+  assert.match(busy.compactText, /正在进行/);
+  assert.match((await readLanhuSnapshot(two, url2, true, never)).compactText, /冷却中/);
+  assert.doesNotMatch((await readLanhuSnapshot(two, url, false, never)).compactText, /仅项目一/);
+  assert.match((await readLanhuSnapshot(one, url, false, never)).compactText, /仅项目一/);
+  const moduleUrl = new URL('../src/tools/lanhu-policy.ts', import.meta.url).href;
+  const child = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    const {readLanhuSnapshot} = await import(process.argv[1]);
+    const result = await readLanhuSnapshot(process.argv[2], process.argv[3], true, () => {throw Error('network');});
+    console.log(result.compactText);`, moduleUrl, one, url],
+    {encoding:'utf8', env:{...process.env, HOME:home, USERPROFILE:home}});
+  assert.match(child, /冷却中/);
+  assert.match(child, /仅项目一/);
+});

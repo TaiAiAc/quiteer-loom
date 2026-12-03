@@ -9,6 +9,7 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
+import { readLanhuSnapshot, requestsLanhuPull } from './lanhu-policy.js';
 import { documentUrl, relevance } from './document-reader.js';
 import { documentSession, readSourceDocument, type LoginAction } from './document-session.js';
 
@@ -168,7 +169,7 @@ export function formatSourcesCompact(sources: ConfiguredDataSource[]): string {
     return 'No pre-configured data sources for this project. Register links in the workspace first.';
   }
   const lines = ['# Registered project links · 每次相关提问都调用 pull_source（CLI: shadow-check pull），引用本次读取结果。'];
-  if (sources.some(s => s.kind === 'lanhu')) lines.push('For prototype or PRD questions use pull_source with the original question; cite the returned page and its scope.');
+  if (sources.some(s => s.kind === 'lanhu')) lines.push('Lanhu: ordinary questions use the saved snapshot. Forward the original question unchanged; only explicitly requested pulls contact Lanhu.');
   if (sources.some(s => s.kind === 'api-doc' || s.kind === 'scenario')) lines.push('For API or scenario questions use pull_source with the question or matching alias. Cite the returned section URL.');
   for (const s of sources) {
     lines.push(`- ${s.alias} [${s.kind}] (${s.releaseVersion}) — ${s.label}${s.purpose ? " · " + s.purpose : ""}`);
@@ -200,20 +201,36 @@ export async function pullConfiguredSource(
   query: string,
   question?: string,
   live?: { feishuOnly?: boolean; taskLookup?: boolean },
+  refresh = false,
 ): Promise<{
   source: ConfiguredDataSource;
   packet: VersionedAgentTaskPacket | null;
+  nextPullAt?: number;
   pluginStdout: string;
   compactText: string;
 }> {
   const sources = listConfiguredSources(workspace);
   const matched = selectLiveSource(sources, query, live);
+  if (matched.kind === 'lanhu') {
+    const intent = question ?? (query === matched.alias || query === matched.taskId ? '' : query);
+    const explicit = !live?.taskLookup && (refresh || requestsLanhuPull(intent));
+    const result = await readLanhuSnapshot(workspace.paths.rootDir, matched.url, explicit, async started => {
+      if (isDocumentSource(matched)) return readSourceDocument(workspace, matched.url, question || query, true, started);
+      return (await pullPlugin(workspace, matched, true, started)).compactText;
+    });
+    return { source: matched, packet: null, pluginStdout: '', ...result };
+  }
   const verified = (body: string) => live ? '[本次读取 ' + new Date().toISOString() + ' · ' + matched.alias + ']\n' + body : body;
   if (isDocumentSource(matched)) {
-    const compactText = await readSourceDocument(workspace, matched.url, question || query, matched.kind === 'lanhu');
+    const compactText = await readSourceDocument(workspace, matched.url, question || query);
     return { source: matched, packet: null, pluginStdout: '', compactText: verified(compactText) };
   }
 
+  const result = await pullPlugin(workspace, matched, Boolean(live));
+  return { ...result, compactText: verified(result.compactText) };
+}
+
+async function pullPlugin(workspace: ShadowWorkspace, matched: ConfiguredDataSource, live: boolean, started?: () => void) {
   const pluginDir = resolvePluginDir(matched.pluginId);
   if (!pluginDir) {
     throw new Error(
@@ -228,6 +245,7 @@ export async function pullConfiguredSource(
 
   const previousVersion = live ? currentTaskVersion(workspace, taskId) : 0;
   const requestId = live ? randomUUID() : undefined;
+  started?.();
   const { stdout } = await execFileAsync(
     process.execPath,
     [
@@ -267,7 +285,7 @@ export async function pullConfiguredSource(
     source: matched,
     packet,
     pluginStdout: stdout.trim(),
-    compactText: verified(compactText),
+    compactText,
   };
 }
 

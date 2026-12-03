@@ -766,7 +766,7 @@ function handleUninstallSkill(skill: CuratedSkillEntry, installedName: string): 
 }
 
 const GOLDEN_RULES_TEMPLATE = `# Quiteer Loom 全局协作协议
-- 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。拉取失败时说明原因，历史包仅供人工查档。
+- 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。蓝湖普通提问读取快照，只有用户明确说拉取时才联网。拉取失败时说明原因，历史包仅供人工查档。
 - 待办队列：当用户询问「我还有待办不 / 还有什么待办 / 忘了什么 / 下一步做什么」或任务完成准备收尾时，必须优先调用 \`shadow-toolchain\` MCP 的 \`list_todos\` 工具读取 Quiteer Loom 待办队列并如实告知用户；完成后调用 \`update_todo\` 标记 \`done\`。
 - 查栈：开局优先跑 \`shadow-check context\`（或 \`get_project_context\`），少翻配置文件。
 - 防改崩：动公共模块前跑 \`shadow-check impact <file>\`；多文件重构前先 \`shadow-check snapshot\`。
