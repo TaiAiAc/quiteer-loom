@@ -62,6 +62,21 @@ fn version_help_offline_and_removed_commands_work_without_a_daemon() {
         let payload = parse_json(std::str::from_utf8(&json.stdout).unwrap()).unwrap();
         assert_eq!(payload.get("ok").unwrap().as_bool(), Some(false));
     }
+    for args in [
+        vec!["sources", "add", "api-doc", "api", "https://example.org/api", "--json"],
+        vec!["sources", "rm", "api", "--json"],
+        vec!["locks", "unlock", "source.ts", "--json"],
+        vec!["snapshot", "offline", "--json"],
+    ] {
+        let result = run(&args);
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        let payload = parse_json(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
+        assert_eq!(payload.get("ok").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            payload.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            Some("WRITE_UNCONFIRMED")
+        );
+    }
     let hook = run(&["source.ts", "--fresh"]);
     assert!(hook.status.success());
     assert!(String::from_utf8_lossy(&hook.stderr).contains("skipped diagnostics"));

@@ -66,7 +66,7 @@ const fileInputRef = ref<HTMLInputElement | null>(null);
 let opener: HTMLElement | null = null;
 watch(() => props.open, open => {
   if (open && document.activeElement instanceof HTMLElement) opener = document.activeElement;
-}, { flush: 'sync' });
+}, { flush: 'sync', immediate: true });
 function restoreOpener(event: Event) {
   if (opener?.isConnected) {
     event.preventDefault();

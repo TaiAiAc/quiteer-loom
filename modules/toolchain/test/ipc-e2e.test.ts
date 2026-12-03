@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,6 +9,25 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { IpcClient } from '../src/ipc/client.js';
+
+test('IPC rejects disconnected and mismatched replies', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-ipc-client-'));
+  const address = process.platform === 'win32'
+    ? '\\\\.\\pipe\\' + path.basename(root)
+    : path.join(root, 'client.sock');
+  let reply = '{"ok":';
+  const server = net.createServer(socket => socket.once('data', () => socket.end(reply)));
+  try {
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(address, resolve));
+    const client = new IpcClient(address);
+    await assert.rejects(client.health(), /closed before a complete response/);
+    reply = JSON.stringify({ id: 'unrelated', ok: true, result: {} }) + '\n';
+    await assert.rejects(client.health(), /response ID mismatch/);
+  } finally {
+    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('ShadowToolchainDaemon IPC Unix Socket end-to-end health and diagnostics loop', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-ipc-e2e-'));

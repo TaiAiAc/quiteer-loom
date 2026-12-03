@@ -34,6 +34,9 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
 
     assert.deepEqual(firstDownloads, ['tok_cached']);
     assert.equal(firstAttachments.length, 2);
+    assert.equal(firstAttachments[0].poolPath, firstAttachments[1].poolPath);
+    assert.ok(firstAttachments.every(att => !('buffer' in att)));
+    assert.equal(fs.readFileSync(firstAttachments[0].poolPath, 'utf8'), 'png-binary-1');
 
     const rev1 = materializeTableArchive({
       projectRoot,
@@ -80,7 +83,7 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
     assert.deepEqual(secondDownloads.sort(), ['tok_fail', 'tok_new1', 'tok_new2']);
     assert.ok(maxActive >= 2, `expected concurrent downloads, got maxActive=${maxActive}`);
     assert.deepEqual(secondAttachments.map(a => a.fileToken), ['tok_new1', 'tok_cached', 'tok_new2']);
-    assert.ok(secondAttachments.find((a) => a.fileToken === 'tok_cached')?.poolPath);
+    assert.ok(secondAttachments.every(att => att.poolPath && !('buffer' in att)));
 
     const rev2 = materializeTableArchive({
       projectRoot,
@@ -102,4 +105,25 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('archive preserves repeated filenames and rejects missing pooled attachments before publication', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-feishu-archive-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, 'host');
+  fs.mkdirSync(projectRoot);
+  const options = { projectRoot, cacheBaseDir: path.join(root, 'cache'), taskId: 'test',
+    sourceUrl: 'https://example.org/table', rows: [], kind: 'bitable', sourceKey: 'abc' };
+  const attachments = Array.from({ length: 3 }, () => ({ filename: 'image.png', buffer: Buffer.from('png') }));
+  const archive = materializeTableArchive({ ...options, attachments });
+  const assets = path.join(archive.versionDir, 'assets');
+  const files = fs.readdirSync(assets);
+  assert.equal(files.length, archive.assetCount);
+  assert.ok(files.every(name => fs.readFileSync(path.join(assets, name), 'utf8') === 'png'));
+  const index = path.join(path.dirname(archive.versionDir), 'index.json');
+  const before = fs.readFileSync(index);
+  assert.throws(() => materializeTableArchive({ ...options,
+    attachments: [{ filename: 'lost.png', poolPath: path.join(root, 'missing') }] }), { code: 'ENOENT' });
+  assert.deepEqual(fs.readFileSync(index), before);
+  assert.deepEqual(fs.readdirSync(projectRoot), []);
 });
