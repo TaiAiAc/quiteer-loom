@@ -287,7 +287,7 @@ export function buildAgentAdapterGuides(
               hooks: {
                 PostToolUse: [
                   {
-                    matcher: 'Edit|Write|MultiEdit|replace_file_content|write_to_file',
+                    matcher: 'Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file',
                     hooks: [{ type: 'command', command: 'shadow-check --fresh --agent antigravity' }],
                   },
                 ],

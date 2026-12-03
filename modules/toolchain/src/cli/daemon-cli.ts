@@ -134,8 +134,8 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
         JSON.stringify(
           buildHooksObj(
             'antigravity',
-            'Bash|Edit|Write|MultiEdit|replace_file_content|write_to_file',
-            'Edit|Write|MultiEdit|replace_file_content|write_to_file',
+            'Bash|run_command|Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file',
+            'Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file',
           ),
           null,
           2,
