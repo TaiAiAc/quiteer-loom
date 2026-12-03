@@ -115,7 +115,7 @@ def read_piped_password(stream):
         if raw.endswith(b"\r"):
             raw = raw[:-1]
     require(bool(raw) and b"\x00" not in raw and not stream.buffer.read(1), "请仅传入一行原口令。")
-    return raw.decode("utf-8")
+    return raw.decode("utf-8-sig")
 
 
 def configure(args):

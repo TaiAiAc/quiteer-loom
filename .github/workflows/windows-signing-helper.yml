@@ -51,14 +51,14 @@ jobs:
           $env:LOOM_TEST_KEY = Join-Path $env:RUNNER_TEMP "roundtrip.key"
           $env:LOOM_TEST_PASSWORD = $encoded
           @'
-          import argparse, base64, io, os, pathlib, runpy, subprocess, sys
+          import argparse, os, pathlib, runpy, subprocess, sys
           from unittest.mock import patch
           h = runpy.run_path("scripts/complete-v031.py")
           key = pathlib.Path(os.environ["LOOM_TEST_KEY"])
           password = os.environ.pop("LOOM_TEST_PASSWORD")
-          subprocess.run([*h["signer_command"](), "generate", "--ci", "-p", password, "-w", str(key)], check=True, stdout=subprocess.DEVNULL)
           value = h["read_piped_password"](sys.stdin)
-          assert value == password
+          assert value == password, f"Unexpected pipe encoding or framing (length {len(value)}, expected {len(password)}); no values logged"
+          subprocess.run([*h["signer_command"](), "generate", "--ci", "-p", password, "-w", str(key)], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
           args = argparse.Namespace(key=key, pub=None, supplied_password=value)
           config = h["configure"]
           writes = []
