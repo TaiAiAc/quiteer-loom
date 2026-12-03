@@ -34,7 +34,15 @@ test('managed file edits preserve user settings and stop at collisions', () => {
 
 test('startup installs five clients, off survives another startup, and an open MCP session detaches and reattaches', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-attach-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const client = new Client({ name:'hotplug-test', version:'1' });
+  const stale = new Client({ name: 'other-workspace', version: '1' });
+  t.after(async () => {
+    try {
+      await Promise.all([client.close(), stale.close()]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
   for (const dir of ['.codex','.claude','.cursor','.gemini','.dsh','project','other']) fs.mkdirSync(path.join(home,dir));
   const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home,'.codex'),
     DSH_HOME: path.join(home,'.dsh'), CLAUDE_CONFIG_DIR: path.join(home,'.claude'), SHADOW_TOOLCHAIN_CACHE_DIR: path.join(home,'cache') } as Record<string,string>;
@@ -53,10 +61,8 @@ test('startup installs five clients, off survives another startup, and an open M
   const command = config.mcpServers['shadow-toolchain'];
   config.mcpServers.personal = { command: 'other' };
   fs.writeFileSync(cursor, JSON.stringify(config));
-  const client = new Client({ name:'hotplug-test', version:'1' });
   fs.mkdirSync(path.join(home, 'project', '.git'));
   await client.connect(new StdioClientTransport({ ...command, env, cwd: path.join(home, 'project') }));
-  t.after(() => client.close());
   assert.ok((await client.listTools()).tools.some(x => x.name === 'list_sources'));
   await run('sync', 'project', '--disable=todos,plugins');
   assert.ok(!(await client.listTools()).tools.some(x => ['list_sources', 'add_todo'].includes(x.name)));
@@ -73,9 +79,7 @@ test('startup installs five clients, off survives another startup, and an open M
   assert.ok((await client.listTools()).tools.length);
   await run('sync', 'other');
   assert.deepEqual((await client.listTools()).tools, []);
-  const stale = new Client({ name: 'other-workspace', version: '1' });
   await stale.connect(new StdioClientTransport({ ...command, env, cwd: path.join(home, 'project') }));
-  t.after(() => stale.close());
   assert.deepEqual((await stale.listTools()).tools, []);
   assert.deepEqual(fs.readdirSync(path.join(home,'project')), ['.git']);
   assert.deepEqual(fs.readdirSync(path.join(home,'other')), []);
