@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import { createTableRequest, downloadMedia, tableOperation } from './feishu-client.mjs';
 import { getLarkCliStatus, loginWithLarkCli, logoutLarkCli } from './lark-cli-adapter.mjs';
 import { ensureLarkCli, getCliInstallation, uninstallLarkCli } from './install-lark-cli.mjs';
-import { materializeTableArchive } from './materializer.mjs';
+import { collectAttachmentsWithCache, materializeTableArchive } from './materializer.mjs';
 import { projectContext, traceOperation } from '../../../toolchain/runtime/operation-history.mjs';
 import { writeTrackedRecord } from './record-history.mjs';
 
@@ -179,14 +179,10 @@ async function main(opts) {
       return flat;
     });
     opts.taskId ||= table.kind === 'bitable' ? 'FEISHU-' + table.id.slice(0, 8) : 'SHEET-' + table.id.slice(0, 8);
-    const attachments = [];
-    for (const att of pendingAttachments) {
-      try {
-        attachments.push({ ...att, buffer: await downloadMedia(request, att) });
-      } catch (err) {
-        console.warn(`跳过下载失败附件 ${att.filename}: ${err.message}`);
-      }
-    }
+    const attachments = await collectAttachmentsWithCache(pendingAttachments, {
+      projectRoot: opts.project,
+      downloader: att => downloadMedia(request, att),
+    });
 
     const res = materializeTableArchive({
       projectRoot: opts.project,

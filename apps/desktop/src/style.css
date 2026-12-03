@@ -372,18 +372,14 @@ body {
 }
 
 .source-actions {
-  display: grid;
-  grid-template-columns: repeat(2, 4.125rem) repeat(3, auto);
-  justify-items: end;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
   gap: 0.25rem;
 }
 
 .source-actions > button {
   white-space: nowrap;
-}
-
-.source-open-link {
-  grid-column: 3;
 }
 
 .source-popup {

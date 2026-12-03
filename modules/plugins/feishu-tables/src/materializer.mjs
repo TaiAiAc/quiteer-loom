@@ -25,27 +25,120 @@ export function resolveShadowProjectDir(projectRoot, cacheBaseDir) {
   return path.join(base, hash);
 }
 
-function storeDeduplicatedBuffer(projectShadowDir, versionDir, filename, buffer) {
-  const poolDir = path.join(projectShadowDir, 'assets-pool');
-  fs.mkdirSync(poolDir, { recursive: true });
-  const ext = path.extname(filename) || '.png';
-  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
-  const poolPath = path.join(poolDir, `${hash}${ext}`);
-  if (!fs.existsSync(poolPath)) {
-    fs.writeFileSync(poolPath, buffer);
-  }
-
+function linkPoolAsset(poolPath, versionDir, filename, hashPrefix) {
   const assetsDir = path.join(versionDir, 'assets');
   fs.mkdirSync(assetsDir, { recursive: true });
   const basename = path.basename(filename).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') || 'attachment';
   let dest = path.join(assetsDir, basename);
-  if (fs.existsSync(dest)) dest = path.join(assetsDir, hash + '-' + basename);
+  if (fs.existsSync(dest)) dest = path.join(assetsDir, hashPrefix + '-' + basename);
   try {
     if (!fs.existsSync(dest)) fs.linkSync(poolPath, dest);
   } catch {
     fs.copyFileSync(poolPath, dest);
   }
   return dest;
+}
+
+// Independent token entries let parallel pulls publish cache hits without losing
+// another process's mappings. Publish each entry only after its asset exists.
+function tokenEntry(poolDir, fileToken) {
+  const key = crypto.createHash('sha256').update(fileToken).digest('hex');
+  return path.join(poolDir, 'tokens', key);
+}
+
+function saveTokenEntry(poolDir, fileToken, poolFileName) {
+  const entry = tokenEntry(poolDir, fileToken);
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  const tmp = entry + '.' + crypto.randomUUID();
+  try {
+    fs.writeFileSync(tmp, poolFileName);
+    fs.renameSync(tmp, entry);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+/**
+ * 按 file_token 查询本地去重附件池中是否已缓存该附件，命中则可直接硬链接复用而跳过网络下载
+ */
+export function resolveCachedPoolAsset(projectRoot, fileToken, cacheBaseDir) {
+  if (!fileToken) return null;
+  const shadowDir = resolveShadowProjectDir(projectRoot, cacheBaseDir);
+  const poolDir = path.join(shadowDir, 'assets-pool');
+  try {
+    const name = fs.readFileSync(tokenEntry(poolDir, fileToken), 'utf8');
+    if (!name || name !== path.basename(name)) return null;
+    const asset = path.join(poolDir, name);
+    return fs.statSync(asset, { throwIfNoEntry: false })?.isFile() ? asset : null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/**
+ * 汇总待拉取附件：命中本地 file_token 缓存的直接跳过下载；未命中的按 fileToken 去重后并发下载
+ */
+export async function collectAttachmentsWithCache(
+  pendingAttachments,
+  { projectRoot, cacheBaseDir, downloader, concurrency = 6 },
+) {
+  if (!pendingAttachments.length) return [];
+  const results = [];
+  const uniquePending = new Map();
+
+  for (const [index, att] of pendingAttachments.entries()) {
+    const cachedPoolPath = att.fileToken ? resolveCachedPoolAsset(projectRoot, att.fileToken, cacheBaseDir) : null;
+    if (cachedPoolPath) {
+      results[index] = { ...att, poolPath: cachedPoolPath };
+      continue;
+    }
+    const key = att.fileToken || index;
+    if (!uniquePending.has(key)) {
+      uniquePending.set(key, { primary: att, copies: [index] });
+    } else {
+      uniquePending.get(key).copies.push(index);
+    }
+  }
+
+  const queue = Array.from(uniquePending.values());
+  const workerCount = Math.min(Math.max(1, concurrency), queue.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < queue.length) {
+      const idx = cursor++;
+      const { primary, copies } = queue[idx];
+      try {
+        const buffer = await downloader(primary);
+        for (const index of copies) {
+          results[index] = { ...pendingAttachments[index], buffer };
+        }
+      } catch (err) {
+        console.warn(`跳过下载失败附件 ${primary.filename}: ${err.message}`);
+      }
+    }
+  }
+
+  if (workerCount > 0) {
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
+  return results.filter(Boolean);
+}
+
+function storeDeduplicatedBuffer(projectShadowDir, versionDir, filename, buffer) {
+  const poolDir = path.join(projectShadowDir, 'assets-pool');
+  fs.mkdirSync(poolDir, { recursive: true });
+  const ext = path.extname(filename) || '.png';
+  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
+  const poolFileName = `${hash}${ext}`;
+  const poolPath = path.join(poolDir, poolFileName);
+  if (!fs.existsSync(poolPath)) {
+    fs.writeFileSync(poolPath, buffer);
+  }
+
+  const dest = linkPoolAsset(poolPath, versionDir, filename, hash);
+  return { dest, poolFileName };
 }
 
 function dirSize(dirPath) {
@@ -101,8 +194,18 @@ export function materializeTableArchive({
   const staging = fs.mkdtempSync(path.join(taskDir, '.pull-'));
   let unlock;
   try {
+    const poolDir = path.join(shadowDir, 'assets-pool');
     for (const att of attachments) {
-      storeDeduplicatedBuffer(shadowDir, staging, att.filename, att.buffer);
+      if (att.poolPath && fs.existsSync(att.poolPath)) {
+        const hashPrefix = path.basename(att.poolPath, path.extname(att.poolPath)) || 'cached';
+        linkPoolAsset(att.poolPath, staging, att.filename, hashPrefix);
+        continue;
+      }
+      if (!att.buffer) continue;
+      const { poolFileName } = storeDeduplicatedBuffer(shadowDir, staging, att.filename, att.buffer);
+      if (att.fileToken) {
+        saveTokenEntry(poolDir, att.fileToken, poolFileName);
+      }
     }
     unlock = lockArchive(taskDir);
     const indexPath = path.join(taskDir, 'index.json');

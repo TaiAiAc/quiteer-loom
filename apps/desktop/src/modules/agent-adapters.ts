@@ -272,6 +272,7 @@ export function buildAgentAdapterGuides(
             '',
             '在 Vue / TypeScript / Electron / Tauri 项目中工作时，优先调用已挂载的 `shadow-toolchain` MCP 工具：',
             '- 开工前：调用 `get_project_context`、`list_todos`、`list_sources` 感知待办与项目栈；定位结构优先用 `get_repo_map` 与 `read_code_skeleton`。',
+            '- 外部需求与 Bug 表：查看、拉取或回填飞书表格、蓝湖原型、MasterGo 设计稿时，必须优先调用 `list_sources` + `pull_source` / `get_task_packet`（及 `report_back_source`），禁止直接用内置浏览器打开需要登录的外部链接。',
             '- 改前：批量改动前调用 `create_snapshot` 创建零侵入安全快照。',
             '- 改后：编辑代码后调用 `get_diagnostics` 验收，完成后用 `update_todo_status` 更新待办状态。',
           ].join('\n'),

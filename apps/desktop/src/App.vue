@@ -59,7 +59,6 @@ import {
   type RegisteredWorkspace,
   getFeishuSessionStatus,
   manageFeishuCli,
-  pullWorkspaceSource,
   startRealFeishuQrLogin,
   logoutFeishu,
   type FeishuSessionState,
@@ -1326,23 +1325,6 @@ async function handleSaveSource(): Promise<void> {
   }
 }
 
-const pullingFeishuSource = ref('');
-
-async function handlePullFeishuSource(source: WorkspaceSourceItem): Promise<void> {
-  const workspace = selectedWorkspace.value;
-  if (!workspace || pullingFeishuSource.value) return;
-  pullingFeishuSource.value = source.alias;
-  try {
-    await pullWorkspaceSource(workspace.path, source.alias);
-    await refreshPluginsAndTasks();
-    showToast(`已拉取「${source.label}」，已刷新下方任务包列表`);
-  } catch (error) {
-    showToast(`飞书拉取失败：${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    pullingFeishuSource.value = '';
-  }
-}
-
 async function handleDeleteSource(alias: string): Promise<void> {
   const ws = selectedWorkspace.value;
   if (!ws) return;
@@ -2068,14 +2050,9 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
                 <div class="source-actions">
                   <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario'" size="sm" variant="outline"
                     @click="documentInspector = src">试读 / 登录</SButton>
-                  <SButton v-if="src.kind === 'feishu-table'" color="primary" variant="soft" size="sm"
-                    :aria-busy="pullingFeishuSource === src.alias"
-                    :disabled="Boolean(pullingFeishuSource)" @click="handlePullFeishuSource(src)">
-                    {{ pullingFeishuSource === src.alias ? '拉取中…' : '拉取表格' }}
-                  </SButton>
                   <SButton v-if="src.kind === 'feishu-table' && selectedWorkspace" variant="outline" size="sm"
                     @click="recordEditor = { source: src, root: selectedWorkspace.path }">管理记录</SButton>
-                  <SButtonIcon class="source-open-link" :icon="externalLinkIcon" variant="outline" size="sm"
+                  <SButtonIcon :icon="externalLinkIcon" variant="outline" size="sm"
                     :aria-label="`打开来源「${src.label}」`" title="在浏览器中打开" @click="handleOpenSource(src)" />
                   <SButton variant="pure" size="sm" @click="openEditSourceForm(src)">编辑</SButton>
                   <SButton variant="pure" size="sm" @click="handleDeleteSource(src.alias)">删除</SButton>
