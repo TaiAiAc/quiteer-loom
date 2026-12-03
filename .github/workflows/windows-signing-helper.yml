@@ -69,7 +69,7 @@ jobs:
           with patch.dict(config.__globals__, api=lambda *a, **kw: None, gh=store):
               args.supplied_password = "intentional-mismatch"
               try: config(args)
-              except RuntimeError as err: assert "口令" in str(err)
+              except RuntimeError as err: assert "\u53e3\u4ee4" in str(err)
               else: raise AssertionError("wrong password accepted")
               assert writes == [] and key.exists()
               args.supplied_password = value
