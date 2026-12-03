@@ -162,6 +162,70 @@ require(binding).run(['signer','generate','--ci','--password',password,'-w',key]
         require(result.returncode == 0 and key.is_file() and Path(str(key) + ".pub").is_file(), "新密钥生成失败。")
 
 
+def enrollment_password():
+    try:
+        import tkinter as tk
+        from tkinter import ttk
+        root = tk.Tk()
+    except (ImportError, RuntimeError) as exc:
+        raise RuntimeError("无法打开口令窗口，请在本机桌面运行，并检查 Python 的 Tcl/Tk 组件。") from exc
+
+    root.title("Quiteer Loom · 更新签名")
+    root.resizable(False, False)
+    frame = ttk.Frame(root, padding=16)
+    frame.grid()
+    ttk.Label(frame, text="从密码管理器复制已保存的新口令，再点「粘贴口令」。").grid(
+        row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+    value = tk.StringVar(root)
+    status = tk.StringVar(root, value="已填入 0 个字符")
+    entry = ttk.Entry(frame, name="password", textvariable=value, show="*", width=46)
+    entry.grid(row=1, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frame, textvariable=status).grid(row=2, column=0, columnspan=3, sticky="w", pady=6)
+    result = None
+
+    def valid(text):
+        return bool(text.strip()) and all(c.isprintable() for c in text)
+
+    def changed(*_):
+        text = value.get()
+        ok = valid(text)
+        status.set(f"已填入 {len(text)} 个字符" if ok or not text else "口令必须为单行可见字符")
+        confirm.state(["!disabled" if ok else "disabled"])
+
+    def paste():
+        try:
+            text = root.clipboard_get()
+        except tk.TclError:
+            text = ""
+        if not valid(text):
+            value.set("")
+            status.set("剪贴板没有单行口令，请从密码管理器重新复制。")
+            return
+        value.set(text)
+
+    def submit(*_):
+        nonlocal result
+        if valid(value.get()):
+            result = value.get()
+            root.destroy()
+
+    ttk.Button(frame, name="paste", text="粘贴口令", command=paste).grid(row=3, column=0, sticky="w")
+    ttk.Button(frame, text="取消", command=root.destroy).grid(row=3, column=1, padx=8)
+    confirm = ttk.Button(frame, name="confirm", text="确定", command=submit)
+    confirm.grid(row=3, column=2, sticky="e")
+    value.trace_add("write", changed)
+    changed()
+    root.bind("<Return>", submit)
+    root.bind("<Escape>", lambda _: root.destroy())
+    root.update_idletasks()
+    root.geometry(f"+{max(0,(root.winfo_screenwidth()-root.winfo_width())//2)}+{max(0,(root.winfo_screenheight()-root.winfo_height())//2)}")
+    root.lift()
+    entry.focus_force()
+    root.mainloop()
+    require(result is not None, "已取消本次配置。")
+    return result
+
+
 def first_enrollment():
     require(os.name == "nt", "请在已登录 gh 的 Windows 电脑上运行首次配置。")
     directory = Path.home() / ".quiteer-release-signing" / "first-enrollment"
@@ -181,8 +245,8 @@ def first_enrollment():
         print("请先把新口令存入密码管理器，再输入一次。生成密钥和试签会自动使用同一口令。", flush=True)
     else:
         require(key.is_file() and pub.is_file(), f"本地首次登记目录不完整，请检查 {directory}。")
-    password = getpass.getpass("新签名密钥口令（输入时不显示）：")
-    require(password and not any(ord(c) < 32 for c in password), "请输入密码管理器中保存的非空口令。")
+    print("请在 Quiteer Loom 口令窗口中操作。", flush=True)
+    password = enrollment_password()
     if new_pair:
         # Stage beside the final directory. Windows rename will not replace a directory.
         directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

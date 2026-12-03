@@ -110,15 +110,43 @@ jobs:
                           calls.append(name)
                           raise RuntimeError("simulated interruption")
                   remote[name] = {"name":name}
-              with patch("pathlib.Path.home", return_value=home), patch("getpass.getpass", return_value=password), patch.dict(enroll.__globals__, api=api, gh=gh):
+              with patch("pathlib.Path.home", return_value=home), patch.dict(enroll.__globals__, api=api, gh=gh, enrollment_password=lambda: password):
                   try: enroll()
                   except RuntimeError as e: assert str(e) == "simulated interruption"
                   else: raise AssertionError("missing interruption")
                   assert enroll() == remote[h["PUB"]]["value"]
-                  with patch("getpass.getpass", side_effect=AssertionError):
+                  with patch.dict(enroll.__globals__, enrollment_password=lambda: 1/0):
                       assert enroll() == remote[h["PUB"]]["value"]
                   remote[h["PUB"]] = {"value":"other"}
                   try: enroll()
                   except RuntimeError: pass
                   else: raise AssertionError("replaced another identity")
                   assert legacy.read_bytes() == b"preserve"
+      - name: Paste a disposable password in the actual masked Windows dialog
+        shell: python -X utf8 {0}
+        run: |
+          import runpy, secrets, tkinter as tk
+          from unittest.mock import patch
+          helper = runpy.run_path("scripts/complete-v031.py")
+          root = tk.Tk()
+          sample = secrets.token_urlsafe(24) + "+="
+          errors = []
+          def exercise():
+              try:
+                  controls = root.winfo_children()[0].children
+                  assert controls["password"].cget("show") == "*"
+                  assert controls["confirm"].instate(["disabled"])
+                  for text, allowed in [("a\nb",False), (sample,True)]:
+                      root.clipboard_clear()
+                      root.clipboard_append(text)
+                      root.update_idletasks()
+                      controls["paste"].invoke()
+                      assert controls["confirm"].instate(["!disabled"]) == allowed
+                  controls["confirm"].invoke()
+              except Exception as exc:
+                  errors.append(type(exc).__name__)
+                  root.destroy()
+          root.after(100, exercise)
+          with patch("tkinter.Tk", return_value=root):
+              captured = helper["enrollment_password"]()
+          assert not errors and captured == sample
