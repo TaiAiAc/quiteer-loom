@@ -48,12 +48,22 @@ export function resolveSource(sources: ConfiguredDataSource[], query: string): C
   if (!q) throw new Error('请指定要查询的来源或用途。');
   const urls = query.match(/https?:\/\/[^\s<>"，。！？）】]+/gi);
   if (urls) {
-    const registered = sources.filter(s => urls.some(u => {
-      try { return new URL(u).href === new URL(s.url).href; } catch { return false; }
-    }));
-    if (registered.length === 1) return registered[0];
-    if (!registered.length) throw new Error('该链接未登记到当前项目，请检查工作区来源。');
-    throw new Error('请按别名选择要读取的链接：' + registered.map(s => s.alias).join(', '));
+    const registered = new Set<ConfiguredDataSource>();
+    for (let token of urls) {
+      while (token) {
+        const href = URL.canParse(token) ? new URL(token).href : undefined;
+        const exact = href && sources.filter(s => URL.canParse(s.url) && new URL(s.url).href === href);
+        if (exact && exact.length) {
+          exact.forEach(s => registered.add(s));
+          break;
+        }
+        if (!/[?.!]$/.test(token)) break;
+        token = token.slice(0, -1);
+      }
+    }
+    if (registered.size === 1) return [...registered][0];
+    if (!registered.size) throw new Error('该链接未登记到当前项目，请检查工作区来源。');
+    throw new Error('请按别名选择要读取的链接：' + [...registered].map(s => s.alias).join(', '));
   }
   const exact = sources.find(s => s.alias.toLowerCase() === q);
   if (exact) return exact;

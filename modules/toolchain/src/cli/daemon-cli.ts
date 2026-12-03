@@ -176,6 +176,7 @@ async function main(): Promise<void> {
     const { configureHarness } = await import('./harness-setup.js');
     const args = process.argv.slice(3);
     const project = args.indexOf('--project');
+    if (project >= 0 && (args[project + 1] === undefined || args[project + 1].startsWith('--'))) throw new Error('--project 缺少目录参数。');
     const sidecar = args.indexOf('--sidecar');
     const action = (args[0] ?? 'status') as import('./harness-setup.js').HarnessAction;
     const report = await configureHarness(action, project < 0 ? undefined : args[project + 1], sidecar < 0 ? 'shadow-check' : args[sidecar + 1],
@@ -299,4 +300,4 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown());
 }
 
-void main();
+void main().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });

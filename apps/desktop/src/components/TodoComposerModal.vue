@@ -190,6 +190,13 @@ const editor = useEditor({
       'aria-label': '待办正文',
       'aria-multiline': 'true',
     },
+    handleKeyDown(view, event) {
+      if (event.key !== 'Escape' || view.composing || event.isComposing) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      handleSaveDraftAndClose();
+      return true;
+    },
     handlePaste(_view, event) {
       const items = event.clipboardData?.items;
       if (!items) return false;
@@ -559,6 +566,11 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 0.375rem;
   min-inline-size: 0;
+}
+
+.composer-field :deep(#todo-title),
+.composer-editor :deep(.tiptap-prosemirror) {
+  color: hsl(var(--foreground));
 }
 
 .composer-label {

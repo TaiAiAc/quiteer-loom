@@ -9,7 +9,7 @@ import { resolvePluginDir } from '../tools/sources-registry.js';
 
 interface WorkspaceItem { id: string; path: string; name: string; folders?: string[]; sources?: unknown[] }
 interface Request {
-  action: string; id?: string; project?: string; search?: string; status?: string;
+  action: string; destination?: string; id?: string; project?: string; search?: string; status?: string;
   confirmed?: boolean; token?: string; page?: number; key?: string; value?: string;
   before?: WorkspaceItem[]; after?: WorkspaceItem[];
   settings?: Record<string, string>;
@@ -36,10 +36,27 @@ export async function historyRequest(request: Request) {
     }
     case 'export': return listHistory(ctx, filter);
     case 'export-file': {
-      const file = path.join(os.homedir(), '.config', 'quiteer-loom', 'exports', '操作记录-' + randomUUID() + '.json');
+      const file = request.destination ? path.resolve(request.destination)
+        : path.join(os.homedir(), '.config', 'quiteer-loom', 'exports', '操作记录-' + randomUUID() + '.json');
+      if (request.destination) {
+        const host = projectContext(request.project || process.cwd()).project;
+        let ancestor = path.dirname(file);
+        while (!fs.existsSync(ancestor)) ancestor = path.dirname(ancestor);
+        const physical = path.resolve(fs.realpathSync(ancestor), path.relative(ancestor, file));
+        const relative = path.relative(host, physical);
+        if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))) {
+          throw new Error('请选择宿主项目以外的导出位置。');
+        }
+      }
       const data = listHistory(ctx, filter);
       return traceOperation(ctx, '导出操作记录', '', () => {
-        atomicJson(file, data);
+        if (request.destination) {
+          const temp = path.join(path.dirname(file), '.' + randomUUID() + '.json');
+          try {
+            atomicJson(temp, data);
+            fs.linkSync(temp, file); // Publish complete data without overwriting an existing file.
+          } finally { fs.rmSync(temp, { force: true }); }
+        } else { atomicJson(file, data); }
         return { path: file, count: data.length };
       });
     }
@@ -109,7 +126,7 @@ export async function runHistoryCli(args: string[]) {
     return;
   }
   const [action = 'list', id] = args;
-  const result = await historyRequest({ action, id, project: arg('--project'), search: arg('--search'), status: arg('--status'),
+  const result = await historyRequest({ action, id, destination: action === 'export-file' && id && !id.startsWith('--') ? id : undefined, project: arg('--project'), search: arg('--search'), status: arg('--status'),
     page: Number(arg('--page') || 0), token: arg('--token'), confirmed: args.includes('--yes'), key: arg('--key'), value: arg('--value') });
   console.log(JSON.stringify(result, null, 2));
 }

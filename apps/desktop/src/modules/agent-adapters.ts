@@ -360,7 +360,7 @@ export function buildAgentAdapterGuides(
       tag: 'MCP',
       tipTitle: 'Cursor 项目级自动识别',
       tipBody:
-        '将下方配置写入项目根目录 .cursor/mcp.json 后，Cursor 会自动加载所选 MCP 套装，AI 改完代码可直接查诊断与浏览器控制台。',
+        '将下方配置写入用户配置 ~/.cursor/mcp.json 后，Cursor 会自动加载所选 MCP 套装，AI 改完代码可直接查诊断与浏览器控制台。',
       blocks: [
         {
           key: 'cursor-mcp',

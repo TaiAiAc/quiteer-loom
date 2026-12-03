@@ -265,18 +265,6 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
     "shadow-toolchain": {{
       "command": {},
       "args": [{}"--project", {}, "--agent", {}{}]
-    }},
-    "chrome-devtools": {{
-      "command": "npx",
-      "args": ["-y", "chrome-devtools-mcp@latest"]
-    }},
-    "windows-mcp": {{
-      "command": "uvx",
-      "args": ["windows-mcp", "serve"]
-    }},
-    "peekaboo": {{
-      "command": "npx",
-      "args": ["-y", "@steipete/peekaboo", "mcp"]
     }}
   }}
 }}
@@ -378,17 +366,6 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
 command = {}
 args = [{}"--project", {}, "--agent", "codex"{}]
 
-[mcp_servers.chrome-devtools]
-command = "npx"
-args = ["-y", "chrome-devtools-mcp@latest"]
-
-[mcp_servers.windows-mcp]
-command = "uvx"
-args = ["windows-mcp", "serve"]
-
-[mcp_servers.peekaboo]
-command = "npx"
-args = ["-y", "@steipete/peekaboo", "mcp"]
 "#,
                     escape_json_string(&mcp_cmd),
                     mcp_prefix_str,
@@ -420,7 +397,13 @@ args = ["-y", "@steipete/peekaboo", "mcp"]
     }
 
     if sync_rules && agents.iter().any(|a| *a != "deepseek") {
-        for r in ["~/.codex/AGENTS.md", "~/.gemini/config/rules/quiteer-loom.md", "~/.claude/CLAUDE.md"] {
+        for agent in &agents {
+            let r = match *agent {
+                "codex" => "~/.codex/AGENTS.md",
+                "claude-code" => "~/.claude/CLAUDE.md",
+                "antigravity" => "~/.gemini/config/rules/quiteer-loom.md",
+                _ => continue,
+            };
             let rp = expand_tilde(r);
             write_with_bak(&rp, GOLDEN_RULES_MD)?;
             written_files.push(rp.to_string_lossy().to_string());
@@ -467,39 +450,25 @@ pub fn run_rules(args: &[String], json_output: bool) -> Result<(), String> {
 }
 
 /// 3. `shadow-check daemon [start|stop|status]` — 纯命令行启停或查看后台守护进程
-pub fn run_daemon(project_root: &str, args: &[String]) -> Result<(), String> {
+pub fn run_daemon(project_root: &str, args: &[String], cache: Option<&str>) -> Result<(), String> {
     let action = args.first().map(|s| s.as_str()).unwrap_or("status");
+    if action == "start" {
+        if !Path::new(project_root).is_dir() { return Err(format!("项目目录无效：{}", project_root)); }
+        if !ensure_daemon_with_cache(project_root, cache) { return Err("守护进程未能就绪，请检查运行时与项目路径。".into()); }
+        println!("OK: shadow-daemon ready for {}", project_root);
+        return Ok(());
+    }
     let daemon_script = resolve_toolchain_script("dist/cli/daemon-cli.js");
     let node_bin = daemon_script.as_deref().and_then(shadow_core::bundled_node)
         .or_else(|| resolve_executable("node")).unwrap_or_else(|| PathBuf::from("node"));
 
-    if action == "start" {
-        let mut cmd = if let Some(script) = daemon_script {
-            let mut c = Command::new(&node_bin);
-            c.arg(script);
-            c
-        } else {
-            Command::new("shadow-daemon")
-        };
-        cmd.args(["start", "--project", project_root])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("启动 shadow-daemon 失败: {}", e))?;
-        println!("OK: shadow-daemon starting in background for {}", project_root);
-        return Ok(());
-    }
-
-    let status_cmd = if let Some(script) = daemon_script {
-        Command::new(&node_bin)
-            .args([script.to_string_lossy().as_ref(), action, "--project", project_root])
-            .status()
-    } else {
-        Command::new("shadow-daemon")
-            .args([action, "--project", project_root])
-            .status()
-    };
+    let mut cmd = if let Some(script) = daemon_script {
+        let mut c = Command::new(node_bin);
+        c.arg(script);
+        c
+    } else { Command::new("shadow-daemon") };
+    if let Some(dir) = cache { cmd.env("SHADOW_TOOLCHAIN_CACHE_DIR", dir); }
+    let status_cmd = cmd.args([action, "--project", project_root]).status();
     match status_cmd {
         Ok(s) if s.success() => Ok(()),
         Ok(_) => Err(format!("shadow-daemon {} 返回非零状态", action)),
@@ -738,6 +707,13 @@ mod tests {
         assert_eq!(Path::new(&cmd).file_stem().unwrap(), "node");
         assert_eq!(args.len(), 1);
         assert_eq!(Path::new(&args[0]), script);
+
+        run_setup(root.to_str().unwrap(), &["codex".into()], true, None).unwrap();
+        let config = fs::read_to_string(root.join(".codex/config.toml")).unwrap();
+        assert!(config.contains("[mcp_servers.shadow-toolchain]"));
+        assert_eq!(config.matches("[mcp_servers.").count(), 1);
+        assert!(root.join(".codex/AGENTS.md").is_file());
+        assert!(!root.join(".gemini").exists() && !root.join(".claude").exists());
 
         let settings = root.join(".claude/settings.json");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();

@@ -86,6 +86,31 @@ async function waitFor(condition: () => Promise<boolean>) {
   assert.fail('MCP tool catalog did not reflect registry changes');
 }
 
+test('registered URLs in sentences keep query parameters and prefer literal punctuation', async t => {
+  const { client, ipc, ws } = await fixture(t);
+  const requests: string[] = [];
+  const server = createServer((req, res) => { requests.push(req.url!); res.setHeader('Content-Type', 'text/plain'); res.end('current document ' + requests.length); });
+  await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr === 'object');
+  const url = 'http://127.0.0.1:' + addr.port + '/A?lang=en';
+  const source = { alias: 'doc', label: 'document', kind: 'api-doc' as const, releaseVersion: 'v1', url, pluginId: 'builtin-document' };
+  saveConfiguredSource(ws, source);
+  for (const suffix of ['?', '.', '？']) {
+    const prompt = 'Read ' + url + suffix;
+    await ipc.call('source_prompt_context', { prompt, caller: 'codex', sessionId: 'punct' });
+    const pull = await client.callTool({ name: 'pull_source', arguments: { query: prompt } });
+    assert.match(JSON.stringify(pull.content), /current document/);
+  }
+  assert.deepEqual(requests, Array(6).fill('/A?lang=en'));
+  saveConfiguredSource(ws, { ...source, alias: 'literal', url: url + '.' });
+  await ipc.call('source_prompt_context', { prompt: 'Read ' + url + '.', caller: 'codex', sessionId: 'literal' });
+  assert.equal(requests.at(-1), '/A?lang=en.');
+  const unknown = await client.callTool({ name: 'pull_source', arguments: { query: 'Read ' + url + 'x.' } });
+  assert.equal(unknown.isError, true);
+  assert.equal(requests.length, 7);
+});
+
 test('Feishu summary, task and pull each fetch the remote records; an outage preserves only the desktop archive', async t => {
   const { client, ws, root } = await fixture(t);
   let remote = 'first-remote', hits = 0, failing = false;

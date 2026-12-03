@@ -13,6 +13,9 @@ hero:
       text: 连接第一个项目
       link: /guide/getting-started
     - theme: alt
+      text: 安装命令行
+      link: /guide/getting-started#install-cli
+    - theme: alt
       text: 下载桌面版
       link: https://github.com/TaiAiAc/quiteer-loom/releases/latest
 features:

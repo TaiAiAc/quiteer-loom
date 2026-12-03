@@ -13,6 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(PartialEq, Eq)]
 enum Subcommand {
     Check,
+    Version,
+    Unknown(String),
     Context,
     Status,
     Impact,
@@ -62,10 +64,10 @@ struct CliOptions {
     max_depth: usize,
 }
 
-fn print_agent_help() {
-    println!(
-        "shadow-check (Quiteer Loom Agent CLI)
+fn print_agent_help(command: Option<&str>) {
+    let help = "shadow-check (Quiteer Loom Agent CLI)
 Usage:
+  shadow-check --version | -V | version
   shadow-check [check] [files...] [--fresh] [--strict] [--agent <name>] [--project <dir>] [--json]
   shadow-check context [--agent <name>] [--project <dir>] [--json]
   shadow-check status  [--project <dir>] [--json]
@@ -96,7 +98,7 @@ Usage:
   shadow-check skills [list|install <id-or-source>] [--project <dir>]
   shadow-check worktrees [--project <dir>]
   shadow-check workspaces [list|add <path> [name]|rename <id> <name>|remove <id> --yes]
-  shadow-check history [list|export|export-file|preview <id>|restore <id> [--token <token>] --yes|remove <id> --yes] [--project <dir>] [--search <text>]
+  shadow-check history [list|export|export-file [path]|preview <id>|restore <id> [--token <token>] --yes|remove <id> --yes] [--project <dir>] [--search <text>]
   shadow-check feishu [install|uninstall --yes|login|status|logout|list|create|update|delete|pull] [options]
   shadow-check plugins [--project <dir>]
   shadow-check telemetry [--project <dir>] [--json]
@@ -108,8 +110,47 @@ Subcommands (designed for AI Coding Agents — ultra-compact plain-text output):
   impact    List exported symbols and all files importing <file>
   ipc-check Verify Electron/Tauri frontend invoke() vs backend handlers
   snapshot  Save a non-intrusive Git safety snapshot before refactoring
-  task      List or read plugin-materialized Agent task packets (task.md + local screenshots)"
-    );
+  task      List or read plugin-materialized Agent task packets
+  daemon    Start and wait for health, stop, or inspect the project daemon
+  ports     List listening ports or terminate a selected process
+  doctor    Inspect Node, MCP, daemon and cache prerequisites
+  sources   List or register project links and manage document login
+  pull      Fetch the current contents of a registered source
+  map       Summarize repository structure
+  skim      Print the structure of a source file
+  release-notes  Generate release notes from Git history
+  guard     Check write ownership before an edit
+  harness   Inspect or change automatic harness integration
+  source-prompt  Fetch matching registered links for a prompt
+  bootstrap Start the daemon and load workspace context
+  todo      Read and update workspace todos
+  locks     Inspect and release file locks
+  overlaps  Compare changes across Git worktrees
+  setup     Configure the selected coding client
+  rules     Show or synchronize collaboration rules
+  ui        Open the desktop workbench
+  skills    List or install skills
+  worktrees List Git worktrees
+  workspaces Manage registered workspaces
+  history   Inspect, export or restore recorded operations
+  feishu    Manage the Feishu integration
+  plugins   List plugins
+  telemetry Inspect daemon activity
+  version   Print the installed CLI version";
+    if let Some(command) = command {
+        let mut matched = false;
+        for line in help.lines() {
+            let line = line.trim_start();
+            let usage = line.strip_prefix("shadow-check ").and_then(|args| args.split_whitespace().next());
+            if usage == Some(command) || (command == "check" && usage == Some("[check]"))
+                || line.split_whitespace().next() == Some(command) {
+                println!("{}", line);
+                matched = true;
+            }
+        }
+        if matched { return; }
+    }
+    println!("{}", help);
 }
 
 fn parse_cli_args() -> CliOptions {
@@ -135,6 +176,7 @@ fn parse_cli_args() -> CliOptions {
 
     if let Some(first) = args.first() {
         match first.as_str() {
+            "--version" | "-V" | "version" => { subcommand = Subcommand::Version; i = 1; }
             "check" => {
                 subcommand = Subcommand::Check;
                 i = 1;
@@ -261,6 +303,11 @@ fn parse_cli_args() -> CliOptions {
                 subcommand = Subcommand::Help;
                 i = 1;
             }
+            other if !other.starts_with('-') && !other.contains(['/', '\\', '.'])
+                && !std::path::Path::new(other).exists() => {
+                subcommand = Subcommand::Unknown(other.to_owned());
+                i = 1;
+            }
             _ => {}
         }
     }
@@ -311,6 +358,13 @@ fn parse_cli_args() -> CliOptions {
             _ => {}
         }
         i += 1;
+    }
+
+    if let Subcommand::Unknown(name) = &subcommand {
+        if std::path::Path::new(&project_root).join(name).is_file() {
+            files.insert(0, name.clone());
+            subcommand = Subcommand::Check;
+        }
     }
 
     CliOptions {
@@ -548,7 +602,9 @@ fn run_status_cmd(socket_path: &str, json_output: bool) -> ExitCode {
     let raw = match send_ndjson_request(socket_path, &req) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("OFFLINE ({})", e);
+            if json_output {
+                println!(r#"{{"ok":false,"error":{{"code":"OFFLINE","message":{}}}}}"#, escape_json_string(&e));
+            } else { eprintln!("OFFLINE ({})", e); }
             return ExitCode::from(1);
         }
     };
@@ -642,6 +698,14 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     let opts = parse_cli_args();
+    if opts.subcommand == Subcommand::Version {
+        println!("shadow-check {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if let Subcommand::Unknown(name) = &opts.subcommand {
+        eprintln!("未知命令 {}。使用 shadow-check --help 查看命令，或用 shadow-check check <file> 检查文件。", name);
+        return ExitCode::from(1);
+    }
     if opts.subcommand == Subcommand::Harness {
         let mut args: Vec<String> = env::args().skip(2).collect();
         if args.is_empty() { args.push("status".to_string()); }
@@ -838,7 +902,16 @@ fn main() -> ExitCode {
             r#"{{"id":{},"method":"scan_branch_overlaps","params":{{}}}}"#,
             escape_json_string(&make_request_id("overlaps"))
         );
-        return run_simple_compact_cmd(&ep.socket_path, &req, opts.json_output, opts.strict);
+        return match send_ndjson_request(&ep.socket_path, &req) {
+            Ok(raw) => run_compact_response(Ok(raw), opts.json_output, true),
+            Err(e) => {
+                let message = format!("无法扫描工作树重叠，守护进程未连接：{}", e);
+                if opts.json_output {
+                    println!(r#"{{"ok":false,"error":{{"code":"OFFLINE","message":{}}}}}"#, escape_json_string(&message));
+                } else { eprintln!("{}", message); }
+                ExitCode::from(1)
+            }
+        };
     }
 
     if opts.subcommand == Subcommand::Setup {
@@ -867,7 +940,7 @@ fn main() -> ExitCode {
     }
     if opts.subcommand == Subcommand::Daemon {
         let action = opts.files.first().map(String::as_str).unwrap_or("");
-        let run = || admin_ops::run_daemon(&opts.project_root, &opts.files);
+        let run = || admin_ops::run_daemon(&opts.project_root, &opts.files, opts.cache_dir.as_deref());
         let result = if matches!(action, "start" | "stop") {
             shadow_core::history::tracked("cli", if action == "start" { "启动守护进程" } else { "停止守护进程" }, &opts.project_root, "", run)
         } else { run() };
@@ -967,7 +1040,10 @@ fn main() -> ExitCode {
     }
 
     if opts.subcommand == Subcommand::Help {
-        print_agent_help();
+        let mut args = env::args().skip(1);
+        let mut command = args.next();
+        if command.as_deref() == Some("help") { command = args.next(); }
+        print_agent_help(command.as_deref().filter(|s| !s.starts_with('-')));
         return ExitCode::SUCCESS;
     }
 

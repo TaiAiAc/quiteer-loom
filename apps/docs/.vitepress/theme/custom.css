@@ -19,6 +19,8 @@
 }
 .vp-doc :is(h1, h2, h3) { text-wrap: balance; }
 .vp-doc :is(th, td) { line-height: 1.65; }
+.vp-doc :is(th, td) code { white-space: nowrap; }
+.vp-doc table { max-width: 100%; overflow-x: auto; }
 .vp-doc img[src*=".svg"], .vp-doc img[src^="data:image/svg"] {
   max-width: 100%;
   height: auto;
