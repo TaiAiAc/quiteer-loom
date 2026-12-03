@@ -36,6 +36,9 @@ jobs:
           mkdir .legacy-daemon
           git fetch --depth=1 origin aa3cb02f358f0736474d488cc4fb5355a8907cde
           git archive aa3cb02f358f0736474d488cc4fb5355a8907cde | tar -x -C .legacy-daemon
+      - name: Select the installed Google Chrome with its Ubuntu sandbox profile
+        if: runner.os == 'Linux'
+        run: echo "QUITEER_BROWSER_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - name: Exercise the current MCP over stdio against both daemons
         env:
           LOOM_TEST_LANHU_BROWSER: '1'

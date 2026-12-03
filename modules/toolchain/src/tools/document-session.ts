@@ -22,7 +22,7 @@ async function launch(headless: boolean) {
   const bins = [
     process.env.QUITEER_BROWSER_PATH,
     chromium.executablePath(),
-    '/usr/bin/chromium', '/usr/bin/google-chrome', '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
   ];
