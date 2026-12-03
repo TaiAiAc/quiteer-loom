@@ -78,7 +78,7 @@ Usage:
   shadow-check sources add <kind> <alias> <url> [version] [purpose]
   shadow-check sources login <alias> <start|finish|status|forget>
   shadow-check sources [--agent <name>] [--project <dir>]
-  shadow-check pull <alias-or-keyword> [--agent <name>] [--project <dir>]
+  shadow-check pull <alias-or-keyword> [--fresh] [--agent <name>] [--project <dir>]
   shadow-check map [--focus <dir>] [--budget <tokens>] [--depth <n>] [--project <dir>]
   shadow-check skim <file> [--project <dir>]
   shadow-check release-notes [base-ref] [--project <dir>]
@@ -1316,9 +1316,10 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         };
         let req = format!(
-            r#"{{"id":{},"method":"read_live_source","params":{{"query":{},"caller":{}}}}}"#,
+            r#"{{"id":{},"method":"read_live_source","params":{{"query":{},"refresh":{},"caller":{}}}}}"#,
             escape_json_string(&make_request_id("pull")),
             escape_json_string(query),
+            opts.fresh_lint,
             escape_json_string(&opts.caller)
         );
         return run_compact_response(

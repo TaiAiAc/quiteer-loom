@@ -117,16 +117,16 @@ export const CURATED_SKILLS: CuratedSkillEntry[] = [
     installCommand: 'npx skills add microsoft/playwright-cli --skill playwright-cli -g -y',
   },
   {
-    id: 'frontend-design',
-    name: 'Vercel Frontend Design',
+    id: 'web-design-guidelines',
+    name: 'Vercel Web Design Guidelines',
     author: 'Vercel',
     trustBadge: '官方认证',
     tokenFootprint: '低',
     description:
-      'Vercel 官方前端界面与交互设计 Skill，显著提升 Agent 生成页面的排版质感与视觉克制度。',
+      '按 Vercel Web Interface Guidelines 检查前端代码的可访问性和交互设计。',
     repoUrl: 'https://github.com/vercel-labs/agent-skills',
     source: 'vercel-labs/agent-skills',
-    skillFlag: 'frontend-design',
-    installCommand: 'npx skills add vercel-labs/agent-skills --skill frontend-design -g -y',
+    skillFlag: 'web-design-guidelines',
+    installCommand: 'npx skills add vercel-labs/agent-skills --skill web-design-guidelines -g -y',
   },
 ];

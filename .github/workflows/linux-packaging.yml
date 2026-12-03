@@ -4,6 +4,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/workflows/linux-packaging.yml
+      - crates/shadow-core/src/skills.rs
+      - scripts/test-packaged-skills.py
       - scripts/check-appimage.sh
       - scripts/package-cli.mjs
       - scripts/prepare-sidecars.mjs
@@ -34,6 +36,9 @@ jobs:
           npm run build:ts
           cargo build --release -p shadow-check
           node scripts/prepare-sidecars.mjs --strict
+          python scripts/test-packaged-skills.py
+          npm --workspace @shadow/desktop run build
+          CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --workspace
           node scripts/package-cli.mjs
           sh scripts/test-cli-reinstall.sh dist-cli/shadow-check-linux-x64.tar.gz
       - name: Build AppImage
@@ -52,3 +57,14 @@ jobs:
       - name: Repair an incomplete same-revision CLI installation
         shell: pwsh
         run: ./scripts/test-cli-reinstall.ps1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Exercise the bundled Skills installer without system npm
+        run: |
+          npm ci
+          npm run build:ts
+          cargo build --release -p shadow-check
+          node scripts/prepare-sidecars.mjs --strict
+          python scripts/test-packaged-skills.py

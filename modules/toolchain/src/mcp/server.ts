@@ -290,7 +290,7 @@ export function createShadowMcpServer(
     'pull_source',
     pullDescription(),
     { query: z.string().describe('Source alias, purpose or natural language question, e.g. 查一下订单接口文档'),
-      question: z.string().optional().describe('Original question to locate a section or API operation when query is an alias.') },
+      question: z.string().optional().describe('Original user question verbatim. For Lanhu an ordinary question reads the local snapshot; only an explicit request to pull or refresh contacts Lanhu.') },
     async ({ query, question }) => {
       const res = await readLinkedSource({ query, question });
       return { content: [{ type: 'text', text: res.compactText }] };

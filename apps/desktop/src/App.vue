@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { version as desktopVersion } from "../package.json";
 import type { AgentTaskPacket, DaemonHealthResult, GetDiagnosticsResult, QuiteerPluginManifest, TaskPacketListItem, TelemetrySnapshot } from '@shadow/protocol';
-import DocumentSourceDialog from './components/DocumentSourceDialog.vue';
-import { SAlert, SAppShell, SIcon, SButton, SButtonIcon, SCard, SCheckbox, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SLayoutTrigger, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
+import SourceLibraryPage from './components/SourceLibraryPage.vue';
+import { sourcePages } from './modules/source-pages';
+import { SAlert, SAppShell, SIcon, SButton, SCard, SCheckbox, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SLayoutTrigger, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import {
   createSafetySnapshot,
@@ -47,12 +48,10 @@ import {
   removeWorkspaceTodoItem,
   detectRuntimePrereqs,
   runStartupSelfCheck,
-  queryWorkspaceSources,
   openWorkspaceSourceLink,
   saveWorkspaceSource,
   removeWorkspaceSource,
   type WorkspaceSourceItem,
-  type WorkspaceSourceKind,
   pickWorkspaceDirectory,
   loadWorkspacesRegistry,
   saveWorkspacesRegistry,
@@ -83,7 +82,6 @@ import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
 import FeishuConnection, { type FeishuAction } from './components/FeishuConnection.vue';
 import OperationHistory from './components/OperationHistory.vue';
-import FeishuRecordsDialog from './components/FeishuRecordsDialog.vue';
 import ConfirmActionDialog, { type ConfirmationRequest } from './components/ConfirmActionDialog.vue';
 import { defaultDesktopTheme, storedDesktopTheme, themeKey } from './desktop-theme';
 import { useAutoHarness } from './composables/useAutoHarness';
@@ -249,6 +247,7 @@ const navigation = [
       ['git-safety', 'Git 安全', 'lucide:git-branch'],
     ],
   },
+  { title: '资料源', icon: 'lucide:library', tabs: sourcePages.map(p => [p.id, p.label, p.icon]) },
   {
     title: '工具链',
     icon: 'lucide:wrench',
@@ -296,6 +295,7 @@ watch(projectRoot, () => {
   worktrees.value = [];
   snapshots.value = [];
   if (activeTab.value === 'git-safety') void refreshGitSafety();
+  if (activeTab.value === 'plugins-hub') void refreshPluginsAndTasks();
   loading.value = false;
   health.value = null;
   telemetry.value = null;
@@ -576,7 +576,7 @@ async function runLintNow(): Promise<void> {
   await updateTrayStatus(message);
 }
 
-const activePluginWorkspacePath = computed(() => selectedWorkspace.value?.path || projectRoot.value);
+const activePluginWorkspacePath = computed(() => activeWorkspace.value?.path || projectRoot.value);
 let packetRequest = 0;
 
 async function refreshPluginsAndTasks(): Promise<void> {
@@ -767,7 +767,7 @@ function handleUninstallSkill(skill: CuratedSkillEntry, installedName: string): 
 }
 
 const GOLDEN_RULES_TEMPLATE = `# Quiteer Loom 全局协作协议
-- 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。拉取失败时说明原因，历史包仅供人工查档。
+- 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。蓝湖普通提问读取快照，只有用户明确说拉取时才联网。拉取失败时说明原因，历史包仅供人工查档。
 - 待办队列：当用户询问「我还有待办不 / 还有什么待办 / 忘了什么 / 下一步做什么」或任务完成准备收尾时，必须优先调用 \`shadow-toolchain\` MCP 的 \`list_todos\` 工具读取 Quiteer Loom 待办队列并如实告知用户；完成后调用 \`update_todo\` 标记 \`done\`。
 - 查栈：开局优先跑 \`shadow-check context\`（或 \`get_project_context\`），少翻配置文件。
 - 防改崩：动公共模块前跑 \`shadow-check impact <file>\`；多文件重构前先 \`shadow-check snapshot\`。
@@ -926,7 +926,7 @@ function handleForceUnlock(file?: string, all = false): void {
 const feishuAction = ref<FeishuAction | null>(null);
 const feishuProgress = ref<FeishuProgress | null>(null);
 const feishuError = ref('');
-const recordEditor = ref<{ source: WorkspaceSourceItem; root: string } | null>(null);
+
 
 async function runFeishuAction(action: FeishuAction, operation?: () => Promise<void>): Promise<void> {
   if (feishuAction.value) return;
@@ -988,28 +988,6 @@ function handleLogoutFeishu(): void {
     }),
   });
 }
-const sourceKindFilter = ref<'all' | WorkspaceSourceKind>('all');
-const documentInspector = ref<WorkspaceSourceItem | null>(null);
-const sourceKindOptions = (['feishu-table', 'api-doc', 'scenario', 'lanhu', 'mastergo'] as const)
-  .map(value => ({ value, label: sourceKindLabel(value) }));
-const sourceFormOpen = ref(false);
-const sourceSaving = ref(false);
-const sourceSaveError = ref('');
-const editingSourceAlias = ref<string | null>(null);
-const externalLinkIcon = {
-  width: 24,
-  height: 24,
-  body: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L10 14"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></g>',
-};
-const sourceDraft = ref<WorkspaceSourceItem>({
-  alias: '',
-  label: '',
-  kind: 'feishu-table',
-  pluginId: 'quiteer-plugin-feishu-tables',
-  url: '',
-  releaseVersion: '',
-});
-
 const selectedWorkspace = computed(
   () => workspaces.value.find((w) => w.path === selectedWorkspacePath.value) ?? workspaces.value[0],
 );
@@ -1027,20 +1005,9 @@ const activeFolderSelectItems = computed(() =>
       }))
     : [],
 );
-const pluginWorkspaceSelectItems = computed(() =>
-  workspaces.value.map((ws) => ({
-    value: ws.path,
-    label: `${ws.name}${isWorkspaceActive(ws) ? ' (当前激活)' : ''}`,
-  })),
-);
 const activeWorkspace = computed(() =>
   workspaces.value.find((w) => workspaceFolders(w).includes(projectRoot.value.trim())),
 );
-watch(selectedWorkspacePath, () => {
-  documentInspector.value = null;
-  sourceFormOpen.value = false;
-  sourceSaveError.value = '';
-});
 const workspaceNameDraft = ref('');
 watch(
   selectedWorkspace,
@@ -1062,28 +1029,6 @@ function isWorkspaceActive(ws: RegisteredWorkspace): boolean {
 
 function folderBasename(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() || p;
-}
-
-const filteredWorkspaceSources = computed(() => {
-  const list = selectedWorkspace.value?.sources ?? [];
-  return list.filter(source => sourceKindFilter.value === 'all' || source.kind === sourceKindFilter.value);
-});
-
-function sourceKindLabel(kind: WorkspaceSourceKind): string {
-  if (kind === 'api-doc') return '接口文档';
-  if (kind === 'scenario') return '自定义场景';
-  if (kind === 'feishu-table') return '飞书表格';
-  if (kind === 'lanhu') return '蓝湖原型';
-  if (kind === 'mastergo') return 'MasterGo';
-  return '自定义';
-}
-
-function defaultPluginForKind(kind: WorkspaceSourceKind): string {
-  if (kind === 'api-doc' || kind === 'scenario') return 'builtin-document';
-  if (kind === 'feishu-table') return 'quiteer-plugin-feishu-tables';
-  if (kind === 'lanhu') return 'quiteer-plugin-lanhu';
-  if (kind === 'mastergo') return 'quiteer-plugin-mastergo';
-  return 'custom-plugin';
 }
 
 function initWorkspaces(): Promise<void> {
@@ -1257,90 +1202,23 @@ async function handleDeleteWorkspace(target: RegisteredWorkspace): Promise<void>
   });
 }
 
-function openNewSourceForm(): void {
-  sourceSaveError.value = '';
-  editingSourceAlias.value = null;
-  sourceDraft.value = {
-    alias: '',
-    label: '',
-    kind: 'feishu-table',
-    pluginId: 'quiteer-plugin-feishu-tables',
-    url: '',
-    releaseVersion: '',
-  };
-  sourceFormOpen.value = true;
+async function storeSource(ws: RegisteredWorkspace, item: WorkspaceSourceItem, previousAlias?: string): Promise<void> {
+  const saved = await saveWorkspaceSource(ws.path, item, previousAlias);
+  const owner = workspaces.value.find(workspace => workspace.path === ws.path);
+  if (!owner) return;
+  if (saved) { owner.sources = saved; return; }
+  const index = owner.sources.findIndex(source => source.alias === (previousAlias ?? item.alias));
+  if (index < 0) owner.sources.unshift(item);
+  else owner.sources[index] = item;
+  await persistWorkspaces();
 }
 
-function openEditSourceForm(src: WorkspaceSourceItem): void {
-  sourceSaveError.value = '';
-  editingSourceAlias.value = src.alias;
-  sourceDraft.value = { ...src };
-  sourceFormOpen.value = true;
-}
-
-function closeSourceForm(): void {
-  if (!sourceSaving.value) sourceFormOpen.value = false;
-}
-
-async function handleOpenSource(source: WorkspaceSourceItem): Promise<void> {
-  try {
-    await openWorkspaceSourceLink(source.url);
-  } catch (error) {
-    showToast(`打开链接失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-async function handleSaveSource(): Promise<void> {
-  const ws = selectedWorkspace.value;
-  if (!ws || sourceSaving.value) return;
-  sourceSaveError.value = '';
-  const url = sourceDraft.value.url.trim();
-  if (!url) {
-    sourceSaveError.value = '请填写来源链接';
-    return;
-  }
-  const alias = sourceDraft.value.alias.trim() || `${sourceDraft.value.kind}-${Date.now().toString(36).slice(-4)}`;
-  const item: WorkspaceSourceItem = {
-    ...sourceDraft.value,
-    alias,
-    label: sourceDraft.value.label.trim() || alias,
-    pluginId: sourceDraft.value.pluginId.trim() || defaultPluginForKind(sourceDraft.value.kind),
-    url,
-    releaseVersion: sourceDraft.value.releaseVersion.trim() || '未标注版本',
-  };
-  const targetKey = editingSourceAlias.value ?? alias;
-  sourceSaving.value = true;
-  try {
-    const saved = await saveWorkspaceSource(ws.path, item, editingSourceAlias.value || undefined);
-    const idx = ws.sources.findIndex((source) => source.alias === targetKey);
-    if (idx >= 0) ws.sources[idx] = item;
-    else ws.sources.unshift(item);
-    if (saved) ws.sources = saved;
-    else await persistWorkspaces();
-    sourceFormOpen.value = false;
-    showToast(`已保存到工作区「${ws.name}」：${item.label}`);
-  } catch (error) {
-    sourceSaveError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    sourceSaving.value = false;
-  }
-}
-
-async function handleDeleteSource(alias: string): Promise<void> {
-  const ws = selectedWorkspace.value;
-  if (!ws) return;
-  requestConfirm({
-    title: `删除外部链接「${alias}」？`,
-    message: `将从工作区「${ws.name}」的 sources.json 中移除该链接，移除后 Harness 将无法按此别名拉取。`,
-    confirmLabel: '确认删除',
-    danger: true,
-    onConfirm: async () => {
-      await removeWorkspaceSource(ws.path, alias);
-      ws.sources = ws.sources.filter((s) => s.alias !== alias);
-      if (!isTauriRuntime()) await persistWorkspaces();
-      showToast(`已移除链接 ${alias}`);
-    },
-  });
+async function deleteSource(ws: RegisteredWorkspace, alias: string): Promise<void> {
+  await removeWorkspaceSource(ws.path, alias);
+  const owner = workspaces.value.find(workspace => workspace.path === ws.path);
+  if (!owner) return;
+  owner.sources = owner.sources.filter(source => source.alias !== alias);
+  if (!isTauriRuntime()) await persistWorkspaces();
 }
 
 const todoError = ref('');
@@ -1423,13 +1301,15 @@ async function handleDeleteTodo(id: string): Promise<void> {
   });
 }
 
+const sourcePage = computed(() => sourcePages.find(page => page.id === activeTab.value));
 const pageDetails: Record<string, { title: string; description: string }> = {
+  ...Object.fromEntries(sourcePages.map(page => [page.id, { title: page.label, description: page.description }])),
   cockpit: { title: '托管驾驶舱', description: 'Agent 调用、诊断趋势和跨会话文件锁' },
   toolchain: { title: '项目诊断', description: '守护进程与当前仓库的诊断结果' },
   workspaces: { title: '工作区配置', description: '按项目组织仓库与主要目录' },
   history: { title: '操作记录', description: '查看本机操作，导出记录或恢复历史数据' },
   todos: { title: '工作区待办', description: '任务、截图与处理进度' },
-  'plugins-hub': { title: '插件与任务包', description: '管理外部来源，将需求整理为可派发的任务包' },
+  'plugins-hub': { title: '插件与任务包', description: '查看已发现的插件与归档的任务包' },
   'port-radar': { title: '端口与进程', description: '查看本机监听端口和占用端口的进程' },
   'skills-hub': { title: '精选 Skills', description: '管理技能安装范围与上下文占用' },
   'git-safety': { title: 'Git 安全', description: '管理当前仓库的安全快照与工作树' },
@@ -1449,6 +1329,7 @@ function switchTab(id: string, fromOverview = false): void {
   if (id !== 'overview' && !Object.hasOwn(pageDetails, id)) return;
   cameFromOverview.value = id !== 'overview' && fromOverview;
   activeTab.value = id;
+  if (sourcePage.value) expandedNavGroups.value = ['group:资料源'];
   if (id === 'todos') void refreshTodos();
   if (id === 'cockpit') void refreshShieldState();
   if (id === 'workspaces') void initWorkspaces().then(() => refreshWorkspaceFoldersHealth(selectedWorkspace.value));
@@ -1486,7 +1367,6 @@ remember('selectedWorkspace', selectedWorkspacePath);
 remember('expandedGroups', expandedNavGroups, Array.isArray);
 remember('todoView', todoView, value => ['table','grid'].includes(value));
 remember('todoFilter', todoFilter);
-remember('sourceFilter', sourceKindFilter);
 remember('taskView', taskViewMode);
 remember('retention', retentionCap, value => Number.isInteger(value) && value >= 1 && value <= 20);
 remember('skillGlobal', skillGlobalScope);
@@ -1634,13 +1514,6 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
   { accessorKey: 'canTerminate', header: '操作' },
 ];
 
-const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
-  { accessorKey: 'label', header: '名称' },
-  { accessorKey: 'kind', header: '类型' },
-  { accessorKey: 'releaseVersion', header: '版本' },
-  { accessorKey: 'alias', header: '别名' },
-  { accessorKey: 'url', header: '操作', align: 'end' },
-];
 </script>
 
 <template>
@@ -1984,142 +1857,29 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
         </SDialog>
       </section>
 
-      <section v-else-if="activeTab === 'plugins-hub'" class="page-content">
-        <FeishuConnection :session="feishuSession" :progress="feishuProgress" :action="feishuAction"
+      <SourceLibraryPage v-else-if="sourcePage" :key="sourcePage.id + ':' + (activeWorkspace?.path ?? '')"
+        :page="sourcePage" :workspace="activeWorkspace" :ready="registryReady" :error="registryError" :save-source="storeSource" :delete-source="deleteSource"
+        @notify="showToast" @request-confirm="requestConfirm" @archived="refreshPluginsAndTasks">
+        <FeishuConnection v-if="sourcePage.id === 'sources-feishu'" :session="feishuSession" :progress="feishuProgress" :action="feishuAction"
           :error="feishuError || feishuSession.error || ''" @bind="handleStartFeishuQr" @logout="handleLogoutFeishu"
           @install="handleInstallFeishuCli" @uninstall="handleUninstallFeishuCli" @check="runFeishuAction('check')"
           @open="url => openWorkspaceSourceLink(url).catch(err => showToast(String(err)))"
           @copy="url => copyText('feishu-grant', url, '授权链接')" />
-        <FeishuRecordsDialog v-if="recordEditor" :key="recordEditor.root + recordEditor.source.url"
-          :source="recordEditor.source" :project-root="recordEditor.root" @close="recordEditor = null"
-          @request-confirm="requestConfirm" @archived="refreshPluginsAndTasks" />
+      </SourceLibraryPage>
 
-        <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }">
-          <template #header>
-            <div class="inline-group">
-              <div>
-                <h2 class="panel-title">工作区可用来源 ({{ selectedWorkspace?.sources.length ?? 0 }})</h2>
-                <div v-if="selectedWorkspace" class="muted mono">{{ selectedWorkspace.path }}</div>
-              </div>
-              <SSelect
-                v-if="workspaces.length > 0"
-                v-model="selectedWorkspacePath"
-                :items="pluginWorkspaceSelectItems"
-                size="sm"
-                class="search-field"
-                @update:model-value="refreshPluginsAndTasks"
-              />
-            </div>
-            <SButton
-              v-if="selectedWorkspace"
-              color="primary"
-              size="sm"
-              @click="openNewSourceForm"
-            >+ 添加链接</SButton>
-          </template>
-
-          <SEmpty
-            v-if="registryReady && !selectedWorkspace"
-            size="sm"
-            description="请先在「工作区 → 工作区配置」添加本地工作区，再配置来源链接。"
-          />
-            <div v-else-if="selectedWorkspace" class="section-stack">
-            <div class="inline-group">
-              <SButton :color="sourceKindFilter === 'all' ? 'primary' : 'accent'" :variant="sourceKindFilter === 'all' ? 'solid' : 'outline'" size="sm" @click="sourceKindFilter = 'all'">全部 ({{ selectedWorkspace.sources.length }})</SButton>
-              <SButton v-for="option in sourceKindOptions" :key="option.value"
-                :color="sourceKindFilter === option.value ? 'primary' : 'accent'"
-                :variant="sourceKindFilter === option.value ? 'solid' : 'outline'" size="sm"
-                @click="sourceKindFilter = option.value">{{ option.label }}</SButton>
-            </div>
-
-            <SEmpty v-if="filteredWorkspaceSources.length === 0" size="sm" description="该工作区下暂无对应链接，点右上角「+ 添加链接」录入" />
-            <STable v-else :data="filteredWorkspaceSources" :columns="sourceColumns" :row-key="(row) => row.alias"
-              size="sm" bordered rounded :content-props="{ 'aria-label': '工作区可用来源' }" :ui="{ content: 'source-table' }">
-              <template #label="{ row: src }">
-                <strong class="source-ellipsis" :title="src.label">{{ src.label }}</strong>
-              </template>
-              <template #kind="{ row: src }">
-                <STag color="primary" variant="soft" size="sm">{{ sourceKindLabel(src.kind) }}</STag>
-              </template>
-              <template #releaseVersion="{ row: src }">
-                <span class="source-ellipsis" :title="src.releaseVersion">{{ src.releaseVersion }}</span>
-              </template>
-              <template #alias="{ row: src }">
-                <code class="muted source-ellipsis" :title="src.alias">{{ src.alias }}</code>
-              </template>
-              <template #url="{ row: src }">
-                <div class="source-actions">
-                  <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario'" size="sm" variant="outline"
-                    @click="documentInspector = src">试读 / 登录</SButton>
-                  <SButton v-if="src.kind === 'feishu-table' && selectedWorkspace" variant="outline" size="sm"
-                    @click="recordEditor = { source: src, root: selectedWorkspace.path }">管理记录</SButton>
-                  <SButtonIcon :icon="externalLinkIcon" variant="outline" size="sm"
-                    :aria-label="`打开来源「${src.label}」`" title="在浏览器中打开" @click="handleOpenSource(src)" />
-                  <SButton variant="pure" size="sm" @click="openEditSourceForm(src)">编辑</SButton>
-                  <SButton variant="pure" size="sm" @click="handleDeleteSource(src.alias)">删除</SButton>
-                </div>
-              </template>
-            </STable>
-          </div>
-        </SCard>
-
-        <DocumentSourceDialog v-if="documentInspector && selectedWorkspace" :key="selectedWorkspace.path + documentInspector.alias"
-          :project-root="selectedWorkspace.path" :source="documentInspector" @close="documentInspector = null"
-          @request-confirm="requestConfirm" />
-
-        <SDialog :open="sourceFormOpen" class="source-popup" :ui="{ content: 'field-focus-gutter' }"
-          :title="editingSourceAlias === null ? '添加来源链接' : '编辑来源链接'"
-          :description="selectedWorkspace ? '工作区：' + selectedWorkspace.name : undefined"
-          @update:open="open => { if (!open) closeSourceForm() }">
-          <form id="workspace-source-form" class="section-stack" :aria-busy="sourceSaving" @submit.prevent="handleSaveSource">
-            <SAlert v-if="sourceSaveError" color="destructive" variant="soft" :description="sourceSaveError" role="alert" />
-            <div class="inline-group">
-              <SLabel for="source-kind">来源类型</SLabel>
-              <STag v-if="editingSourceAlias" size="sm">{{ sourceKindLabel(sourceDraft.kind) }}</STag>
-              <SSelect v-else id="source-kind" v-model="sourceDraft.kind" :items="sourceKindOptions" :disabled="sourceSaving"
-                @update:model-value="kind => sourceDraft.pluginId = defaultPluginForKind(kind as WorkspaceSourceKind)" />
-            </div>
-            <div class="source-form-field">
-              <SLabel for="source-label">链接名称</SLabel>
-              <SInput id="source-label" v-model="sourceDraft.label" :disabled="sourceSaving" />
-            </div>
-            <div class="source-form-field">
-              <SLabel for="source-url">来源链接</SLabel>
-              <SInput id="source-url" v-model="sourceDraft.url" :disabled="sourceSaving"
-                :placeholder="sourceDraft.kind === 'feishu-table' ? '粘贴飞书表格的完整链接' : '粘贴完整链接'" />
-            </div>
-            <div v-if="sourceDraft.kind === 'scenario' || sourceDraft.kind === 'api-doc'" class="source-form-field">
-              <SLabel for="source-purpose">什么时候用它</SLabel>
-              <SInput id="source-purpose" v-model="sourceDraft.purpose" :disabled="sourceSaving" placeholder="例如：查询退款接口、参数和返回值" />
-            </div>
-            <div class="source-form-meta">
-              <div class="source-form-field">
-                <SLabel for="source-version">业务版本（选填）</SLabel>
-                <SInput id="source-version" v-model="sourceDraft.releaseVersion" :disabled="sourceSaving" />
-              </div>
-              <div class="source-form-field">
-                <SLabel for="source-alias">短别名（选填）</SLabel>
-                <SInput id="source-alias" v-model="sourceDraft.alias" :disabled="sourceSaving" />
-              </div>
-            </div>
-          </form>
-          <template #footer>
-            <SButton variant="ghost" size="sm" :disabled="sourceSaving" @click="closeSourceForm">取消</SButton>
-            <SButton color="primary" size="sm" type="submit" form="workspace-source-form" :disabled="sourceSaving">
-              {{ sourceSaving ? '保存中…' : '保存链接' }}
-            </SButton>
-          </template>
-        </SDialog>
-
+      <section v-else-if="activeTab === 'plugins-hub'" class="page-content">
         <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }">
           <template #header>
             <div>
               <h2 class="panel-title">已发现插件 ({{ externalPlugins.length }})</h2>
               <div class="muted">内置飞书表格模块随安装包自动加载，更多插件可放入 ~/.config/quiteer-loom/plugins/</div>
             </div>
-            <SButton variant="pure" size="sm" @click="refreshPluginsAndTasks">刷新插件与任务包</SButton>
+            <div class="inline-group">
+              <SButton variant="outline" size="sm" @click="switchTab('sources-feishu')">管理资料源</SButton>
+              <SButton variant="pure" size="sm" @click="refreshPluginsAndTasks">刷新插件与任务包</SButton>
+            </div>
           </template>
-          <SEmpty v-if="externalPlugins.length === 0" size="sm" description="暂未发现外部插件，点击右上角刷新或完成上方飞书扫码授权后拉取任务" />
+          <SEmpty v-if="externalPlugins.length === 0" size="sm" description="暂未发现外部插件，点击右上角刷新，可在「资料源 → 飞书」管理授权" />
           <SList size="sm" class="record-list">
             <SListItem v-for="plg in externalPlugins" :key="plg.id">
               <div class="record-row">
