@@ -26,7 +26,8 @@ export function retryAfter(value: string | undefined, now = Date.now()): number 
 export function requestsLanhuPull(text: string): boolean {
   const q = text.trim();
   // A quoted command, question about pulling, or negative instruction is not consent.
-  if (/不要|不用|不必|别|是否|怎么|如何|为什么|有没|(?:拉取|刷新)(?:过|了|有什么|有什么用|的|速度|频率)|可以.{0,4}吗|[吗么][？?]?$|[“”「」`"]|\b(?:not|never|how to|interval|frequency|button)\b/i.test(q)) return false;
+  const discussion = /不要|不用|不必|禁止|取消|别|是否|怎么|如何|为什么|有没|多久|多长时间|是什么意思|有什么|(?:拉取|刷新)(?:过|了|的|速度|频率)|[吗么][？?]?$|[“”「」`"]|\b(?:not|never|how to|interval|frequency|button)\b/i;
+  if (discussion.test(q)) return false;
   return /^(?:请|帮我|请帮我)?\s*(?:重新|再|手动|主动)?\s*(?:拉取|刷新)(?!间隔|按钮|失败|策略|时间)|^(?:please\s+)?(?:refresh|fetch|pull)\b/i.test(q) ||
     /^(?:请)?(?:把|将).{1,80}(?:重新)?拉取(?:一下|一次|最新版本)?[。！!]?$/u.test(q);
 }

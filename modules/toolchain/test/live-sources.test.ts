@@ -353,7 +353,7 @@ test('Lanhu cooldown survives daemon restart, shares a user slot, and keeps snap
   assert.equal(retryAfter('3600', at), at + 3_600_000);
   const date = new Date(at + 1_200_000).toUTCString();
   assert.equal(retryAfter(date, at), Date.parse(date));
-  for (const q of ['不要拉取蓝湖', '如何刷新蓝湖', 'refresh interval?', '再看一下', '蓝湖刷新了吗']) {
+  for (const q of ['不要拉取蓝湖', '如何刷新蓝湖', 'refresh interval?', '再看一下', '蓝湖刷新了吗', '拉取蓝湖需要多久', '拉取蓝湖是什么意思']) {
     assert.equal(requestsLanhuPull(q), false, q);
   }
   let begun!: () => void, done!: () => void;
