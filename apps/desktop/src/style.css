@@ -131,6 +131,7 @@ body {
 }
 
 .workspace-row {
+  position: relative;
   padding: 0.625rem;
   border: 1px solid hsl(var(--border) / var(--border-alpha, 1));
   border-radius: var(--radius-md);
@@ -140,6 +141,19 @@ body {
   border-color: hsl(var(--primary) / 0.45);
   background: hsl(var(--primary) / 0.08);
 }
+
+.workspace-row::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: .65rem;
+  inline-size: 3px;
+  border-radius: 2px;
+  background: hsl(var(--primary));
+  transform: scaleY(0);
+  pointer-events: none;
+}
+.workspace-row[data-selected='true']::before { transform: scaleY(1); }
 
 .workspace-row-title {
   display: grid;
@@ -584,4 +598,42 @@ body {
 @media (max-height: 650px) {
   .sidebar-settings { gap: 0.2rem; padding-block: 0.125rem; }
   [data-vean-app-shell-menu-sidebar] { min-height: 0; overflow-y: auto; }
+}
+
+/* The label stays readable while the request is in flight, including with motion off. */
+.sync-action[aria-busy="true"] {
+  position: relative;
+  overflow: hidden;
+}
+.sync-action[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  block-size: 2px;
+  background: currentColor;
+  opacity: .55;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-row::before { transition: transform 150ms ease-out; }
+  .page-heading,
+  .overview-page > .overview-grid:first-child > * {
+    animation: loom-enter 220ms cubic-bezier(.2, .7, .2, 1) backwards;
+  }
+  .overview-page > .overview-grid:first-child > :nth-child(2) {
+    animation-delay: 45ms;
+  }
+  .sync-action[aria-busy="true"]::after {
+    background: linear-gradient(90deg, transparent, currentColor, transparent);
+    animation: loom-sweep 1.35s ease-in-out infinite;
+  }
+}
+@keyframes loom-enter {
+  from { opacity: .65; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes loom-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }

@@ -32,3 +32,44 @@
   html { scroll-behavior: auto; }
   .Layout *, .Layout *::after, .Layout *::before { transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
+
+/* Keep the mark on a quiet drafting grid in both themes. */
+.VPHome .VPHero .image-bg {
+  background-image: radial-gradient(circle, var(--loom-leaf-line) 1px, transparent 1.2px);
+  background-size: 12px 12px;
+  mask-image: radial-gradient(ellipse, black 32%, transparent 72%);
+}
+.VPHome .VPHero .image-src { width: clamp(5rem, 10vw, 8.5rem); }
+.VPHome a.VPFeature {
+  background: linear-gradient(155deg, var(--loom-panel), var(--loom-paper));
+  border-color: var(--loom-line);
+}
+.VPHome a.VPFeature:focus-visible {
+  outline: 2px solid var(--loom-leaf);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .VPHome .VPHero .main > :is(.heading, .tagline, .actions) {
+    animation: loom-home-enter 220ms cubic-bezier(.2, .7, .2, 1) backwards;
+  }
+  .VPHome .VPHero .main > .tagline { animation-delay: 35ms; }
+  .VPHome .VPHero .main > .actions { animation-delay: 70ms; }
+  @supports (animation-timeline: view()) and (animation-range: entry 0% entry 100%) {
+    .VPHome .VPFeatures .item:not(:focus-within) {
+      animation: loom-home-enter linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 85%;
+    }
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .VPHome a.VPFeature,
+  .VPHome .link-text-icon { transition: transform 150ms ease-out; }
+  .VPHome a.VPFeature:hover { transform: translateY(-3px); }
+  .VPHome a.VPFeature:hover .link-text-icon { transform: translateX(3px); }
+}
+@keyframes loom-home-enter {
+  from { opacity: .75; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
