@@ -110,7 +110,7 @@ async function write(action: 'create' | 'update' | 'delete', row?: FeishuRow) {
     message.value += '新版本已保存。';
     emit('archived');
   } catch (err) {
-    error.value = `本地版本保存失败，可点击「拉取表格」重试。${String(err)}`;
+    error.value = `本地版本保存失败，可通过 CLI 重新拉取。${String(err)}`;
   }
   try { table.value = await listFeishuRows(props.source.url, props.projectRoot); }
   catch (err) { table.value = null; error.value += ` 请刷新表格。${String(err)}`; }
