@@ -2,12 +2,13 @@
 import { existsSync, readFileSync, realpathSync, watchFile, unwatchFile } from 'node:fs';
 import os from 'node:os';
 import path, { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { AgentCaller, ProjectContextSummary } from '@shadow/protocol';
+import type { AgentCaller, DaemonHealthResult, ProjectContextSummary } from '@shadow/protocol';
 import { z } from 'zod';
 import type { WorkspaceTodo } from '../tools/todos.js';
+import { daemonPath, readLiveWithDaemon } from './live-source-client.js';
 import { IpcClient } from '../ipc/client.js';
 import { addWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos } from '../tools/todos.js';
 import { asHistoryCaller } from '../../runtime/operation-history.mjs';
@@ -27,9 +28,12 @@ export function createShadowMcpServer(
 ): McpServer {
   const workspace = new ShadowWorkspace(projectRoot, cacheBaseDir);
   const client = new IpcClient(workspace.paths.socketPath);
+  let connectedHealth: Promise<DaemonHealthResult | undefined> | undefined;
   async function readLinkedSource(params: { query: string; question?: string; feishuOnly?: boolean; taskLookup?: boolean }) {
     try {
-      return await client.call<{ compactText: string }>('read_live_source', { ...params, caller }, 305_000);
+      const initial = connectedHealth;
+      connectedHealth = undefined;
+      return await readLiveWithDaemon(client, workspace, { ...params, caller }, await initial);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error('本次远端读取失败，未使用历史数据。' + reason);
@@ -300,6 +304,7 @@ export function createShadowMcpServer(
     if (description !== pullTool.description) pullTool.update({ description });
   };
   server.server.oninitialized = () => {
+    connectedHealth = client.health().catch(() => undefined);
     watchFile(catalogFile, { persistent: false, interval: 500 }, refreshDescription);
     refreshDescription();
   };
@@ -512,7 +517,7 @@ export function createShadowMcpServer(
     async () => {
       try {
         const health = await client.health();
-        return { content: [{ type: 'text', text: JSON.stringify(health, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify({ ...health, runtimePath: await daemonPath(health), mcpPath: fileURLToPath(import.meta.url) }, null, 2) }] };
       } catch (err) {
         return {
           isError: true,

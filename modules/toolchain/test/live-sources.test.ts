@@ -12,13 +12,13 @@ import { IpcClient } from '../src/ipc/client.js';
 import { saveConfiguredSource, deleteConfiguredSource } from '../src/tools/sources-registry.js';
 import { getTaskPacket } from '../src/tools/task-packet.js';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, Daemon = ShadowToolchainDaemon) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-live-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const cache = path.join(root, 'cache');
-  const daemon = new ShadowToolchainDaemon({ projectRoot: project, cacheBaseDir: cache,
+  const daemon = new Daemon({ projectRoot: project, cacheBaseDir: cache,
     enableWatcher: false, enableLint: false, enableTypecheck: false });
   await daemon.start();
   const client = new Client({ name: 'live-query-test', version: '1' });
@@ -111,8 +111,8 @@ test('registered URLs in sentences keep query parameters and prefer literal punc
   assert.equal(requests.length, 7);
 });
 
-test('Feishu summary, task and pull each fetch the remote records; an outage preserves only the desktop archive', async t => {
-  const { client, ws, root } = await fixture(t);
+async function verifyFeishuPulls(t: TestContext, Daemon = ShadowToolchainDaemon) {
+  const { client, ws, root } = await fixture(t, Daemon);
   let remote = 'first-remote', hits = 0, failing = false;
   const server = createServer((req, res) => {
     const records = req.url?.includes('/records');
@@ -157,6 +157,23 @@ test('Feishu summary, task and pull each fetch the remote records; an outage pre
   assert.doesNotMatch(JSON.stringify(failed.content), /third-remote/);
   assert.match(getTaskPacket(ws, 'SPRINT')!.compactText, /third-remote/);
   assert.equal(hits, 4);
+  if (Daemon !== ShadowToolchainDaemon) {
+    saveConfiguredSource(ws, { alias: 'orders', label: '订单接口', kind: 'api-doc',
+      url: 'https://example.invalid', pluginId: 'builtin-document', releaseVersion: 'v1' });
+    const unsupported = await client.callTool({ name: 'pull_source', arguments: { query: 'orders' } });
+    assert.equal(unsupported.isError, true);
+    assert.match(JSON.stringify(unsupported.content), /守护进程 PID/);
+    assert.equal(hits, 4);
+  }
+}
+
+test('Feishu summary, task and pull each fetch the remote records; an outage preserves only the desktop archive', verifyFeishuPulls);
+
+test('new MCP reads live Feishu records with the released v0.3.0 daemon', {
+  skip: !process.env.LOOM_TEST_LEGACY_DAEMON && 'CI supplies the released daemon source',
+}, async t => {
+  const legacy = await import(pathToFileURL(process.env.LOOM_TEST_LEGACY_DAEMON!).href);
+  await verifyFeishuPulls(t, legacy.ShadowToolchainDaemon);
 });
 
 test('routing honors names, business purpose, ambiguous providers and negative requests', async () => {
@@ -196,4 +213,22 @@ test('external plugin exit zero, replayed receipt and old revision cannot promot
     assert.equal(result.isError, true);
     assert.doesNotMatch(JSON.stringify(result.content), /DO_NOT_REPLAY/);
   }
+});
+
+test('legacy pulls reject a packet from a different concurrent revision', async t => {
+  const { ws, ipc } = await fixture(t);
+  const { readLiveWithDaemon } = await import('../src/mcp/live-source-client.js');
+  const health = await ipc.health();
+  const source = { alias: 'bugs', kind: 'feishu-table', url: 'https://team.feishu.cn/base/appDemo',
+    pluginId: 'quiteer-plugin-feishu-tables', label: 'Bug', releaseVersion: 'v1' };
+  const methods: string[] = [];
+  t.mock.method(ipc, 'health', async () => ({ ...health, ipcMethods: ['list_sources', 'pull_source'] }));
+  t.mock.method(ipc, 'call', async (method: string) => {
+    methods.push(method);
+    if (method === 'list_sources') return { sources: [source] };
+    return { source, pluginStdout: 'OK: 已汇总 1 条记录与 0 张去重截图 -> BUGS [迭代 v1 · 拉取 r1] (保留 1 次拉取)',
+      packet: { taskId: 'BUGS', version: 2, compactText: 'another request' } };
+  });
+  await assert.rejects(readLiveWithDaemon(ipc, ws, { query: 'bugs', caller: 'codex' }), /无法核实本次飞书拉取对应的批次/);
+  assert.deepEqual(methods, ['list_sources', 'pull_source']);
 });

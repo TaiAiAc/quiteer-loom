@@ -174,6 +174,21 @@ export function formatSourcesCompact(sources: ConfiguredDataSource[]): string {
   return lines.join('\n');
 }
 
+export function selectLiveSource(sources: ConfiguredDataSource[], query: string,
+  options: { taskLookup?: boolean; feishuOnly?: boolean } = {}): ConfiguredDataSource {
+  const lookup = query.trim().toLowerCase();
+  const candidates = options.taskLookup
+    ? sources.filter(s => s.taskId?.toLowerCase() === lookup || s.alias.toLowerCase() === lookup)
+    : sources;
+  if (options.taskLookup && candidates.length !== 1) {
+    throw new Error(candidates.length ? '任务编号与多个来源关联，请在 pull_source 中选择登记的别名。'
+      : '该任务没有关联当前项目的登记链接。请检查 list_sources 或登记来源后重试。');
+  }
+  const matched = resolveSource(candidates, query);
+  if (options.feishuOnly && matched.pluginId !== 'quiteer-plugin-feishu-tables') throw new Error('请选择已登记的飞书表格。');
+  return matched;
+}
+
 /**
  * 供 Codex / 反重力直接按别名或自然语言关键词（如 "飞书" / "bug" / "mastergo" / "蓝湖"）
  * 触发已安装的外部插件拉取，并立即返回最新落盘的 Agent 友好任务包。
@@ -190,16 +205,7 @@ export async function pullConfiguredSource(
   compactText: string;
 }> {
   const sources = listConfiguredSources(workspace);
-  const lookup = query.trim().toLowerCase();
-  const candidates = live?.taskLookup
-    ? sources.filter(s => s.taskId?.toLowerCase() === lookup || s.alias.toLowerCase() === lookup)
-    : sources;
-  if (live?.taskLookup && candidates.length !== 1) {
-    throw new Error(candidates.length ? '任务编号与多个来源关联，请在 pull_source 中选择登记的别名。'
-      : '该任务没有关联当前项目的登记链接。请检查 list_sources 或登记来源后重试。');
-  }
-  const matched = resolveSource(candidates, query);
-  if (live?.feishuOnly && matched.pluginId !== 'quiteer-plugin-feishu-tables') throw new Error('请选择已登记的飞书表格。');
+  const matched = selectLiveSource(sources, query, live);
   const verified = (body: string) => live ? '[本次读取 ' + new Date().toISOString() + ' · ' + matched.alias + ']\n' + body : body;
   if (isDocumentSource(matched)) {
     const compactText = await readSourceDocument(workspace, matched.url, question || query);

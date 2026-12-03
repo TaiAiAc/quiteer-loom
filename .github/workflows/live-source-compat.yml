@@ -1,0 +1,50 @@
+name: Live source IPC compatibility
+on:
+  pull_request:
+    paths:
+      - .github/workflows/live-source-compat.yml
+      - modules/toolchain/src/mcp/**
+      - modules/toolchain/src/ipc/**
+      - modules/toolchain/src/daemon/daemon.ts
+      - modules/toolchain/src/tools/sources-registry.ts
+      - modules/toolchain/test/live-sources.test.ts
+      - modules/plugins/feishu-tables/**
+      - packages/protocol/**
+permissions:
+  contents: read
+jobs:
+  mixed-runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build:ts
+      - name: Stage released v0.3.0 daemon
+        shell: bash
+        run: |
+          mkdir .legacy-daemon
+          git fetch --depth=1 origin aa3cb02f358f0736474d488cc4fb5355a8907cde
+          git archive aa3cb02f358f0736474d488cc4fb5355a8907cde | tar -x -C .legacy-daemon
+      - name: Exercise the current MCP over stdio against both daemons
+        env:
+          LOOM_TEST_LEGACY_DAEMON: .legacy-daemon/modules/toolchain/src/daemon/daemon.ts
+        run: node --import tsx --test modules/toolchain/test/live-sources.test.ts
+      - if: runner.os == 'Linux'
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          npm --workspace @shadow/desktop run build
+          cargo build --release -p shadow-check
+          node scripts/prepare-sidecars.mjs --strict
+          cargo test --workspace
