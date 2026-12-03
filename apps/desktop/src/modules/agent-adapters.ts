@@ -253,7 +253,7 @@ export function buildAgentAdapterGuides(
                 ...jsonServers,
                 'shadow-toolchain': {
                   ...jsonServers['shadow-toolchain'],
-                  env: { SHADOW_CALLER: 'antigravity' },
+                  args: [...jsonServers['shadow-toolchain'].args, '--agent', 'antigravity'],
                 },
               },
             },

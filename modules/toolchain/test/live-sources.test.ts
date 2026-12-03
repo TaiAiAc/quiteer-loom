@@ -9,6 +9,7 @@ import test, { type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
+import type { TelemetrySnapshot } from '@shadow/protocol';
 import { IpcClient } from '../src/ipc/client.js';
 import { saveConfiguredSource, deleteConfiguredSource } from '../src/tools/sources-registry.js';
 import { getTaskPacket } from '../src/tools/task-packet.js';
@@ -34,6 +35,42 @@ async function fixture(t: TestContext, Daemon = ShadowToolchainDaemon, packaged?
   const ipc = new IpcClient(daemon.workspace.paths.socketPath);
   return { root, project, client, ipc, ws: daemon.workspace };
 }
+
+test('Antigravity pull telemetry preserves explicit, legacy and handshake identity per stdio session', async t => {
+  const { project, ws, ipc } = await fixture(t);
+  const api = createServer((_req, res) => { res.setHeader('Content-Type', 'text/plain'); res.end('billing reference'); });
+  await new Promise<void>(resolve => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => { api.closeAllConnections(); api.close(); });
+  const addr = api.address();
+  assert.ok(addr && typeof addr === 'object');
+  saveConfiguredSource(ws, { alias: 'billing', label: 'Billing', kind: 'api-doc',
+    releaseVersion: '1', url: 'http://127.0.0.1:' + addr.port + '/', pluginId: 'builtin-document' });
+  const script = fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url));
+  const plugin = JSON.parse(fs.readFileSync(new URL('../../../plugins/antigravity/mcp_config.json', import.meta.url), 'utf8'));
+  const cases = [
+    { name: 'generic-client', args: plugin.mcpServers['shadow-toolchain'].args, expected: 'antigravity' },
+    { name: 'generic-client', legacy: 'antigravity', expected: 'antigravity' },
+    { name: 'Antigravity', expected: 'antigravity' },
+    { name: 'Antigravity', args: ['--agent', 'codex'], legacy: 'antigravity', expected: 'codex' },
+    { name: 'Antigravity', agent: 'codex', legacy: 'antigravity', expected: 'codex' },
+    { name: 'generic-client', expected: 'unknown' },
+  ];
+  for (const entry of cases) {
+    const client = new Client({ name: entry.name, version: '1' });
+    try {
+      await client.connect(new StdioClientTransport({ command: process.execPath,
+        args: ['--import', 'tsx', script, '--project', project, ...(entry.args ?? [])],
+        env: { SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(ws.paths.rootDir), SHADOW_AGENT: entry.agent ?? '', SHADOW_CALLER: entry.legacy ?? '' } }));
+      const result = await client.callTool({ name: 'pull_source', arguments: { query: 'billing' } });
+      assert.match(JSON.stringify(result.content), /billing reference/);
+      const stats = await ipc.call<TelemetrySnapshot>('get_telemetry', {});
+      assert.equal(stats.recentEvents[0].tool, 'pull_source');
+      assert.equal(stats.recentEvents[0].caller, entry.expected);
+    } finally { await client.close(); }
+  }
+  const stats = await ipc.call<TelemetrySnapshot>('get_telemetry', {});
+  assert.deepEqual(stats.byCaller, { antigravity: 3, codex: 2, unknown: 1 });
+});
 
 test('same MCP session discovers edits, refreshes the remote document on every path, and fails closed', async t => {
   const { client, ipc, ws, project } = await fixture(t);
