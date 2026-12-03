@@ -78,3 +78,47 @@ jobs:
           '@ | Set-Content -Encoding UTF8 (Join-Path $env:RUNNER_TEMP "check-v031.py")
           [Convert]::ToBase64String($b) | python -X utf8 (Join-Path $env:RUNNER_TEMP "check-v031.py")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: First enrollment and recovery using a disposable encrypted identity
+        shell: python -X utf8 {0}
+        run: |
+          import os, pathlib, runpy, secrets, tempfile
+          from unittest.mock import patch
+          h = runpy.run_path("scripts/complete-v031.py")
+          enroll = h["first_enrollment"]
+          with tempfile.TemporaryDirectory() as tmp:
+              home = pathlib.Path(tmp)
+              legacy = home / ".quiteer-release-signing" / "v031.key"
+              legacy.parent.mkdir()
+              legacy.write_bytes(b"preserve")
+              password = secrets.token_urlsafe(32)
+              remote = {}
+              calls = []
+              def api(path, **kw):
+                  return remote.get(path.split("/")[-1])
+              def gh(args, data):
+                  if args[0] == "api":
+                      import json
+                      v = json.loads(data)
+                      assert h["PUB"] not in remote
+                      remote[h["PUB"]] = {"value":v["value"]}
+                      return
+                  name = args[2]
+                  if name == h["PASSWORD"]: assert data == password.encode()
+                  if name == h["KEY"]:
+                      assert data == (legacy.parent/"first-enrollment/updater.key").read_bytes()
+                      if not calls:
+                          calls.append(name)
+                          raise RuntimeError("simulated interruption")
+                  remote[name] = {"name":name}
+              with patch("pathlib.Path.home", return_value=home), patch("getpass.getpass", return_value=password), patch.dict(enroll.__globals__, api=api, gh=gh):
+                  try: enroll()
+                  except RuntimeError as e: assert str(e) == "simulated interruption"
+                  else: raise AssertionError("missing interruption")
+                  assert enroll() == remote[h["PUB"]]["value"]
+                  with patch("getpass.getpass", side_effect=AssertionError):
+                      assert enroll() == remote[h["PUB"]]["value"]
+                  remote[h["PUB"]] = {"value":"other"}
+                  try: enroll()
+                  except RuntimeError: pass
+                  else: raise AssertionError("replaced another identity")
+                  assert legacy.read_bytes() == b"preserve"

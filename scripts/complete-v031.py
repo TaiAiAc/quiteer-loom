@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -118,6 +119,91 @@ def read_piped_password(stream):
     return raw.decode("utf-8-sig")
 
 
+def check_local_key(key, password, expected):
+    with tempfile.TemporaryDirectory() as tmp:
+        sample = Path(tmp) / "signing-check"
+        sample.write_bytes(b"Quiteer Loom release signing check")
+        env = dict(os.environ, TAURI_SIGNING_PRIVATE_KEY_PATH=str(key.resolve()), TAURI_SIGNING_PRIVATE_KEY_PASSWORD=password)
+        env.pop("TAURI_SIGNING_PRIVATE_KEY", None)
+        signed = subprocess.run([*signer_command(), "sign", "--app-version", "0.3.1", str(sample)],
+                                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if signed.returncode and b"wrong password" in signed.stderr.lower():
+            raise RuntimeError("这段口令无法解开现有私钥。已保留原密钥，未向 GitHub 写入签名配置。")
+        signed.check_returncode()
+        sig = base64.b64decode(Path(str(sample) + ".sig").read_text()).splitlines()
+        require(base64.b64decode(sig[1])[2:10] == expected[2:10], "本地私钥与发布公钥不匹配。")
+
+
+def generate_encrypted_windows_key(key, password):
+    arch = subprocess.check_output(["node", "-p", "process.arch"], text=True).strip()
+    digests = {
+        "x64": "IPcIRMjzAXgYTH+rQxFQFwrHu4/3txIA2ONNmQpWUCHXQgukazrPYJrKaMJSjDh83ysbusjsQ16Z89qhtxFNJA==",
+        "arm64": "gjjU8TYHXPenmQvmdvJYwGX1KNHBG/3dXviJvBuX2S1hV4uOFMulTVWnPKPn3N/HgfCn0p5+7HzPKKobdNAfSg==",
+    }
+    require(arch in digests, "首次配置支持 Windows x64 或 ARM64 版本的 Node.js。")
+    name = f"cli-win32-{arch}-msvc"
+    url = f"https://registry.npmjs.org/@tauri-apps/{name}/-/{name}-2.13.0.tgz"
+    with urllib.request.urlopen(url, timeout=90) as response:
+        blob = response.read(32 * 1024 * 1024)
+    require(hashlib.sha512(blob).digest() == base64.b64decode(digests[arch]), "Tauri 组件校验失败。")
+    # Invoke the official Node binding in-process so no password appears in process arguments.
+    js = """const fs = require('node:fs');
+const [binding, key] = process.argv.slice(1);
+const password = fs.readFileSync(0, 'utf8');
+require(binding).run(['signer','generate','--ci','--password',password,'-w',key], 'tauri',
+  (err, result) => { if (err || result === false) process.exitCode = 1; });"""
+    with tempfile.TemporaryDirectory() as tmp, tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+        member, = [m for m in tar if m.isfile() and m.name.endswith(".node")]
+        binding = Path(tmp) / "cli.node"
+        with tar.extractfile(member) as source, binding.open("xb") as target:
+            shutil.copyfileobj(source, target)
+        result = subprocess.run(["node", "-e", js, str(binding), str(key)], input=password.encode(),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        require(result.returncode == 0 and key.is_file() and Path(str(key) + ".pub").is_file(), "新密钥生成失败。")
+
+
+def first_enrollment():
+    require(os.name == "nt", "请在已登录 gh 的 Windows 电脑上运行首次配置。")
+    directory = Path.home() / ".quiteer-release-signing" / "first-enrollment"
+    key = directory / "updater.key"
+    pub = directory / "updater.key.pub"
+    public = api("actions/variables/" + PUB, missing=True)
+    has_key = api("actions/secrets/" + KEY, missing=True) is not None
+    has_password = api("actions/secrets/" + PASSWORD, missing=True) is not None
+    if public or has_key or has_password:
+        require(public and pub.is_file() and key.is_file() and public["value"].strip() == pub.read_text().strip(),
+                "仓库已有另一套或不完整的签名登记，已停止。")
+        if has_key and has_password:
+            return public["value"]
+        require(not has_key, "已存在私钥而缺少口令，请核对该私钥来源。")
+    new_pair = not directory.exists()
+    if new_pair:
+        print("请先把新口令存入密码管理器，再输入一次。生成密钥和试签会自动使用同一口令。", flush=True)
+    else:
+        require(key.is_file() and pub.is_file(), f"本地首次登记目录不完整，请检查 {directory}。")
+    password = getpass.getpass("新签名密钥口令（输入时不显示）：")
+    require(password and not any(ord(c) < 32 for c in password), "请输入密码管理器中保存的非空口令。")
+    if new_pair:
+        # Stage beside the final directory. Windows rename will not replace a directory.
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
+            stage = Path(tmp) / "new"
+            stage.mkdir(mode=0o700)
+            generate_encrypted_windows_key(stage / key.name, password)
+            stage.rename(directory)
+    value = pub.read_text().strip()
+    check_local_key(key, password, pub_bytes(value))
+    print("本地试签通过。请另行备份密钥文件和密码管理器中的口令：", key, flush=True)
+    if not public:
+        # Create only. A second maintainer cannot replace this identity by racing enrollment.
+        gh(["api", "--hostname", "github.com", BASE + "actions/variables", "--method", "POST", "--input", "-"],
+           json.dumps({"name": PUB, "value": value}).encode())
+    # Register the encrypted key last. An interrupted upload resumes against the same public key.
+    gh(["secret", "set", PASSWORD, "--repo", REPO], password.encode())
+    gh(["secret", "set", KEY, "--repo", REPO], key.read_bytes())
+    return value
+
+
 def configure(args):
     # Read only names and the public key. Never overwrite a registered private key.
     public = api("actions/variables/" + PUB, missing=True)
@@ -162,18 +248,7 @@ def configure(args):
         require(key.is_file(), "请用 --key 指定与现有公钥配套的私钥文件。")
         require(not password_exists, "GitHub 上已有单独的口令 secret，请在管理员设置中核对后补齐原私钥。")
         password = supplied if supplied is not None else getpass.getpass("本地私钥口令（没有口令时直接回车）：")
-        with tempfile.TemporaryDirectory() as tmp:
-            sample = Path(tmp) / "signing-check"
-            sample.write_bytes(b"Quiteer Loom release signing check")
-            env = dict(os.environ, TAURI_SIGNING_PRIVATE_KEY_PATH=str(key.resolve()), TAURI_SIGNING_PRIVATE_KEY_PASSWORD=password)
-            env.pop("TAURI_SIGNING_PRIVATE_KEY", None)
-            signed = subprocess.run([*signer_command(), "sign", "--app-version", "0.3.1", str(sample)],
-                                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            if signed.returncode and b"wrong password" in signed.stderr.lower():
-                raise RuntimeError("这段口令无法解开现有私钥。已保留原密钥，未向 GitHub 写入签名配置。")
-            signed.check_returncode()
-            sig = base64.b64decode(Path(str(sample) + ".sig").read_text()).splitlines()
-            require(base64.b64decode(sig[1])[2:10] == expected[2:10], "本地私钥与发布公钥不匹配。")
+        check_local_key(key, password, expected)
         gh(["secret","set",KEY,"--repo",REPO], key.read_bytes())
         if password:
             try:
@@ -222,7 +297,9 @@ def main():
     parser.add_argument("--key", type=Path, help="已有的 Tauri 私钥文件（配套公钥默认为同路径加 .pub）")
     parser.add_argument("--pub", type=Path, help="已有的 Tauri 公钥文件")
     parser.add_argument("--password-stdin", action="store_true", help="通过本机管道读取已有私钥的口令")
+    parser.add_argument("--first-enrollment", action="store_true", help="在单独目录首次配置 Windows 更新签名")
     args = parser.parse_args()
+    require(not args.first_enrollment or not (args.key or args.pub or args.password_stdin), "首次登记请单独运行。")
     args.supplied_password = read_piped_password(sys.stdin) if args.password_stdin else None
     os.umask(0o077)
     require(all(shutil.which(x) for x in ("gh", "node")), "请先安装 gh 和 Node.js。")
@@ -230,7 +307,7 @@ def main():
     if not current["draft"]:
         require(api("releases/latest")["id"] == DRAFT, "v0.3.1 已公开，但不是 Latest。")
         print(current["html_url"]); return
-    public = configure(args)
+    public = first_enrollment() if args.first_enrollment else configure(args)
     endpoint = f"actions/runs/{RUN}"
     run = api(endpoint)
     require(run["head_sha"] == SHA and run["head_branch"] == TAG and run["event"] == "push" and run["path"] == ".github/workflows/release.yml", "工作流目标不符。")
