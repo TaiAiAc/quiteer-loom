@@ -106,6 +106,18 @@ def pub_bytes(value):
     require(len(packet) == 42, "公钥不是有效的 Tauri 更新公钥。")
     return packet
 
+def read_piped_password(stream):
+    require(not stream.isatty(), "请从原 PowerShell 变量通过管道传入口令。")
+    raw = stream.buffer.readline(8193)
+    require(0 < len(raw) <= 8192, "没有读到口令，或输入过长。")
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+        if raw.endswith(b"\r"):
+            raw = raw[:-1]
+    require(bool(raw) and b"\x00" not in raw and not stream.buffer.read(1), "请仅传入一行原口令。")
+    return raw.decode("utf-8")
+
+
 def configure(args):
     # Read only names and the public key. Never overwrite a registered private key.
     public = api("actions/variables/" + PUB, missing=True)
@@ -118,6 +130,9 @@ def configure(args):
     default_key = vault / "v031.key"
     key = args.key.expanduser() if args.key else default_key
     pub = args.pub.expanduser() if args.pub else Path(str(key) + ".pub")
+    supplied = getattr(args, "supplied_password", None)
+    if supplied is not None:
+        require(key.is_file() and (public or pub.is_file()), "请确认正在生成原密钥的 Windows 账户中运行该命令。")
     if not public and not pub.is_file() and not private_exists and not key.is_file():
         require(not args.key and not args.pub, "指定的密钥文件不存在。")
         require(not password_exists, "发现已有的签名口令配置，请先确认原密钥。")
@@ -146,13 +161,17 @@ def configure(args):
     if not private_exists:
         require(key.is_file(), "请用 --key 指定与现有公钥配套的私钥文件。")
         require(not password_exists, "GitHub 上已有单独的口令 secret，请在管理员设置中核对后补齐原私钥。")
-        password = getpass.getpass("本地私钥口令（没有口令时直接回车）：")
+        password = supplied if supplied is not None else getpass.getpass("本地私钥口令（没有口令时直接回车）：")
         with tempfile.TemporaryDirectory() as tmp:
             sample = Path(tmp) / "signing-check"
             sample.write_bytes(b"Quiteer Loom release signing check")
             env = dict(os.environ, TAURI_SIGNING_PRIVATE_KEY_PATH=str(key.resolve()), TAURI_SIGNING_PRIVATE_KEY_PASSWORD=password)
             env.pop("TAURI_SIGNING_PRIVATE_KEY", None)
-            subprocess.run([*signer_command(), "sign", "--app-version", "0.3.1", str(sample)], env=env, check=True, stdout=subprocess.DEVNULL)
+            signed = subprocess.run([*signer_command(), "sign", "--app-version", "0.3.1", str(sample)],
+                                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if signed.returncode and b"wrong password" in signed.stderr.lower():
+                raise RuntimeError("这段口令无法解开现有私钥。已保留原密钥，未向 GitHub 写入签名配置。")
+            signed.check_returncode()
             sig = base64.b64decode(Path(str(sample) + ".sig").read_text()).splitlines()
             require(base64.b64decode(sig[1])[2:10] == expected[2:10], "本地私钥与发布公钥不匹配。")
         gh(["secret","set",KEY,"--repo",REPO], key.read_bytes())
@@ -202,7 +221,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--key", type=Path, help="已有的 Tauri 私钥文件（配套公钥默认为同路径加 .pub）")
     parser.add_argument("--pub", type=Path, help="已有的 Tauri 公钥文件")
+    parser.add_argument("--password-stdin", action="store_true", help="通过本机管道读取已有私钥的口令")
     args = parser.parse_args()
+    args.supplied_password = read_piped_password(sys.stdin) if args.password_stdin else None
     os.umask(0o077)
     require(all(shutil.which(x) for x in ("gh", "node")), "请先安装 gh 和 Node.js。")
     current = release()

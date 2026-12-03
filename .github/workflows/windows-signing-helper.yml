@@ -40,3 +40,41 @@ jobs:
               subprocess.run([*signer, "sign", "--app-version", "0.3.1", str(sample)], env=env, stdout=subprocess.DEVNULL, check=True)
               public = helper["pub_bytes"](pathlib.Path(str(key) + ".pub").read_text().strip())
               helper["verify_attestation"](public, pathlib.Path(str(sample) + ".sig").read_text().strip(), sample.name)
+      - name: Verify an encrypted key using the original 24 bytes from PowerShell
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $b = New-Object byte[] 24
+          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+          # Test-only fixture, used on this disposable runner.
+          $encoded = [Convert]::ToBase64String($b)
+          $env:LOOM_TEST_KEY = Join-Path $env:RUNNER_TEMP "roundtrip.key"
+          $env:LOOM_TEST_PASSWORD = $encoded
+          @'
+          import argparse, base64, io, os, pathlib, runpy, subprocess, sys
+          from unittest.mock import patch
+          h = runpy.run_path("scripts/complete-v031.py")
+          key = pathlib.Path(os.environ["LOOM_TEST_KEY"])
+          password = os.environ.pop("LOOM_TEST_PASSWORD")
+          subprocess.run([*h["signer_command"](), "generate", "--ci", "-p", password, "-w", str(key)], check=True, stdout=subprocess.DEVNULL)
+          value = h["read_piped_password"](sys.stdin)
+          assert value == password
+          args = argparse.Namespace(key=key, pub=None, supplied_password=value)
+          config = h["configure"]
+          writes = []
+          def store(args, data):
+              assert "--repo" in args and args[-1] == h["REPO"]
+              if args[2] == h["PASSWORD"]: assert data == password.encode()
+              writes.append(args[2])
+          with patch.dict(config.__globals__, api=lambda *a, **kw: None, gh=store):
+              args.supplied_password = "intentional-mismatch"
+              try: config(args)
+              except RuntimeError as err: assert "口令" in str(err)
+              else: raise AssertionError("wrong password accepted")
+              assert writes == [] and key.exists()
+              args.supplied_password = value
+              config(args)
+              assert writes == [h["KEY"], h["PASSWORD"], h["PUB"]]
+          '@ | Set-Content -Encoding UTF8 (Join-Path $env:RUNNER_TEMP "check-v031.py")
+          [Convert]::ToBase64String($b) | python -X utf8 (Join-Path $env:RUNNER_TEMP "check-v031.py")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
