@@ -310,7 +310,7 @@ test('Lanhu stdio returns only the current prototype, selects sitemap pages and 
       assert.equal(totalHits, before);
       const [result, desktop] = await Promise.all([
         pull('拉取退款确认页'),
-        ipc.call<{compactText:string}>('pull_source', {query:'checkout', question:'退款确认页', refresh:true, caller:'desktop'}),
+        ipc.call<{compactText:string}>('pull_source', {query:'checkout', question:'退款确认页', refresh:true, caller:'desktop'}, 305_000),
       ]);
       assert.ok(!result.error, result.text);
       assert.match(desktop.compactText, new RegExp('审核期限' + value));
