@@ -73,21 +73,48 @@ pub fn install_external(
         .output()
         .map_err(|e| format!("无法启动 Skills 安装器（{}）：{e}", node.display()))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // The pinned installer can exit successfully after reporting per-agent write failures.
-    let partial_failure = stdout.lines().any(|line| {
-        line.split_once("Failed to install ")
-            .is_some_and(|(_, count)| count.trim().parse::<usize>().is_ok_and(|n| n > 0))
+    // The installer also lists project-only agents in global mode. It reports
+    // their unsupported scope alongside successful installs to supported agents.
+    let installed_any = stdout.lines().any(|line| {
+        line.split_once("Installed ").is_some_and(|(_, rest)| {
+            rest.split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|n| n > 0)
+        })
     });
-    if !out.status.success() || partial_failure {
+    let mut failures = stdout
+        .lines()
+        .filter(|line| line.contains('✗') && line.contains('→'));
+    let write_failure = failures.any(|line| {
+        !(global && installed_any && line.contains("does not support global skill installation"))
+    });
+    if !out.status.success() || write_failure {
         let stderr = String::from_utf8_lossy(&out.stderr);
         if stdout.contains("spawn git ENOENT") || stderr.contains("spawn git ENOENT") {
             return Err("下载此 Skill 需要 Git，请安装 Git 后重新打开 Quiteer Loom。".into());
         }
-        let details = if stderr.trim().is_empty() {
+        let log = if stderr.trim().is_empty() {
             stdout.trim()
         } else {
             stderr.trim()
         };
+        let details = log
+            .lines()
+            .skip_while(|line| {
+                ![
+                    "Failed to clone",
+                    "No matching skills",
+                    "No valid skills",
+                    "Failed to install",
+                ]
+                .iter()
+                .any(|reason| line.contains(reason))
+            })
+            .take(6)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let details = if details.is_empty() { log } else { &details };
         return Err(format!("安装 {source} 失败\n{details}"));
     }
     Ok(())
