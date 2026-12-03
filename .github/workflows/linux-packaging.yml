@@ -8,6 +8,9 @@ on:
       - scripts/package-cli.mjs
       - scripts/prepare-sidecars.mjs
       - scripts/install-cli.sh
+      - scripts/install-cli.ps1
+      - scripts/test-cli-reinstall.ps1
+      - scripts/test-cli-reinstall.sh
       - apps/desktop/src-tauri/tauri.conf.json
 permissions:
   contents: read
@@ -32,6 +35,7 @@ jobs:
           cargo build --release -p shadow-check
           node scripts/prepare-sidecars.mjs --strict
           node scripts/package-cli.mjs
+          sh scripts/test-cli-reinstall.sh dist-cli/shadow-check-linux-x64.tar.gz
       - name: Build AppImage
         run: npm --workspace @shadow/desktop run tauri -- build --bundles appimage
       - name: Launch AppImage on Debian 13
@@ -41,3 +45,10 @@ jobs:
             apt-get install -y -qq xvfb xauth x11-utils xdotool dbus-x11 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2
             useradd -m loom-qa
             runuser -u loom-qa -- bash /check.sh /packages/*.AppImage'
+  windows-reinstall:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Repair an incomplete same-revision CLI installation
+        shell: pwsh
+        run: ./scripts/test-cli-reinstall.ps1
