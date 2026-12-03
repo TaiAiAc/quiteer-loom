@@ -350,8 +350,8 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
                     &hooks_p,
                     &build_hooks_json(
                         "antigravity",
-                        "Edit|Write|MultiEdit|replace_file_content|write_to_file",
-                        "Bash|Edit|Write|MultiEdit|replace_file_content|write_to_file",
+                        "Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file",
+                        "Bash|run_command|Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file",
                     ),
                 )?;
                 write_with_bak(&mcp_p, &build_mcp_json("antigravity"))?;

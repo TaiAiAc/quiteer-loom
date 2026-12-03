@@ -34,8 +34,9 @@ function hooks(agent: string, binary: string): Fields {
     ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: exe + ' ' + sub + ' --agent ' + agent + ' --loom-managed',
       ...(event === 'UserPromptSubmit' ? { timeout: 310 } : {}) }],
   });
-  const edit = agent === 'codex' ? 'apply_patch' : agent === 'antigravity' ? 'Edit|Write|MultiEdit|replace_file_content|write_to_file' : 'Edit|Write|MultiEdit';
-  return { SessionStart: hook('SessionStart', 'bootstrap'), PreToolUse: hook('PreToolUse', 'guard', agent === 'codex' ? 'shell|exec_command|apply_patch' : 'Bash|' + edit),
+  const edit = agent === 'codex' ? 'apply_patch' : agent === 'antigravity' ? 'Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file' : 'Edit|Write|MultiEdit';
+  const shell = agent === 'antigravity' ? 'Bash|run_command' : 'Bash';
+  return { SessionStart: hook('SessionStart', 'bootstrap'), PreToolUse: hook('PreToolUse', 'guard', agent === 'codex' ? 'shell|exec_command|apply_patch' : shell + '|' + edit),
     PostToolUse: hook('PostToolUse', '--fresh', edit),
     ...(agent === 'antigravity' ? {} : { UserPromptSubmit: hook('UserPromptSubmit', 'source-prompt') }) };
 }
