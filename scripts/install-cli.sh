@@ -57,13 +57,58 @@ mkdir -p "$INSTALL_DIR"
 if [ -d "$TMP_DIR/quiteer-loom-runtime" ]; then
   runtimes="$INSTALL_DIR/quiteer-loom-runtime"
   mkdir -p "$runtimes"
+  runtimes="$(cd "$runtimes" && pwd -P)"
   for src in "$TMP_DIR"/quiteer-loom-runtime/*; do
     [ -f "$src/toolchain/dist/cli/daemon-cli.js" ] && [ -f "$src/toolchain/dist/mcp/server.js" ] || exit 1
     dst="$runtimes/${src##*/}"
+    if [ -L "$dst" ]; then
+      echo "运行时安装位置是符号链接，请检查目录: $dst" >&2
+      exit 1
+    fi
     if [ ! -d "$dst" ]; then
       stage="$(mktemp -d "$runtimes/.install-XXXXXX")"
       cp -R "$src" "$stage/"
       mv "$stage/${src##*/}" "$runtimes/" || [ -d "$dst" ]
+      rm -rf "$stage"
+      stage=''
+    fi
+    # The revision directory may already exist after a previous installation.
+    # Restore missing files through same-filesystem renames; a running daemon
+    # can keep using its unchanged files, even if this repair is interrupted.
+    if ! diff -qr "$src" "$dst" >/dev/null; then
+      # Never create a directory through an existing symlink, even when one of
+      # its descendants is missing. find does not follow directory symlinks.
+      find "$dst" -type l -exec sh -ec '
+        for entry do
+          if [ -d "$entry" ]; then echo "运行时包含目录链接，请检查: $entry" >&2; exit 1; fi
+        done
+      ' sh {} +
+      stage="$(mktemp -d "$runtimes/.repair-XXXXXX")"
+      (cd "$src" && find . ! -type d -exec sh -ec '
+        dst=$1
+        stage=$2
+        shift 2
+        for entry do
+          target=$dst/${entry#./}
+          if [ -L "$entry" ] || [ -L "$target" ]; then
+            if [ -L "$entry" ] && [ -L "$target" ] && [ "$(readlink "$entry")" = "$(readlink "$target")" ]; then continue; fi
+            if [ -e "$target" ] || [ -L "$target" ]; then
+              echo "运行时链接与归档不符，请检查: $target" >&2
+              exit 1
+            fi
+          elif [ -f "$target" ] && cmp -s "$entry" "$target"; then
+            continue
+          fi
+          if [ -e "$target" ] && [ ! -f "$target" ]; then
+            echo "运行时目标不是文件，请检查: $target" >&2
+            exit 1
+          fi
+          parent=${target%/*}
+          mkdir -p "$parent"
+          cp -pP "$entry" "$stage/file"
+          mv -f "$stage/file" "$target"
+        done
+      ' sh "$(cd "$dst" && pwd -P)" "$stage" {} +)
       rm -rf "$stage"
       stage=''
     fi
