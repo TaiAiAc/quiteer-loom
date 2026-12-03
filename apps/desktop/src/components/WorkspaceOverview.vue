@@ -49,7 +49,7 @@ const checksPassed = computed(() => props.checks?.items.filter(item => item.ok).
         </div>
         <template #footer>
           <SButton v-if="health" color="primary" @click="emit('navigate', 'toolchain')">查看诊断</SButton>
-          <SButton v-else-if="project" color="primary" :disabled="connecting" @click="emit('connect')">连接守护进程</SButton>
+          <SButton v-else-if="project" color="primary" class="sync-action" :aria-busy="connecting" :disabled="connecting" @click="emit('connect')">{{ connecting ? '连接中…' : '连接守护进程' }}</SButton>
           <SButton v-else color="primary" @click="emit('pick')">选择项目文件夹</SButton>
         </template>
       </SCard>

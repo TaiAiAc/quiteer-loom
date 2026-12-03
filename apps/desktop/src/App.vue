@@ -1606,7 +1606,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
           :trigger-props="{ 'aria-label': '选择仓库' }"
           @update:model-value="(val) => val && switchTopbarFolder(String(val))"
         />
-        <SButton v-if="projectRoot" variant="ghost" size="sm" :disabled="loading"
+        <SButton v-if="projectRoot" variant="ghost" size="sm" class="sync-action" :aria-busy="loading" :disabled="loading"
           @click="connectAndStart">{{ loading ? '连接中…' : health ? '同步' : '连接' }}</SButton>
         <SButton v-if="cameFromOverview" variant="ghost" size="sm" @click="switchTab('overview')">返回工作台</SButton>
       </div>
@@ -1640,10 +1640,11 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
             </div>
             <div class="inline-group">
               <STag :color="health ? 'primary' : 'accent'" variant="soft" size="sm">{{ health ? '已就绪' : '未连接' }}</STag>
-              <SButton color="primary" size="sm" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
+              <SButton color="primary" size="sm" class="sync-action" :aria-busy="loading" :disabled="loading || !projectRoot.trim()" @click="connectAndStart">
                 {{ loading ? '启动中...' : health ? '重新同步' : '启动守护进程' }}
               </SButton>
-              <SButton v-if="health" variant="pure" size="sm" @click="runLintNow">增量 Lint</SButton>
+              <SButton v-if="health" variant="pure" size="sm" class="sync-action" :aria-busy="scanning"
+                :disabled="scanning || loading" @click="runLintNow">{{ scanning ? '扫描中…' : '增量 Lint' }}</SButton>
               <SButton v-if="health" variant="pure" size="sm" @click="requestConfirm({ title: '停止守护进程？', message: '将停止当前项目或工作区的后台守护进程。', confirmLabel: '停止', danger: true, onConfirm: stopCurrentDaemon })">停止</SButton>
             </div>
           </template>
