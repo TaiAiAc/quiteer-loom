@@ -53,6 +53,18 @@ fn version_help_offline_and_removed_commands_work_without_a_daemon() {
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stderr).contains("removed"));
     }
+    for args in [["add", "offline"], ["done", "T-01"], ["rm", "T-01"]] {
+        let result = run(&["todo", args[0], args[1]]);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Todo write unconfirmed"));
+        let json = run(&["todo", args[0], args[1], "--json"]);
+        assert_eq!(json.status.code(), Some(1));
+        let payload = parse_json(std::str::from_utf8(&json.stdout).unwrap()).unwrap();
+        assert_eq!(payload.get("ok").unwrap().as_bool(), Some(false));
+    }
+    let hook = run(&["source.ts", "--fresh"]);
+    assert!(hook.status.success());
+    assert!(String::from_utf8_lossy(&hook.stderr).contains("skipped diagnostics"));
     for cmd in ["overlaps", "status"] {
         let result = run(&[cmd, "--json"]);
         assert!(!result.status.success());
