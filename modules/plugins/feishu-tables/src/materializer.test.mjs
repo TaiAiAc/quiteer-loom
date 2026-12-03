@@ -56,8 +56,8 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
     const secondDownloads = [];
     const secondAttachments = await collectAttachmentsWithCache(
       [
-        { fileToken: 'tok_cached', filename: 'cached.png', rowRef: 1 },
         { fileToken: 'tok_new1', filename: 'new1.png', rowRef: 2 },
+        { fileToken: 'tok_cached', filename: 'cached.png', rowRef: 1 },
         { fileToken: 'tok_new2', filename: 'new2.png', rowRef: 3 },
         { fileToken: 'tok_fail', filename: 'fail.png', rowRef: 4 },
       ],
@@ -79,7 +79,7 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
 
     assert.deepEqual(secondDownloads.sort(), ['tok_fail', 'tok_new1', 'tok_new2']);
     assert.ok(maxActive >= 2, `expected concurrent downloads, got maxActive=${maxActive}`);
-    assert.equal(secondAttachments.length, 3);
+    assert.deepEqual(secondAttachments.map(a => a.fileToken), ['tok_new1', 'tok_cached', 'tok_new2']);
     assert.ok(secondAttachments.find((a) => a.fileToken === 'tok_cached')?.poolPath);
 
     const rev2 = materializeTableArchive({
