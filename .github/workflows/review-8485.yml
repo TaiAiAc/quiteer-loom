@@ -1,0 +1,30 @@
+name: Integrated PR 84 and 85 regression
+on:
+  push:
+    branches: [qa/verify-pr-84-85]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          npm ci
+          npm run build:ts
+          node --test modules/plugins/feishu-tables/src/*.test.mjs
+          npm --workspace @shadow/desktop run build
+          cargo build --release -p shadow-check
+          node scripts/prepare-sidecars.mjs --strict
+          cargo test --workspace
+      - run: npm --workspace @shadow/module-toolchain test
