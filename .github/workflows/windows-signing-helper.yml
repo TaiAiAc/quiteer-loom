@@ -1,0 +1,33 @@
+name: Verify Windows v0.3.1 signing helper
+on:
+  push:
+    branches: [ops/complete-v031-release]
+    paths: [scripts/complete-v031.py, .github/workflows/windows-signing-helper.yml]
+permissions:
+  contents: read
+jobs:
+  signing:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Sign and verify a disposable fixture using the native Windows invocation
+        shell: python
+        run: |
+          import os, pathlib, runpy, subprocess, tempfile
+          helper = runpy.run_path("scripts/complete-v031.py")
+          signer = helper["signer_command"]()
+          with tempfile.TemporaryDirectory(prefix="Loom Windows QA ") as directory:
+              key = pathlib.Path(directory) / "sample.key"
+              sample = key.parent / "sample file.exe"
+              sample.write_bytes(b"isolated signing test")
+              subprocess.run([*signer, "generate", "--ci", "-p", "", "-w", str(key)], stdout=subprocess.DEVNULL, check=True)
+              env = dict(os.environ, TAURI_SIGNING_PRIVATE_KEY_PATH=str(key), TAURI_SIGNING_PRIVATE_KEY_PASSWORD="")
+              subprocess.run([*signer, "sign", "--app-version", "0.3.1", str(sample)], env=env, stdout=subprocess.DEVNULL, check=True)
+              public = helper["pub_bytes"](pathlib.Path(str(key) + ".pub").read_text().strip())
+              helper["verify_attestation"](public, pathlib.Path(str(sample) + ".sig").read_text().strip(), sample.name)

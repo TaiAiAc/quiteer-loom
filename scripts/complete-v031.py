@@ -33,7 +33,19 @@ CLIENTS = {"darwin-aarch64-app": "Quiteer.Loom_aarch64.app.tar.gz",
 EXTRA = {"shadow-check-linux-x64.tar.gz", "shadow-check-macos-arm64.tar.gz",
          "shadow-check-macos-x64.tar.gz", "shadow-check-windows-x64.zip",
          "Quiteer.Loom_0.3.1_aarch64.dmg", "Quiteer.Loom_0.3.1_x64.dmg", "latest.json"}
-CLI = ["npx", "--yes", "--package=@tauri-apps/cli@2.13.0", "--", "tauri", "signer"]
+def signer_command():
+    if os.name == "nt":
+        # Use Node directly; npx on Windows is a shell shim and paths can contain spaces.
+        node = shutil.which("node.exe")
+        shim = shutil.which("npx.cmd")
+        roots = [Path(exe).parent for exe in (shim, node) if exe]
+        entry = next((candidate for root in roots
+                      if (candidate := root / "node_modules/npm/bin/npx-cli.js").is_file()), None)
+        require(node and entry, "请安装带 npm 的 Node.js LTS，再重新打开 PowerShell。")
+        prefix = [node, str(entry)]
+    else:
+        prefix = ["npx"]
+    return [*prefix, "--yes", "--package=@tauri-apps/cli@2.13.0", "--", "tauri", "signer"]
 
 def require(ok, message):
     if not ok:
@@ -90,7 +102,7 @@ def configure(args):
             vault.mkdir(mode=0o700, exist_ok=True)
             require(not vault.is_symlink() and not key.exists() and not pub.exists(), "请检查本地密钥目录。")
             print("请为私钥选定口令并妥善保存。", flush=True)
-            subprocess.run([*CLI, "generate", "-w", str(key)], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([*signer_command(), "generate", "-w", str(key)], check=True, stdout=subprocess.DEVNULL)
             print("请离线备份密钥文件和口令。密钥保存在", key)
         else:
             key = Path(choice).expanduser()
@@ -111,7 +123,7 @@ def configure(args):
             sample.write_bytes(b"Quiteer Loom release signing check")
             env = dict(os.environ, TAURI_SIGNING_PRIVATE_KEY_PATH=str(key.resolve()), TAURI_SIGNING_PRIVATE_KEY_PASSWORD=password)
             env.pop("TAURI_SIGNING_PRIVATE_KEY", None)
-            subprocess.run([*CLI, "sign", "--app-version", "0.3.1", str(sample)], env=env, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([*signer_command(), "sign", "--app-version", "0.3.1", str(sample)], env=env, check=True, stdout=subprocess.DEVNULL)
             sig = base64.b64decode(Path(str(sample) + ".sig").read_text()).splitlines()
             require(base64.b64decode(sig[1])[2:10] == expected[2:10], "本地私钥与发布公钥不匹配。")
         gh(["secret","set",KEY,"--repo",REPO], key.read_bytes())
@@ -163,7 +175,7 @@ def main():
     parser.add_argument("--pub", type=Path, help="已有的 Tauri 公钥文件")
     args = parser.parse_args()
     os.umask(0o077)
-    require(all(shutil.which(x) for x in ("gh", "npx")), "请先安装 gh 和 Node/npm。")
+    require(all(shutil.which(x) for x in ("gh", "node")), "请先安装 gh 和 Node/npm。")
     current = release()
     if not current["draft"]:
         require(api("releases/latest")["id"] == DRAFT, "v0.3.1 已公开，但不是 Latest。")
