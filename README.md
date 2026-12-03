@@ -18,7 +18,7 @@ Quiteer Loom 把本地项目的诊断、待办和工作区工具接给你已经�
 | --- | --- |
 | 了解陌生仓库，评估修改范围 | 在项目根目录运行 `shadow-check context`。用 `shadow-check map --focus src` 找模块，用 `shadow-check impact <文件>` 查反向引用。 |
 | 验证刚改的文件 | 运行 `shadow-check <文件> --fresh --strict`。桌面的诊断页可以查看引擎状态、文件和行号。 |
-| 把飞书表格交给助手 | 在「插件与任务包」绑定飞书并登记表格链接。用 `shadow-check sources` 查看别名，`shadow-check pull <别名>` 拉取记录，桌面可查看本次归档。[飞书与任务包工作流](./apps/docs/guide/harness-workflow.md) |
+| 把飞书表格交给助手 | 在「资料源 → 飞书」绑定飞书并登记表格链接。用 `shadow-check sources` 查看别名，`shadow-check pull <别名>` 拉取记录，桌面可查看本次归档。[飞书与任务包工作流](./apps/docs/guide/harness-workflow.md) |
 | 多个会话同时改一个仓库 | 接入文件锁 Hook，或用 `shadow-check overlaps` 查看 worktree 中重叠的改动。大改前可运行 `shadow-check snapshot before-refactor` 创建恢复点。 |
 
 工作区按本地项目路径隔离。派生配置和任务包保存在项目源码树之外。Git 快照使用仓库的独立引用 `refs/quiteer-snapshots/*`。AI 客户端的接入配置位于用户目录。[工作区与存储说明](./apps/docs/guide/architecture.md)
