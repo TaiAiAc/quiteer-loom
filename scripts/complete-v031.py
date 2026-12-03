@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""从维护者的电脑配置签名，并仅在官方 v0.3.1 验证通过后发布。需 Python 3.9+、gh、Node/npm。"""
+"""从维护者的电脑配置签名，并仅在官方 v0.3.1 验证通过后发布。需 Python 3.9+、gh、Node.js；非 Windows 平台还需要 npm。"""
 import argparse
+import atexit
 import base64
+import functools
 import getpass
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
+import zipfile
 
 REPO = "TaiAiAc/quiteer-loom"
 BASE = f"repos/{REPO}/"
@@ -33,19 +39,39 @@ CLIENTS = {"darwin-aarch64-app": "Quiteer.Loom_aarch64.app.tar.gz",
 EXTRA = {"shadow-check-linux-x64.tar.gz", "shadow-check-macos-arm64.tar.gz",
          "shadow-check-macos-x64.tar.gz", "shadow-check-windows-x64.zip",
          "Quiteer.Loom_0.3.1_aarch64.dmg", "Quiteer.Loom_0.3.1_x64.dmg", "latest.json"}
+# SHA-256 digests published with Tauri's official tauri-cli-v2.13.0 assets.
+WINDOWS_SIGNERS = {
+    "AMD64": ("x86_64", "bc23ef46bd4fa12d8492a7b47c671b3da91aaff1599d127a39782d6fbd87d154"),
+    "ARM64": ("aarch64", "ef6f7ff4f6ebb97a70168318f50211d1d01b28741290f2a5ffc86cb671ee0174"),
+}
+
+@functools.lru_cache(maxsize=1)
 def signer_command():
-    if os.name == "nt":
-        # Use Node directly; npx on Windows is a shell shim and paths can contain spaces.
-        node = shutil.which("node.exe")
-        shim = shutil.which("npx.cmd")
-        roots = [Path(exe).parent for exe in (shim, node) if exe]
-        entry = next((candidate for root in roots
-                      if (candidate := root / "node_modules/npm/bin/npx-cli.js").is_file()), None)
-        require(node and entry, "请安装带 npm 的 Node.js LTS，再重新打开 PowerShell。")
-        prefix = [node, str(entry)]
-    else:
-        prefix = ["npx"]
-    return [*prefix, "--yes", "--package=@tauri-apps/cli@2.13.0", "--", "tauri", "signer"]
+    if os.name != "nt":
+        return ["npx", "--yes", "--package=@tauri-apps/cli@2.13.0", "--", "tauri", "signer"]
+    machine = platform.machine().upper()
+    machine = {"X86_64": "AMD64", "AARCH64": "ARM64"}.get(machine, machine)
+    if machine not in WINDOWS_SIGNERS:
+        npx = shutil.which("npx.cmd")
+        require(npx, "此 Windows 架构需要 Node.js 随附的 npm。")
+        entry = next((p for exe in (npx, shutil.which("node.exe")) if exe
+                      if (p := Path(exe).parent / "node_modules/npm/bin/npx-cli.js").is_file()), None)
+        require(entry is not None, "此 Windows 架构需要完整的 Node.js 和 npm。")
+        return ["node", str(entry), "--yes", "--package=@tauri-apps/cli@2.13.0", "--", "tauri", "signer"]
+    arch, expected = WINDOWS_SIGNERS[machine]
+    name = f"cargo-tauri-{arch}-pc-windows-msvc.zip"
+    url = "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/" + name
+    print("正在下载并校验 Tauri 官方 Windows 签名工具…", flush=True)
+    with urllib.request.urlopen(url, timeout=90) as response:
+        archive = response.read(16 * 1024 * 1024)
+    require(hashlib.sha256(archive).hexdigest() == expected, "签名工具校验失败，请重新运行。")
+    tmp = tempfile.TemporaryDirectory(prefix="quiteer-tauri-signer-")
+    atexit.register(tmp.cleanup)
+    exe = Path(tmp.name) / "cargo-tauri.exe"
+    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+        with bundle.open("cargo-tauri.exe") as source, exe.open("xb") as dest:
+            shutil.copyfileobj(source, dest)
+    return [str(exe), "signer"]
 
 def require(ok, message):
     if not ok:
@@ -101,8 +127,11 @@ def configure(args):
         if choice == "NEW":
             vault.mkdir(mode=0o700, exist_ok=True)
             require(not vault.is_symlink() and not key.exists() and not pub.exists(), "请检查本地密钥目录。")
-            print("请为私钥选定口令并妥善保存。", flush=True)
-            subprocess.run([*signer_command(), "generate", "-w", str(key)], check=True, stdout=subprocess.DEVNULL)
+            signer = signer_command()
+            print("请为私钥选定口令并妥善保存。输入口令时屏幕不会显示字符。", flush=True)
+            env = dict(os.environ)
+            env.pop("CI", None)
+            subprocess.run([*signer, "generate", "-w", str(key)], env=env, check=True)
             print("请离线备份密钥文件和口令。密钥保存在", key)
         else:
             key = Path(choice).expanduser()
@@ -175,7 +204,7 @@ def main():
     parser.add_argument("--pub", type=Path, help="已有的 Tauri 公钥文件")
     args = parser.parse_args()
     os.umask(0o077)
-    require(all(shutil.which(x) for x in ("gh", "node")), "请先安装 gh 和 Node/npm。")
+    require(all(shutil.which(x) for x in ("gh", "node")), "请先安装 gh 和 Node.js。")
     current = release()
     if not current["draft"]:
         require(api("releases/latest")["id"] == DRAFT, "v0.3.1 已公开，但不是 Latest。")

@@ -21,7 +21,16 @@ jobs:
         run: |
           import os, pathlib, runpy, subprocess, tempfile
           helper = runpy.run_path("scripts/complete-v031.py")
+          # Reproduce the reported setup: node.exe exists but no npm/npx files are on PATH.
+          import shutil
+          node_home = tempfile.TemporaryDirectory(prefix="Node without npm ")
+          node = pathlib.Path(node_home.name) / "node.exe"
+          shutil.copy2(shutil.which("node.exe"), node)
+          os.environ["PATH"] = str(node.parent) + os.pathsep + str(pathlib.Path(os.environ["SYSTEMROOT"]) / "System32")
+          assert shutil.which("node.exe") and not shutil.which("npx.cmd")
           signer = helper["signer_command"]()
+          assert pathlib.Path(signer[0]).name == "cargo-tauri.exe"
+          assert helper["signer_command"]() == signer
           with tempfile.TemporaryDirectory(prefix="Loom Windows QA ") as directory:
               key = pathlib.Path(directory) / "sample.key"
               sample = key.parent / "sample file.exe"
