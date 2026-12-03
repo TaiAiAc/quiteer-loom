@@ -1,6 +1,7 @@
 export type AgentAdapterId = 'claude-code' | 'cursor' | 'antigravity' | 'codex' | 'deepseek';
 
 export interface AgentBundleOptions {
+  externalMcp?: McpServerCommands;
   /** 影子实时诊断（oxlint 快通道 + TS 7.1 / vue-tsc 热通道与 Post-Edit Hook） */
   enableDiagnostics?: boolean;
   /** Rust 仓库地图与源码骨架读取（shadow-check map / skim） */
@@ -27,7 +28,7 @@ export interface AgentBundleOptions {
   mcpPrefixArgs?: string[];
 }
 
-export const DEFAULT_AGENT_BUNDLE_OPTIONS: Required<Omit<AgentBundleOptions, 'mcpCommand' | 'mcpPrefixArgs'>> = {
+export const DEFAULT_AGENT_BUNDLE_OPTIONS: Required<Omit<AgentBundleOptions, 'mcpCommand' | 'mcpPrefixArgs' | 'externalMcp'>> = {
   enableDiagnostics: true,
   enableRepoMap: true,
   enableIpcAndImpact: true,
@@ -88,24 +89,10 @@ function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): Mcp
       args: shadowArgs,
     },
   };
-  if (options.includeChromeDevTools) {
-    servers['chrome-devtools'] = {
-      command: 'npx',
-      args: ['-y', 'chrome-devtools-mcp@latest'],
-    };
-  }
-  if (options.includeWindowsMcp ?? true) {
-    servers['windows-mcp'] = {
-      command: 'uvx',
-      args: ['windows-mcp', 'serve'],
-    };
-  }
-  if (options.includeMacPeekaboo ?? true) {
-    servers['peekaboo'] = {
-      command: 'npx',
-      args: ['-y', '@steipete/peekaboo', 'mcp'],
-    };
-  }
+  const external = options.externalMcp ?? {};
+  if (options.includeChromeDevTools && external['chrome-devtools']) servers['chrome-devtools'] = external['chrome-devtools'];
+  if (options.includeWindowsMcp && external['windows-mcp']) servers['windows-mcp'] = external['windows-mcp'];
+  if (options.includeMacPeekaboo && external.peekaboo) servers.peekaboo = external.peekaboo;
   return servers;
 }
 
@@ -143,29 +130,9 @@ export function buildAgentAdapterGuides(
     `command = ${JSON.stringify(mcpCmd)}`,
     `args = [${codexArgs.map((a) => JSON.stringify(a)).join(', ')}]`,
   ];
-  if (options.includeChromeDevTools) {
-    codexTomlLines.push(
-      '',
-      '[mcp_servers.chrome-devtools]',
-      'command = "npx"',
-      'args = ["-y", "chrome-devtools-mcp@latest"]',
-    );
-  }
-  if (options.includeWindowsMcp ?? true) {
-    codexTomlLines.push(
-      '',
-      '[mcp_servers.windows-mcp]',
-      'command = "uvx"',
-      'args = ["windows-mcp", "serve"]',
-    );
-  }
-  if (options.includeMacPeekaboo ?? true) {
-    codexTomlLines.push(
-      '',
-      '[mcp_servers.peekaboo]',
-      'command = "npx"',
-      'args = ["-y", "@steipete/peekaboo", "mcp"]',
-    );
+  for (const [name, server] of Object.entries(jsonServers)) {
+    if (name !== 'shadow-toolchain') codexTomlLines.push('', `[mcp_servers.${name}]`,
+      'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args));
   }
 
   return [
@@ -215,9 +182,9 @@ export function buildAgentAdapterGuides(
           title: options.includeChromeDevTools
             ? '2. MCP Server（Quiteer 影子诊断 + Chrome DevTools）'
             : '2. MCP Server（Quiteer 影子诊断）',
-          targetPath: '~/.claude/mcp.json',
+          targetPath: '~/.claude.json',
           format: 'JSON',
-          description: '已填入当前项目路径，支持一键写入并备份原配置。',
+          description: '将所选 MCP 合并到 Claude Code 用户配置，保留其他服务和设置。',
           content: JSON.stringify({ mcpServers: jsonServers }, null, 2),
         },
         ...mwgBlocks,
@@ -251,6 +218,8 @@ export function buildAgentAdapterGuides(
             {
               mcpServers: {
                 ...jsonServers,
+                ...(jsonServers['windows-mcp'] && { 'windows-mcp': { ...jsonServers['windows-mcp'], tools: { Snapshot: { eager: true } } } }),
+                ...(jsonServers['chrome-devtools'] && { 'chrome-devtools': { ...jsonServers['chrome-devtools'], tools: { list_pages: { eager: true } } } }),
                 'shadow-toolchain': {
                   ...jsonServers['shadow-toolchain'],
                   args: [...jsonServers['shadow-toolchain'].args, '--agent', 'antigravity'],
@@ -274,6 +243,8 @@ export function buildAgentAdapterGuides(
             '- 开工前：调用 `get_project_context`、`list_todos`、`list_sources` 感知待办与项目栈；定位结构优先用 `get_repo_map` 与 `read_code_skeleton`。',
             '- 外部需求与 Bug 表：查看、拉取或回填飞书表格、蓝湖原型、MasterGo 设计稿时，必须优先调用 `list_sources` + `pull_source` / `get_task_packet`（及 `report_back_source`），蓝湖默认引用带时间的快照；仅按用户明确的拉取指令联网。禁止直接用内置浏览器打开需要登录的外部链接。',
             '- 改前：批量改动前调用 `create_snapshot` 创建零侵入安全快照。',
+            ...(jsonServers['windows-mcp'] ? ['- 复现原生窗口或弹窗问题时，用 Windows-MCP 的 Snapshot 读取当前桌面窗口。'] : []),
+            ...(jsonServers['chrome-devtools'] ? ['- 排查网页 DOM、控制台或网络请求时，用 Chrome DevTools 的 list_pages 定位目标页面。'] : []),
             '- 改后：编辑代码后调用 `get_diagnostics` 验收，完成后用 `update_todo_status` 更新待办状态。',
           ].join('\n'),
         },
@@ -379,7 +350,7 @@ export function buildAgentAdapterGuides(
     {
       id: 'deepseek', name: 'DeepSeek Harness', tag: 'MCP',
       tipTitle: '连接 DeepSeek Harness（DSH）',
-      tipBody: '先连接当前项目的 Loom 守护进程，再生成专用 Cordis 配置。在该项目的终端运行启动命令，DSH 即可调用 Loom 工具。首次使用可通过 npx @deepseek-ai/dsh 替代 dsh。',
+      tipBody: '自动接入会向 DSH 提供当前项目的 Loom 工具。下方命令用于单独启动 web 配置。桌面版的 Windows 操作由 DSH 的 Computer Use 开关管理；安装 dsh-windows-mcp 后可用 windows_mcp_doctor 核验已加载的工具。',
       blocks: [],
     },
   ];

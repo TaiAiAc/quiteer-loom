@@ -771,6 +771,7 @@ export async function removeWorkspaceTodoItem(projectRoot: string, id: string): 
 
 
 export interface RuntimePrereqs {
+  externalMcp?: Record<string, { command: string; args: string[] }>;
   node: boolean;
   npx: boolean;
   uvx: boolean;

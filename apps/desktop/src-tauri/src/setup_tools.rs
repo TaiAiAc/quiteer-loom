@@ -114,16 +114,52 @@ pub fn write_agent_config_with_backup(
     content: &str,
     project_root: &str,
 ) -> Result<String, String> {
-    let full_path = expand_target_path(target_path, project_root);
+    let claude_user = target_path == "~/.claude.json";
+    let full_path = if claude_user {
+        env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(home_dir).join(".claude.json")
+    } else { expand_target_path(target_path, project_root) };
     if let Some(parent) = full_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
     }
 
+    let before = if claude_user {
+        match fs::read_to_string(&full_path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        }
+    } else { None };
+    let merged;
+    let content = if let Some(original) = before.as_deref() {
+        let read_json = |text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| e.to_string());
+        let mut current = read_json(original)?;
+        let incoming = read_json(content)?;
+        let servers = current.as_object_mut().ok_or("Claude 用户配置必须是 JSON 对象")?
+            .entry("mcpServers").or_insert_with(|| serde_json::json!({})).as_object_mut()
+            .ok_or("Claude mcpServers 必须是 JSON 对象")?;
+        servers.extend(incoming["mcpServers"].as_object().ok_or("缺少 mcpServers")?.clone());
+        merged = serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?;
+        &merged
+    } else { content };
     let backup_path = shadow_core::backup::backup_existing(&full_path)
         .map_err(|e| format!("创建备份失败: {e}"))?
         .map(|bak| bak.to_string_lossy().into_owned());
 
-    fs::write(&full_path, content).map_err(|e| format!("写入配置文件失败: {}", e))?;
+    if claude_user {
+        let mut pending = tempfile::NamedTempFile::new_in(full_path.parent().ok_or("Claude 配置目录无效")?)
+            .map_err(|e| e.to_string())?;
+        pending.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+        if before.is_none() {
+            pending.persist_noclobber(&full_path).map_err(|e| e.to_string())?;
+        } else {
+            if fs::read_to_string(&full_path).map_err(|e| e.to_string())?.as_str() != before.as_deref().unwrap_or("") {
+                return Err("Claude 配置刚被更新，请重试。".into());
+            }
+            pending.persist(&full_path).map_err(|e| e.to_string())?;
+        }
+    } else {
+        fs::write(&full_path, content).map_err(|e| format!("写入配置文件失败: {}", e))?;
+    }
 
     let backup_json = match backup_path {
         Some(p) => escape_json_string(&p),
@@ -201,6 +237,9 @@ pub fn detect_runtime_prereqs() -> String {
     let has_node = node_path.is_some();
     let has_npx = resolve_executable("npx").is_some();
     let has_uvx = resolve_executable("uvx").is_some();
+    let external = run_toolchain_args("external-mcp", &[], None, None)
+        .ok().filter(|json| matches!(shadow_core::json::parse_json(json), Ok(shadow_core::json::JsonValue::Object(_))))
+        .unwrap_or_else(|| "{}".to_string());
     let has_bundled_sidecar = env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("shadow-check").exists() || d.join("shadow-check.exe").exists()))
@@ -219,8 +258,8 @@ pub fn detect_runtime_prereqs() -> String {
         .map(|p| escape_json_string(&p))
         .unwrap_or_else(|| "null".to_string());
     format!(
-        r#"{{"node":{},"npx":{},"uvx":{},"bundledSidecar":{},"mcpCommand":{},"mcpServerPath":{}}}"#,
-        has_node, has_npx, has_uvx, has_bundled_sidecar, mcp_cmd_json, mcp_srv_json
+        r#"{{"node":{},"npx":{},"uvx":{},"bundledSidecar":{},"mcpCommand":{},"mcpServerPath":{},"externalMcp":{}}}"#,
+        has_node, has_npx, has_uvx, has_bundled_sidecar, mcp_cmd_json, mcp_srv_json, external
     )
 }
 
