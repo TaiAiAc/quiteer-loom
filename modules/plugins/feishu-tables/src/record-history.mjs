@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { traceOperation } from '../../../toolchain/runtime/operation-history.mjs';
-import { createTableRequest, tableOperation } from './feishu-client.mjs';
+import { beginOperation, traceOperation } from '../../../toolchain/runtime/operation-history.mjs';
+import { createTableRequest, readTable, resolveTable, tableOperation } from './feishu-client.mjs';
 
 const labels = { create: '新增飞书记录', update: '修改飞书记录', delete: '删除飞书记录' };
 function historyUrl(raw) {
@@ -12,6 +12,20 @@ function historyUrl(raw) {
 }
 function writable(field, value) {
   return field.type !== 'readonly' && !(field.type === 'cell' && value !== null && typeof value === 'object');
+}
+function recordSnapshot(table, address, recordId, keys, row) {
+  const fields = table.fields.filter(f => keys.includes(f.key) && writable(f, row?.values[f.key]));
+  return {
+    url: address, tableId: table.id, sourceKey: table.sourceKey, kind: table.kind, recordId, undo: null,
+    previous: Object.fromEntries(fields.map(f => [f.key, row?.values[f.key] ?? (table.kind === 'sheets' ? '' : null)])),
+    skipped: keys.length - fields.length, fields: fields.map(f => [f.key, f.type]),
+  };
+}
+function observeWrite(remote, action, fields, observed) {
+  if (observed && remote.fields.every(([key]) => isDeepStrictEqual(observed.values[key] ?? null, fields[key] ?? null))) {
+    remote.undo = action === 'create' ? 'delete' : remote.fields.length ? 'update' : null;
+    remote.after = observed;
+  }
 }
 export async function writeTrackedRecord(ctx, url, action, input, options = {}) {
   let attemptedWrite = false;
@@ -26,17 +40,14 @@ export async function writeTrackedRecord(ctx, url, action, input, options = {}) 
     if (input.tableId && input.tableId !== table.id) throw new Error('工作表已变更，请刷新后重试。');
     if (options.expected) checkCurrentRow(options.expected, table.rows.find(item => item.id === options.expected.recordId));
     const keys = action === 'delete' ? Object.keys(row.values) : Object.keys(input.fields || {});
-    const fields = table.fields.filter(f => keys.includes(f.key) && writable(f, row?.values[f.key]));
-    const previous = Object.fromEntries(fields.map(f => [f.key, row?.values[f.key] ?? (table.kind === 'sheets' ? '' : null)]));
-    const remote = { url: pinnedAddress.href, tableId: table.id, sourceKey: table.sourceKey, kind: table.kind, previous,
-      skipped: keys.length - fields.length, fields: fields.map(f => [f.key, f.type]), recordId: input.id, undo: null };
+    const remote = recordSnapshot(table, pinnedAddress.href, input.id, keys, row);
     checkpoint(remote);
     const writeRequest = (method, ...args) => {
       if (method !== 'GET') attemptedWrite = true;
       return request(method, ...args);
     };
     const result = await tableOperation(writeRequest, pinnedAddress.href, action, { ...input, tableId: table.id });
-    if (action === 'delete') remote.undo = fields.length ? 'create' : null;
+    if (action === 'delete') remote.undo = remote.fields.length ? 'create' : null;
     else {
       const apiId = result?.record?.record_id ?? /![A-Z]+(\d+)/.exec(result?.updates?.updatedRange || '')?.[1];
       remote.recordId = input.id || apiId;
@@ -45,10 +56,7 @@ export async function writeTrackedRecord(ctx, url, action, input, options = {}) 
         let observed;
         try { observed = (await tableOperation(request, pinnedAddress.href)).rows.find(item => item.id === remote.recordId); }
         catch { /* The remote write succeeded. A failed read-back must not replay it. */ }
-        if (observed && fields.every(f => isDeepStrictEqual(observed.values[f.key] ?? null, input.fields[f.key] ?? null))) {
-          remote.undo = action === 'create' ? 'delete' : fields.length ? 'update' : null;
-          remote.after = observed;
-        }
+        observeWrite(remote, action, input.fields, observed);
       }
     }
     checkpoint(remote);
@@ -57,6 +65,46 @@ export async function writeTrackedRecord(ctx, url, action, input, options = {}) 
     if (!attemptedWrite) error.beforeWrite = true;
     throw error;
   });
+}
+export async function writeReportBatch(ctx, url, records, request) {
+  request ??= await createTableRequest();
+  const address = new URL(historyUrl(url));
+  const table = await resolveTable(request, address.href);
+  if (table.kind !== 'bitable') throw new Error('批量回填需要飞书多维表格链接。');
+  address.searchParams.set('table', table.id);
+  const before = await readTable(request, table);
+  const rows = new Map(before.rows.map(row => [row.id, row]));
+  const pending = new Map();
+  const missing = [];
+  let submitted = false;
+  try {
+    for (const { record_id: id, fields } of records) {
+      const row = rows.get(id);
+      if (!row) throw new Error(`未找到飞书记录 ${id}。`);
+      const remote = recordSnapshot(before, address.href, id, Object.keys(fields), row);
+      const operation = beginOperation(ctx, '回填飞书记录', id);
+      pending.set(id, { operation, remote });
+      operation.checkpoint(remote);
+    }
+    submitted = true;
+    const result = await request('POST', `${table.api}/records/batch_update`, { body: { records } });
+    const receipts = new Map((result?.records ?? []).map(record => [record.record_id, record]));
+    for (const { record_id: id, fields } of records) {
+      const receipt = receipts.get(id);
+      if (!receipt) { missing.push(id); continue; }
+      const { operation, remote } = pending.get(id);
+      observeWrite(remote, 'update', fields, { id, values: receipt.fields ?? {} });
+      operation.checkpoint(remote);
+      operation.finish('success');
+      pending.delete(id);
+    }
+    if (missing.length) throw new Error('飞书回执缺少记录 ' + missing.join(', '));
+    return records.map(record => record.record_id);
+  } catch (error) {
+    for (const { operation } of pending.values()) operation.finish('failed');
+    if (submitted) throw new Error(`${error.message}。请先核对原表再重试。`, { cause: error });
+    throw error;
+  }
 }
 function checkCurrentRow(remote, row) {
   if (remote.undo !== 'create') {

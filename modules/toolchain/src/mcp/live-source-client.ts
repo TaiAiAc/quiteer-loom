@@ -4,12 +4,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { AgentCaller, DaemonHealthResult } from '@shadow/protocol';
 import { IpcClient, IpcMethodNotFound } from '../ipc/client.js';
-import { listConfiguredSources, selectLiveSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
+import { listConfiguredSources, selectLiveSource, SOURCE_PLUGIN_TIMEOUT_MS, type ConfiguredDataSource } from '../tools/sources-registry.js';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentTaskVersion } from '../tools/task-packet.js';
 
 type Query = { query: string; question?: string; taskLookup?: boolean; feishuOnly?: boolean; caller: AgentCaller };
-const pullTimeout = 305_000;
+export const SOURCE_IPC_TIMEOUT_MS = SOURCE_PLUGIN_TIMEOUT_MS + 5_000;
 
 export async function daemonPath(health: DaemonHealthResult): Promise<string | undefined> {
   if (health.runtimePath) return health.runtimePath;
@@ -45,7 +45,7 @@ export async function readLiveWithDaemon(client: IpcClient, workspace: ShadowWor
   let health = connectedHealth?.ipcMethods?.includes('read_live_source') ? connectedHealth : await client.health();
   const sources = listConfiguredSources(workspace);
   if (sources.some(s => s.kind === 'lanhu') && selectLiveSource(sources, params.query, params).kind === 'lanhu') {
-    try { return await client.call('read_lanhu_snapshot', params, pullTimeout); }
+    try { return await client.call('read_lanhu_snapshot', params, SOURCE_IPC_TIMEOUT_MS); }
     catch (error) {
       if (!(error instanceof IpcMethodNotFound)) throw error;
       throw new Error('旧守护进程不支持蓝湖主动拉取间隔。' + await upgradeHint(health));
@@ -53,7 +53,7 @@ export async function readLiveWithDaemon(client: IpcClient, workspace: ShadowWor
   }
   if (!health.ipcMethods || health.ipcMethods.includes('read_live_source')) {
     try {
-      return await client.call('read_live_source', params, pullTimeout);
+      return await client.call('read_live_source', params, SOURCE_IPC_TIMEOUT_MS);
     } catch (error) {
       if (!(error instanceof IpcMethodNotFound)) throw error;
       health = await client.health();
@@ -72,7 +72,7 @@ export async function readLiveWithDaemon(client: IpcClient, workspace: ShadowWor
       source?: ConfiguredDataSource;
       pluginStdout?: string;
       packet?: { taskId: string; version: number; compactText: string } | null;
-    }>('pull_source', { query: source.alias, caller: params.caller }, pullTimeout);
+    }>('pull_source', { query: source.alias, caller: params.caller }, SOURCE_IPC_TIMEOUT_MS);
     // v0.3.0 returns the child process's per-call receipt and separately reads the latest
     // packet. A concurrent pull can move that pointer: only return the matching revision.
     const packet = result.packet;

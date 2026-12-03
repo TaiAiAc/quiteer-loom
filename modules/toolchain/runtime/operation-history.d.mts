@@ -2,6 +2,10 @@ export interface HistoryContext { project: string; cache: string }
 export type DocumentKind = 'workspaces' | 'preferences' | 'todos' | 'sources';
 export function projectContext(project?: string, cache?: string): HistoryContext;
 export function currentHistoryCaller(): string;
+export function beginOperation(ctx: HistoryContext, action: string, target: string, parent?: string): {
+  checkpoint(remote: unknown): void;
+  finish(status: 'success' | 'failed'): void;
+};
 export function asHistoryCaller<T>(caller: string, run: () => T): T;
 export function traceOperation<T>(ctx: HistoryContext, action: string, target: string, run: () => T | Promise<T>): Promise<T>;
 export function readDocument(ctx: HistoryContext, kind: DocumentKind): unknown;

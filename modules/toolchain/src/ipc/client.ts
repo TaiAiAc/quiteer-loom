@@ -52,7 +52,8 @@ export class IpcClient {
       };
 
       const timer = setTimeout(() => {
-        finish(() => reject(new Error(`IPC request '${method}' timed out after ${timeoutMs}ms`)));
+        const hint = method === 'report_back_source' ? '。回填结果未知，请先核对原表再重试。' : '';
+        finish(() => reject(new Error(`IPC request '${method}' timed out after ${timeoutMs}ms${hint}`)));
       }, timeoutMs);
 
       socket.on('connect', () => {

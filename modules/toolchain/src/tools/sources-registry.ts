@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { z } from 'zod';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
@@ -14,6 +15,7 @@ import { documentUrl, relevance } from './document-reader.js';
 import { documentSession, readSourceDocument, type LoginAction } from './document-session.js';
 
 const execFileAsync = promisify(execFile);
+export const SOURCE_PLUGIN_TIMEOUT_MS = 300_000;
 
 export type ExternalSourceKind = 'feishu-table' | 'mastergo' | 'lanhu' | 'custom' | 'api-doc' | 'scenario';
 
@@ -262,7 +264,7 @@ async function pullPlugin(workspace: ShadowWorkspace, matched: ConfiguredDataSou
       '--title',
       matched.label,
     ],
-    { timeout: 300_000, windowsHide: true, env: { ...process.env, QUITEER_PULL_REQUEST_ID: requestId, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } },
+    { timeout: SOURCE_PLUGIN_TIMEOUT_MS, windowsHide: true, env: { ...process.env, QUITEER_PULL_REQUEST_ID: requestId, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } },
   );
 
   let revision: number | undefined;
@@ -290,14 +292,19 @@ async function pullPlugin(workspace: ShadowWorkspace, matched: ConfiguredDataSou
 }
 
 
-export interface ReportBackInput {
-  query: string;
-  recordId: string;
-  status?: string;
-  note?: string;
-  statusField?: string;
-  noteField?: string;
-}
+const reportRecord = z.object({
+  recordId: z.string().min(1).describe('Target record_id from the pulled task packet.'),
+  status: z.string().optional().describe('New status value, e.g. 复测.'),
+  note: z.string().optional().describe('Short fix summary or remarks.'),
+});
+export const reportBackParams = z.object({
+  query: z.string().trim().min(1).describe('Configured source alias or keyword.'),
+  ...reportRecord.partial().shape,
+  records: z.array(reportRecord).min(1).max(500).optional().describe('Bitable batch. Supply records instead of top-level recordId, status and note.'),
+  statusField: z.string().optional().describe('Status column name (default: 状态).'),
+  noteField: z.string().optional().describe('Note column name (default: 备注).'),
+});
+export type ReportBackInput = z.infer<typeof reportBackParams>;
 
 /**
  * 供 Codex / 反重力在修复完成后通过预配置数据源回填外部表格状态与备注（全程凭据隔离 + 驾驶舱留痕）
@@ -306,6 +313,13 @@ export async function reportBackConfiguredSource(
   workspace: ShadowWorkspace,
   input: ReportBackInput,
 ): Promise<{ source: ConfiguredDataSource; compactText: string }> {
+  const { records, recordId, status, note } = input;
+  if (records && [recordId, status, note].some(value => value !== undefined)) {
+    throw new Error('请单独使用 records 批量回填，或使用 recordId 单条回填。');
+  }
+  const updates = records ?? [input];
+  if (updates.some(row => !row.recordId || !(row.status || row.note))) throw new Error('每条回填需要 recordId 及 status 或 note。');
+  if (new Set(updates.map(row => row.recordId)).size !== updates.length) throw new Error('批量回填中存在重复的 recordId。');
   const sources = listConfiguredSources(workspace);
   const q = input.query.trim().toLowerCase();
   const matched =
@@ -326,17 +340,41 @@ export async function reportBackConfiguredSource(
   if (!pluginDir) throw new Error(`未找到外部插件 ${matched.pluginId}`);
   const manifestPath = path.join(pluginDir, 'plugin.json');
 
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { entry?: string };
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { entry?: string; capabilities?: { reportBackBatch?: boolean } };
+  if (records && !manifest.capabilities?.reportBackBatch) throw new Error('当前来源插件不支持批量回填。');
   const entryPath = path.resolve(pluginDir, manifest.entry || './src/cli.mjs');
 
-  const args = [entryPath, 'report-back', '--project', workspace.paths.projectRoot, '--url', matched.url, '--record-id', input.recordId];
-  if (input.status) args.push('--status', input.status);
-  if (input.note) args.push('--note', input.note);
+  const args = [entryPath, 'report-back', '--project', workspace.paths.projectRoot, '--url', matched.url];
+  if (records) args.push('--input', '-');
+  if (recordId) args.push('--record-id', recordId);
+  if (status) args.push('--status', status);
+  if (note) args.push('--note', note);
   if (input.statusField) args.push('--status-field', input.statusField);
   if (input.noteField) args.push('--note-field', input.noteField);
 
-  const { stdout } = await execFileAsync(process.execPath, args, { timeout: 300_000, windowsHide: true,
+  const execution = execFileAsync(process.execPath, args, { timeout: SOURCE_PLUGIN_TIMEOUT_MS, windowsHide: true,
     env: { ...process.env, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } });
+  if (records) {
+    execution.child.stdin?.on('error', () => {}); // Early plugin exit is reported by execFile.
+    execution.child.stdin?.end(JSON.stringify({ records }));
+  }
+  let stdout: string;
+  try {
+    ({ stdout } = await execution);
+  } catch (error) {
+    const failure = error as { killed?: boolean; stderr?: string; code?: string | number };
+    if (failure.killed) throw new Error('回填插件未在等待期限内返回。回填结果未知，请先核对原表再重试。', { cause: error });
+    // execFile's message also contains the full command, including the URL and note.
+    throw new Error(failure.stderr?.trim() || `回填插件执行失败（${failure.code ?? 'unknown'}）。请核对原表。`, { cause: error });
+  }
+  if (records) {
+    let ids: unknown;
+    try { ids = JSON.parse(stdout).recordIds; } catch { /* An old or interrupted plugin may not produce a receipt. */ }
+    const confirmed = new Set(Array.isArray(ids) ? ids : []);
+    const missing = records.filter(row => !confirmed.has(row.recordId));
+    if (missing.length) throw new Error('批量回填缺少回执，请先核对记录 ' + missing.map(row => row.recordId).join(', '));
+    return { source: matched, compactText: `OK: 已回填 ${records.length} 条记录 (${records.map(row => row.recordId).join(', ')})` };
+  }
   return {
     source: matched,
     compactText: stdout.trim() || `OK: reported back ${input.recordId} on ${matched.alias}`,

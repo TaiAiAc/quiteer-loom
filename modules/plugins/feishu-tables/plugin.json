@@ -17,6 +17,7 @@
     "pull": true,
     "materialize": true,
     "reportBack": true,
+    "reportBackBatch": true,
     "hasCustomView": true
   }
 }

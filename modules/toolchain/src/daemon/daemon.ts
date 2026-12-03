@@ -31,7 +31,7 @@ import { generateReleaseNotes } from '../tools/release-notes.js';
 import { acquireFileLocks, checkFileLockConflicts, formatLocksCompact, listActiveFileLocks, releaseFileLocks, scanBranchFileOverlaps } from '../tools/file-locks.js';
 import { closeDocumentLogins, type LoginAction } from '../tools/document-session.js';
 import { promptSource, sourceCatalog } from '../tools/source-awareness.js';
-import { deleteConfiguredSource, formatSourcesCompact, manageDocumentLogin, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
+import { deleteConfiguredSource, formatSourcesCompact, manageDocumentLogin, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, reportBackParams, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
 
@@ -529,36 +529,19 @@ export class ShadowToolchainDaemon {
 
     this.ipcServer.register('report_back_source', async (rawParams) => {
       const t0 = Date.now();
-      const params = (rawParams ?? {}) as {
-        query?: string;
-        recordId?: string;
-        status?: string;
-        note?: string;
-        statusField?: string;
-        noteField?: string;
-        caller?: AgentCaller;
-      };
-      if (!params.query || !params.recordId) {
-        throw new Error('Missing required params: query, recordId');
-      }
-      const res = await reportBackConfiguredSource(this.workspace, {
-        query: params.query,
-        recordId: params.recordId,
-        status: params.status,
-        note: params.note,
-        statusField: params.statusField,
-        noteField: params.noteField,
-      });
-      if (params.caller !== 'desktop') {
+      const params = reportBackParams.parse(rawParams);
+      const { caller } = rawParams as { caller?: AgentCaller };
+      const res = await reportBackConfiguredSource(this.workspace, params);
+      if (caller !== 'desktop') {
         const summary = this.store.summarize();
         this.telemetry.record({
-          caller: params.caller ?? 'hook-cli',
+          caller: caller ?? 'hook-cli',
           tool: 'report_back_source',
           durationMs: Date.now() - t0,
           errorCount: summary.errorCount,
           warningCount: summary.warningCount,
           compactTextLength: res.compactText.length,
-          note: `${res.source.alias} · ${params.recordId} -> ${params.status ?? 'updated'}`,
+          note: `${res.source.alias} · ${params.records ? params.records.length + ' 条记录' : params.recordId + ' -> ' + (params.status ?? 'updated')}`,
         });
       }
       return res;

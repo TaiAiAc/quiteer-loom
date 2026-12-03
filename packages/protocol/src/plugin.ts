@@ -24,6 +24,7 @@ export interface QuiteerPluginManifest {
     pull: boolean;
     materialize: boolean;
     reportBack?: boolean;
+    reportBackBatch?: boolean;
     hasCustomView?: boolean;
   };
 }
