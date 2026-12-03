@@ -9,6 +9,7 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
+import { readLanhuSnapshot, requestsLanhuPull } from './lanhu-policy.js';
 import { documentUrl, relevance } from './document-reader.js';
 import { documentSession, readSourceDocument, type LoginAction } from './document-session.js';
 
@@ -34,13 +35,14 @@ export interface ConfiguredDataSource {
 }
 
 export function isDocumentSource(source: ConfiguredDataSource): boolean {
-  return source.kind === 'api-doc' || source.kind === 'scenario';
+  return source.kind === 'api-doc' || source.kind === 'scenario' ||
+    (source.kind === 'lanhu' && source.pluginId === 'quiteer-plugin-lanhu' && !resolvePluginDir(source.pluginId));
 }
 
 export async function manageDocumentLogin(workspace: ShadowWorkspace, alias: string, action: LoginAction) {
   const source = listConfiguredSources(workspace).find(s => s.alias === alias);
   if (!source || !isDocumentSource(source)) throw new Error('请选择当前项目已登记的文档来源。');
-  return { compactText: await documentSession(workspace, source.url, action) };
+  return { compactText: await documentSession(workspace, source.url, action, source.kind === 'lanhu') };
 }
 
 export function resolveSource(sources: ConfiguredDataSource[], query: string): ConfiguredDataSource {
@@ -79,9 +81,9 @@ export function resolveSource(sources: ConfiguredDataSource[], query: string): C
   const kinds: [ExternalSourceKind, RegExp][] = [
     ['api-doc', /接口文档|接口|参数|要传什么|api-doc|\b(?:api|openapi|swagger)\b/i],
     ['scenario', /自定义场景|场景|scenario/i],
-    ['feishu-table', /飞书|feishu|多维表格|bug\s*表|缺陷表/i], ['lanhu', /蓝湖|lanhu|原型图|设计稿/i], ['mastergo', /mastergo|原型图|设计稿/i],
+    ['feishu-table', /飞书|feishu|多维表格|bug\s*表|缺陷表/i], ['lanhu', /蓝湖|lanhu|原型(?:图|文档)?|\bprd\b|设计稿/i], ['mastergo', /mastergo|原型图|设计稿/i],
   ];
-  const vendorQuery = /蓝湖|lanhu|mastergo/i.test(q) ? q.replace(/原型图|设计稿/g, '') : q;
+  const vendorQuery = /蓝湖|lanhu|mastergo/i.test(q) ? q.replace(/原型(?:图|文档)?|\bprd\b|设计稿/gi, '') : q;
   const hinted = kinds.filter(([, keyword]) => keyword.test(vendorQuery)).map(([kind]) => kind);
   const topic = q.replace(/接口文档|接口|参数|自定义场景|场景|api-doc|\b(?:api|openapi|swagger)\b|查一下|查询|需要|哪些|要传什么/gi, ' ').trim();
   const candidates = sources.map(source => {
@@ -167,7 +169,8 @@ export function formatSourcesCompact(sources: ConfiguredDataSource[]): string {
     return 'No pre-configured data sources for this project. Register links in the workspace first.';
   }
   const lines = ['# Registered project links · 每次相关提问都调用 pull_source（CLI: shadow-check pull），引用本次读取结果。'];
-  if (sources.some(isDocumentSource)) lines.push('For API or scenario questions use pull_source with the question or matching alias. Cite the returned section URL.');
+  if (sources.some(s => s.kind === 'lanhu')) lines.push('Lanhu: ordinary questions use the saved snapshot. Forward the original question unchanged; only explicitly requested pulls contact Lanhu.');
+  if (sources.some(s => s.kind === 'api-doc' || s.kind === 'scenario')) lines.push('For API or scenario questions use pull_source with the question or matching alias. Cite the returned section URL.');
   for (const s of sources) {
     lines.push(`- ${s.alias} [${s.kind}] (${s.releaseVersion}) — ${s.label}${s.purpose ? " · " + s.purpose : ""}`);
   }
@@ -198,20 +201,36 @@ export async function pullConfiguredSource(
   query: string,
   question?: string,
   live?: { feishuOnly?: boolean; taskLookup?: boolean },
+  refresh = false,
 ): Promise<{
   source: ConfiguredDataSource;
   packet: VersionedAgentTaskPacket | null;
+  nextPullAt?: number;
   pluginStdout: string;
   compactText: string;
 }> {
   const sources = listConfiguredSources(workspace);
   const matched = selectLiveSource(sources, query, live);
+  if (matched.kind === 'lanhu') {
+    const intent = question ?? (query === matched.alias || query === matched.taskId ? '' : query);
+    const explicit = !live?.taskLookup && (refresh || requestsLanhuPull(intent));
+    const result = await readLanhuSnapshot(workspace.paths.rootDir, matched.url, explicit, async started => {
+      if (isDocumentSource(matched)) return readSourceDocument(workspace, matched.url, question || query, true, started);
+      return (await pullPlugin(workspace, matched, true, started)).compactText;
+    });
+    return { source: matched, packet: null, pluginStdout: '', ...result };
+  }
   const verified = (body: string) => live ? '[本次读取 ' + new Date().toISOString() + ' · ' + matched.alias + ']\n' + body : body;
   if (isDocumentSource(matched)) {
     const compactText = await readSourceDocument(workspace, matched.url, question || query);
     return { source: matched, packet: null, pluginStdout: '', compactText: verified(compactText) };
   }
 
+  const result = await pullPlugin(workspace, matched, Boolean(live));
+  return { ...result, compactText: verified(result.compactText) };
+}
+
+async function pullPlugin(workspace: ShadowWorkspace, matched: ConfiguredDataSource, live: boolean, started?: () => void) {
   const pluginDir = resolvePluginDir(matched.pluginId);
   if (!pluginDir) {
     throw new Error(
@@ -226,6 +245,7 @@ export async function pullConfiguredSource(
 
   const previousVersion = live ? currentTaskVersion(workspace, taskId) : 0;
   const requestId = live ? randomUUID() : undefined;
+  started?.();
   const { stdout } = await execFileAsync(
     process.execPath,
     [
@@ -265,7 +285,7 @@ export async function pullConfiguredSource(
     source: matched,
     packet,
     pluginStdout: stdout.trim(),
-    compactText: verified(compactText),
+    compactText,
   };
 }
 

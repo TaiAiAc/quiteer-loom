@@ -837,15 +837,15 @@ export async function pullWorkspaceSource(projectRoot: string, alias: string): P
   }
 }
 
-export async function inspectWorkspaceDocument(projectRoot: string, alias: string, action: 'read' | 'start' | 'finish' | 'status' | 'forget'): Promise<string> {
+export async function inspectWorkspaceDocument(projectRoot: string, alias: string, action: 'read' | 'refresh' | 'start' | 'finish' | 'status' | 'forget'): Promise<{compactText: string; nextPullAt?: number}> {
   const { invoke } = await import('@tauri-apps/api/core');
-  const response = JSON.parse(action === 'read'
-    ? await invoke<string>('pull_workspace_source', { projectRoot, alias })
+  const response = JSON.parse(action === 'read' || action === 'refresh'
+    ? await invoke<string>('pull_workspace_source', { projectRoot, alias, refresh: action === 'refresh' })
     : await invoke<string>('workspace_document_login', { projectRoot, alias, action }));
   if (response.error || typeof response.result?.compactText !== 'string') {
     throw new Error(response.error?.message ?? '未收到文档读取结果');
   }
-  return response.result.compactText;
+  return response.result;
 }
 
 export async function queryWorkspaceSources(projectRoot: string): Promise<WorkspaceSourceItem[]> {

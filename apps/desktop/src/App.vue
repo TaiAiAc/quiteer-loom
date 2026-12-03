@@ -766,7 +766,7 @@ function handleUninstallSkill(skill: CuratedSkillEntry, installedName: string): 
 }
 
 const GOLDEN_RULES_TEMPLATE = `# Quiteer Loom 全局协作协议
-- 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。拉取失败时说明原因，历史包仅供人工查档。
+- 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。蓝湖普通提问读取快照，只有用户明确说拉取时才联网。拉取失败时说明原因，历史包仅供人工查档。
 - 待办队列：当用户询问「我还有待办不 / 还有什么待办 / 忘了什么 / 下一步做什么」或任务完成准备收尾时，必须优先调用 \`shadow-toolchain\` MCP 的 \`list_todos\` 工具读取 Quiteer Loom 待办队列并如实告知用户；完成后调用 \`update_todo\` 标记 \`done\`。
 - 查栈：开局优先跑 \`shadow-check context\`（或 \`get_project_context\`），少翻配置文件。
 - 防改崩：动公共模块前跑 \`shadow-check impact <file>\`；多文件重构前先 \`shadow-check snapshot\`。
@@ -2048,7 +2048,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               </template>
               <template #url="{ row: src }">
                 <div class="source-actions">
-                  <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario'" size="sm" variant="outline"
+                  <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario' || src.kind === 'lanhu'" size="sm" variant="outline"
                     @click="documentInspector = src">试读 / 登录</SButton>
                   <SButton v-if="src.kind === 'feishu-table' && selectedWorkspace" variant="outline" size="sm"
                     @click="recordEditor = { source: src, root: selectedWorkspace.path }">管理记录</SButton>
@@ -2087,9 +2087,9 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               <SInput id="source-url" v-model="sourceDraft.url" :disabled="sourceSaving"
                 :placeholder="sourceDraft.kind === 'feishu-table' ? '粘贴飞书表格的完整链接' : '粘贴完整链接'" />
             </div>
-            <div v-if="sourceDraft.kind === 'scenario' || sourceDraft.kind === 'api-doc'" class="source-form-field">
+            <div v-if="sourceDraft.kind === 'scenario' || sourceDraft.kind === 'api-doc' || sourceDraft.kind === 'lanhu'" class="source-form-field">
               <SLabel for="source-purpose">什么时候用它</SLabel>
-              <SInput id="source-purpose" v-model="sourceDraft.purpose" :disabled="sourceSaving" placeholder="例如：查询退款接口、参数和返回值" />
+              <SInput id="source-purpose" v-model="sourceDraft.purpose" :disabled="sourceSaving" placeholder="例如：退款流程、审核期限和页面规则" />
             </div>
             <div class="source-form-meta">
               <div class="source-form-field">

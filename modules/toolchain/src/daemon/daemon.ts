@@ -493,9 +493,9 @@ export class ShadowToolchainDaemon {
       return manageDocumentLogin(this.workspace, alias, action);
     });
 
-    const readLive = async (params: { query: string; question?: string; caller?: AgentCaller; feishuOnly?: boolean; taskLookup?: boolean }) => {
+    const readLive = async (params: { query: string; question?: string; caller?: AgentCaller; feishuOnly?: boolean; taskLookup?: boolean; refresh?: boolean }) => {
       const start = Date.now();
-      const result = await pullConfiguredSource(this.workspace, params.query, params.question, { feishuOnly: params.feishuOnly, taskLookup: params.taskLookup });
+      const result = await pullConfiguredSource(this.workspace, params.query, params.question, { feishuOnly: params.feishuOnly, taskLookup: params.taskLookup }, params.refresh === true);
       const summary = this.store.summarize();
       this.telemetry.record({ caller: params.caller ?? 'unknown', tool: 'pull_source', durationMs: Date.now() - start,
         errorCount: summary.errorCount, warningCount: summary.warningCount, note: result.source.alias,
@@ -503,6 +503,7 @@ export class ShadowToolchainDaemon {
       return { ...result, sourcePlugin: result.source.pluginId };
     };
     this.ipcServer.register('read_live_source', raw => readLive(raw as Parameters<typeof readLive>[0]));
+    this.ipcServer.register('read_lanhu_snapshot', raw => readLive(raw as Parameters<typeof readLive>[0]));
     this.ipcServer.register('source_prompt_context', async raw => {
       const { prompt, sessionId, caller } = raw as { prompt: string; sessionId?: string; caller?: AgentCaller };
       const key = sessionId && sessionId.length <= 200 ? JSON.stringify([caller, sessionId]) : undefined;
@@ -519,10 +520,10 @@ export class ShadowToolchainDaemon {
     });
 
     this.ipcServer.register('pull_source', async (rawParams) => {
-      const params = (rawParams ?? {}) as { query?: string; question?: string; caller?: AgentCaller };
+      const params = (rawParams ?? {}) as { query?: string; question?: string; caller?: AgentCaller; refresh?: boolean };
       if (!params.query) throw new Error('Missing required param: query (source alias or keyword)');
       if (params.caller !== 'desktop') return readLive({ ...params, query: params.query });
-      const res = await pullConfiguredSource(this.workspace, params.query, params.question);
+      const res = await pullConfiguredSource(this.workspace, params.query, params.question, undefined, params.refresh === true);
       return res;
     });
 
