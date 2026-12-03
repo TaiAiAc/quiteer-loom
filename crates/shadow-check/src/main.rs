@@ -680,14 +680,14 @@ fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, stric
     run_compact_response(send_ndjson_request(socket_path, req), json_output, strict)
 }
 
-fn run_todo_write(socket_path: &str, req: &str, json_output: bool) -> ExitCode {
+fn run_confirmed_write(socket_path: &str, req: &str, json_output: bool, operation: &str, code: &str) -> ExitCode {
     match send_ndjson_request(socket_path, req) {
         Ok(raw) => run_compact_response(Ok(raw), json_output, true),
         Err(error) => {
             // A missing reply can also mean the write landed before the connection broke.
-            let message = format!("Todo write unconfirmed: {error}. Check daemon status and the todo list before retrying.");
+            let message = format!("{operation} unconfirmed: {error}. Check daemon status and the current state before retrying.");
             if json_output {
-                println!(r#"{{"ok":false,"error":{{"code":"TODO_WRITE_UNCONFIRMED","message":{}}}}}"#, escape_json_string(&message));
+                println!(r#"{{"ok":false,"error":{{"code":{},"message":{}}}}}"#, escape_json_string(code), escape_json_string(&message));
             }
             eprintln!("[shadow-check] {message}");
             ExitCode::from(1)
@@ -1025,7 +1025,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("unlock")),
                 params
             );
-            return run_simple_compact_cmd(&ep.socket_path, &req, opts.json_output, opts.strict);
+            return run_confirmed_write(&ep.socket_path, &req, opts.json_output, "File unlock", "WRITE_UNCONFIRMED");
         }
         let req = format!(
             r#"{{"id":{},"method":"list_file_locks","params":{{}}}}"#,
@@ -1228,7 +1228,7 @@ fn main() -> ExitCode {
             escape_json_string(label),
             escape_json_string(&opts.caller)
         );
-        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Snapshot creation", "WRITE_UNCONFIRMED");
     }
     if opts.subcommand == Subcommand::Task {
         if let Some(task_id) = opts.files.first() {
@@ -1277,7 +1277,7 @@ fn main() -> ExitCode {
                 escape_json_string(ver),
                 escape_json_string(opts.files.get(5).map(String::as_str).unwrap_or(""))
             );
-            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Source registration", "WRITE_UNCONFIRMED");
         }
         if first == Some("login") {
             let [_, alias, action] = opts.files.as_slice() else {
@@ -1301,7 +1301,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("srcrm")),
                 escape_json_string(alias)
             );
-            return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Source removal", "WRITE_UNCONFIRMED");
         }
         let req = format!(
             r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
@@ -1339,7 +1339,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("todo")),
                 escape_json_string(id)
             );
-            return run_todo_write(&endpoint.socket_path, &req, opts.json_output);
+            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
         }
         if first == Some("done") {
             let Some(id) = opts.files.get(1) else {
@@ -1352,7 +1352,7 @@ fn main() -> ExitCode {
                 escape_json_string(id),
                 escape_json_string(&opts.caller)
             );
-            return run_todo_write(&endpoint.socket_path, &req, opts.json_output);
+            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
         }
         if first == Some("add") {
             let title = opts.files.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
@@ -1365,7 +1365,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("todo")),
                 escape_json_string(&title)
             );
-            return run_todo_write(&endpoint.socket_path, &req, opts.json_output);
+            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
         }
         let req = format!(
             r#"{{"id":{},"method":"list_todos","params":{{"status":"all","caller":{}}}}}"#,

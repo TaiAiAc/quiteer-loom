@@ -3,7 +3,7 @@ import { version as desktopVersion } from "../package.json";
 import type { AgentTaskPacket, DaemonHealthResult, GetDiagnosticsResult, QuiteerPluginManifest, TaskPacketListItem, TelemetrySnapshot } from '@shadow/protocol';
 import DocumentSourceDialog from './components/DocumentSourceDialog.vue';
 import { SAlert, SAppShell, SIcon, SButton, SButtonIcon, SCard, SCheckbox, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SLayoutTrigger, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
-import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import {
   createSafetySnapshot,
   detectInstalledAgents,
@@ -93,10 +93,11 @@ import DesktopPageHeader from './components/DesktopPageHeader.vue';
 import CockpitPanel from './components/CockpitPanel.vue';
 import WorkspaceOverview from './components/WorkspaceOverview.vue';
 import { formatTokens } from './modules/telemetry-display';
-import TodoComposerModal, { type TodoSubmission } from './components/TodoComposerModal.vue';
+import type { TodoSubmission } from './components/TodoComposerModal.vue';
 import WorkspaceTodoList, { type TodoViewMode } from './components/WorkspaceTodoList.vue';
 
 const urlParams = new URLSearchParams(window.location.search);
+const TodoComposerModal = defineAsyncComponent(() => import('./components/TodoComposerModal.vue'));
 const activeTab = ref('overview');
 const sidebarOpen = ref(true);
 const activeAgent = ref<AgentAdapterId>('claude-code');

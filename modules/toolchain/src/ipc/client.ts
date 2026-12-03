@@ -67,6 +67,7 @@ export class IpcClient {
         const line = buffer.slice(0, idx).trim();
         try {
           const resp = JSON.parse(line) as IpcResponse<R>;
+          if (resp.id !== req.id) throw new Error(`IPC response ID mismatch for '${method}'`);
           if (resp.ok) {
             finish(() => resolve(resp.result as R));
           } else {
@@ -76,6 +77,10 @@ export class IpcClient {
         } catch (err) {
           finish(() => reject(err));
         }
+      });
+
+      socket.on('close', () => {
+        finish(() => reject(new Error(`IPC connection closed before a complete response to '${method}'`)));
       });
 
       socket.on('error', (err) => {
