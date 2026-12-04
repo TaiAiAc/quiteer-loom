@@ -54,3 +54,28 @@ export function summarizeRows(rows, columns, snapshots, previous) {
 export function stableContent(row) {
   return JSON.stringify(Object.entries(row).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
 }
+
+export function summarizeDocument(content, children = [], attachments = [], previousContent = null) {
+  const text = String(content ?? '').trim();
+  const lineCount = text ? text.split(/\r?\n/).length : 0;
+  let first = `本版正文共 ${text.length} 字（${lineCount} 行）`;
+  if (attachments.length) first += `，包含 ${attachments.length} 个附件`;
+  if (children.length) first += `，含 ${children.length} 个子页面`;
+  const lines = [first + '。'];
+  const headings = [];
+  for (const match of text.matchAll(/^#{1,3}\s+(.+)$/gm)) {
+    const heading = textValue(match[1]);
+    if (heading && !headings.includes(heading)) headings.push(heading.slice(0, 60));
+    if (headings.length >= 5) break;
+  }
+  if (headings.length) lines.push(`主要章节：${headings.join('；')}。`);
+  if (typeof previousContent === 'string') {
+    const prevText = previousContent.trim();
+    if (prevText === text) lines.push('较上次拉取内容无变化。');
+    else {
+      const delta = text.length - prevText.length;
+      lines.push(`较上次拉取正文变化 ${delta >= 0 ? '+' : ''}${delta} 字。`);
+    }
+  }
+  return lines.join('\n');
+}

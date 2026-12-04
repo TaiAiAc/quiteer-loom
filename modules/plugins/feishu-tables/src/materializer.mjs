@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { stableContent, summarizeRows } from './table-summary.mjs';
+import { stableContent, summarizeDocument, summarizeRows } from './table-summary.mjs';
 import { projectContext, retainArchive } from '../../../toolchain/runtime/operation-history.mjs';
 
 const DEFAULT_MAX_VERSIONS = 5;
@@ -188,11 +188,13 @@ export function materializeTableArchive({
   title,
   releaseVersion = 'unassigned',
   sourceUrl,
-  rows,
+  rows = [],
   columns = [],
   recordKeys = [],
   sourceKey,
   kind,
+  content = '',
+  children = [],
   attachments = [],
   maxVersions,
 }) {
@@ -244,33 +246,59 @@ export function materializeTableArchive({
     const versionDir = path.join(taskDir, `r${nextVersion}`);
     const previousFile = path.join(taskDir, `r${index.currentVersion}`, 'rows.json');
     const previous = fs.existsSync(previousFile) ? JSON.parse(fs.readFileSync(previousFile, 'utf8')) : null;
-    const snapshots = rows.map((row, i) => ({ id: recordKeys[i], content: stableContent(row) }));
-    const summary = summarizeRows(rows, columns, snapshots, kind === 'bitable' && previous?.sourceKey === sourceKey ? previous?.rows : null);
+    const isDoc = kind === 'docx' || kind === 'doc';
+    const snapshots = isDoc ? [] : rows.map((row, i) => ({ id: recordKeys[i], content: stableContent(row) }));
+    let summary;
+    let mdLines;
+    if (isDoc) {
+      const docText = String(content || '');
+      const prevContent = previous?.sourceKey === sourceKey && typeof previous?.content === 'string' ? previous.content : null;
+      summary = summarizeDocument(docText, children, attachments, prevContent);
+      mdLines = [
+        `# ${title || safeId} [业务迭代 ${releaseVersion} · 拉取批次 r${nextVersion}]`,
+        `- 类型：飞书知识库文档 (${kind})`,
+        `- 来源：${sourceUrl}`,
+        `- 正文字数：${docText.length} 字 · 已归档附件：${attachments.length} 个${children.length ? ` · 子页面：${children.length} 个` : ''}`,
+        '',
+        '## 本版摘要',
+        summary,
+        '',
+        '## 文档正文',
+        docText || '（文档暂无正文内容）',
+      ];
+      if (children.length) {
+        mdLines.push('', '## 子页面目录');
+        children.forEach((child, i) => {
+          mdLines.push(`${i + 1}. [${child.title || child.nodeToken}](${child.url}) (${child.objType || 'docx'})`);
+        });
+      }
+    } else {
+      summary = summarizeRows(rows, columns, snapshots, kind === 'bitable' && previous?.sourceKey === sourceKey ? previous?.rows : null);
+      mdLines = [
+        `# ${title || safeId} [业务迭代 ${releaseVersion} · 拉取批次 r${nextVersion}]`,
+        `- 来源：${sourceUrl}`,
+        `- 记录总数：${rows.length} 条 · 已归档附件：${attachments.length} 个`,
+        '',
+        '## 本版摘要',
+        summary,
+        '',
+        '## 汇总条目',
+      ];
 
-    const mdLines = [
-      `# ${title || safeId} [业务迭代 ${releaseVersion} · 拉取批次 r${nextVersion}]`,
-      `- 来源：${sourceUrl}`,
-      `- 记录总数：${rows.length} 条 · 已归档附件：${attachments.length} 个`,
-      '',
-      '## 本版摘要',
-      summary,
-      '',
-      '## 汇总条目',
-    ];
-
-    for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i];
-      const summaryPairs = Object.entries(row)
-        .filter(([, val]) => val !== null && val !== undefined && String(val).trim() !== '')
-        .map(([k, val]) => `${k}: ${String(val).replace(/\s+/g, ' ').trim()}`);
-      mdLines.push(`${i + 1}. ${summaryPairs.join(' | ')}`);
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        const summaryPairs = Object.entries(row)
+          .filter(([, val]) => val !== null && val !== undefined && String(val).trim() !== '')
+          .map(([k, val]) => `${k}: ${String(val).replace(/\s+/g, ' ').trim()}`);
+        mdLines.push(`${i + 1}. ${summaryPairs.join(' | ')}`);
+      }
     }
 
     fs.writeFileSync(path.join(staging, 'task.md'), mdLines.join('\n') + '\n', 'utf8');
     fs.writeFileSync(path.join(staging, 'summary.txt'), summary, 'utf8');
-    fs.writeFileSync(path.join(staging, 'rows.json'), JSON.stringify({
-      sourceKey, rows: snapshots,
-    }), 'utf8');
+    fs.writeFileSync(path.join(staging, 'rows.json'), JSON.stringify(isDoc
+      ? { sourceKey, kind, content: String(content || '') }
+      : { sourceKey, rows: snapshots }), 'utf8');
     fs.renameSync(staging, versionDir);
 
     const now = new Date().toISOString();

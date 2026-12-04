@@ -176,6 +176,37 @@ async function main(opts) {
   if (opts.cmd === 'pull') {
     const request = await createTableRequest();
     const table = await tableOperation(request, opts.url);
+    if (table.kind === 'docx' || table.kind === 'doc') {
+      opts.taskId ||= 'DOC-' + table.id.slice(0, 8);
+      const attachments = await collectAttachmentsWithCache(table.attachments || [], {
+        projectRoot: opts.project,
+        downloader: att => downloadMedia(request, att),
+      });
+      const res = materializeTableArchive({
+        projectRoot: opts.project,
+        taskId: opts.taskId,
+        title: opts.title || table.title || opts.taskId,
+        releaseVersion: opts.releaseVersion || 'unassigned',
+        sourceUrl: opts.url,
+        rows: [],
+        columns: [],
+        recordKeys: [],
+        kind: table.kind,
+        sourceKey: table.sourceKey,
+        content: table.content || '',
+        children: table.children || [],
+        attachments,
+        maxVersions: opts.maxVersions,
+      });
+      if (process.env.QUITEER_PULL_REQUEST_ID) {
+        console.log(JSON.stringify({ requestId: process.env.QUITEER_PULL_REQUEST_ID, taskId: res.taskId, version: res.pullRev }));
+        return;
+      }
+      console.log(
+        `OK: 已归档飞书文档（${(table.content || '').length} 字、${res.assetCount} 个附件）-> ${res.taskId} [迭代 ${res.releaseVersion} · 拉取 r${res.pullRev}] (保留 ${res.retainedVersions} 次拉取)`,
+      );
+      return;
+    }
     const pendingAttachments = [];
     const labels = table.fields.map(f => table.kind === 'sheets' && table.fields.some(other => other.key !== f.key && other.label === f.label)
       ? `${f.label} (${f.key})` : f.label);
@@ -260,7 +291,7 @@ async function main(opts) {
   uninstall --yes                          卸载工作台或全局 npm 安装的飞书 CLI
   list / create / update / delete --url <链接> [--record-id <记录或行号>] [--fields <JSON>] [--stamp <行标记>] [--yes]
   login  --app-id <ID> --app-secret <SECRET> [--mode self-built|oauth]   保存凭据（默认自建应用）
-  pull        --url <飞书表格URL> --project <项目目录> [--release v2.4.0] [--task-id <ID>]       拉取表格、下载截图并版本化归档
+  pull        --url <飞书表格或知识库URL> --project <项目目录> [--release v2.4.0] [--task-id <ID>]       拉取表格或知识库文档并版本化归档
   report-back --url <飞书多维表格URL> --record-id <rec_xxx> --status <状态> [--note <备注>]      回填飞书多维表格状态与备注
   report-back --url <飞书多维表格URL> --input -    从标准输入读取 {"records":[{"recordId":"rec_xxx","status":"复测"}]} 批量回填`);
 }
@@ -268,7 +299,7 @@ async function main(opts) {
 async function dispatch() {
   const opts = parseArgs(process.argv.slice(2));
   const labels = { install: '安装飞书 CLI', uninstall: '卸载飞书 CLI', login: '绑定飞书账号', 'qr-login': '绑定飞书账号',
-    logout: '退出飞书账号', pull: '拉取飞书表格', list: '查看飞书表格' };
+    logout: '退出飞书账号', pull: '拉取飞书资料', list: '查看飞书资料' };
   if (!Object.hasOwn(labels, opts.cmd)) return main(opts);
   const ctx = ['pull', 'list'].includes(opts.cmd) ? projectContext(opts.project) : projectContext();
   return traceOperation(ctx, labels[opts.cmd], opts.taskId, () => main(opts));

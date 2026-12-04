@@ -60,6 +60,9 @@ test('fresh binding installs once, streams application and personal QR events be
     }
     if (args.includes('--no-wait')) {
       assert.ok(args.includes('--scope'));
+      const scopeIdx = args.indexOf('--scope');
+      assert.match(args[scopeIdx + 1], /docx:document:readonly/);
+      assert.match(args[scopeIdx + 1], /drive:file:download/);
       return JSON.stringify({ verification_url: 'https://accounts.feishu.cn/authorize', device_code: 'private-device-code', expires_in: 600 });
     }
     assert.deepEqual(args, ['auth', 'login', '--device-code', 'private-device-code', '--json']);
@@ -206,4 +209,48 @@ test('pruning a flat legacy revision and retrying a busy archive preserve the ne
   assert.equal(fs.existsSync(path.join(task, 'task.md')), false);
   assert.equal(getTaskPacket(workspace, 'OLD')?.version, 2);
   assert.equal(pull().version, 3);
+});
+
+test('Feishu wiki docx/doc resolves links, inlines markdown attachments, falls back to raw_content, lists child nodes, and guards writes', async () => {
+  const request = async (method: string, api: string, args: { params?: Record<string, string>; output?: string; cwd?: string } = {}) => {
+    if (api.endsWith('/get_node')) {
+      return { node: { obj_type: 'docx', obj_token: 'docObjA', space_id: 'spcA', has_child: true, title: 'IM 系统提示' } };
+    }
+    if (api === '/open-apis/docs_ai/v1/documents/wikiNodeA/fetch' && method === 'POST') {
+      return {
+        document: {
+          content: '# IM 系统提示\n\n<figure view-type="Preview"><source name="notice.md" mime="text/markdown" size="128" token="tokMdA"/></figure>',
+        },
+      };
+    }
+    if (api === '/open-apis/drive/v1/medias/tokMdA/download' && args.output && args.cwd) {
+      fs.writeFileSync(path.join(args.cwd, args.output), '## 附件协议正文\n自定义 `oa_system_notice` 协议。');
+      return;
+    }
+    if (api === '/open-apis/wiki/v2/spaces/spcA/nodes') {
+      assert.equal(args.params?.parent_node_token, 'wikiNodeA');
+      return { items: [{ node_token: 'childNode1', title: '子规范', obj_type: 'docx', has_child: false }], has_more: false };
+    }
+    throw new Error(`unexpected api: ${method} ${api}`);
+  };
+  const doc = await tableOperation(request, 'https://team.feishu.cn/wiki/wikiNodeA', 'list');
+  assert.equal(doc.kind, 'docx');
+  assert.equal(doc.title, 'IM 系统提示');
+  assert.match(doc.content, /### 附件正文：notice\.md/);
+  assert.match(doc.content, /oa_system_notice/);
+  assert.equal(doc.attachments.length, 1);
+  assert.equal(doc.attachments[0].inlined, true);
+  assert.deepEqual(doc.children.map((c: { nodeToken: string }) => c.nodeToken), ['childNode1']);
+  await assert.rejects(tableOperation(request, 'https://team.feishu.cn/wiki/wikiNodeA', 'create', { fields: { a: 1 } }), /仅支持读取和归档/);
+
+  const fallbackRequest = async (_method: string, api: string) => {
+    if (api.includes('/docs_ai/')) throw new Error('docs_ai unavailable');
+    if (api === '/open-apis/docx/v1/documents/docDirect1/raw_content') return { content: '第一行正文\n第二行正文' };
+    if (api === '/open-apis/docx/v1/documents/docDirect1') return { document: { title: '直链云文档' } };
+    throw new Error(`unexpected fallback api: ${api}`);
+  };
+  const direct = await tableOperation(fallbackRequest, 'https://team.feishu.cn/docx/docDirect1', 'list');
+  assert.equal(direct.kind, 'docx');
+  assert.equal(direct.title, '直链云文档');
+  assert.match(direct.content, /第一行正文/);
 });
