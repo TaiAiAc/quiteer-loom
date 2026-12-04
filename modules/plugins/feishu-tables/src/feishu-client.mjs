@@ -14,7 +14,7 @@ export async function createTableRequest() {
   if ((await getLarkCliStatus()).loggedIn) return larkRequest;
   // Existing explicit OAuth and tenant configurations remain supported.
   const token = await resolveAccessToken();
-  return async (method, apiPath, { params, body, output, cwd } = {}) => {
+  return async (method, apiPath, { params, body, output, cwd, maxBytes } = {}) => {
     const url = new URL(apiPath, 'https://open.feishu.cn');
     if (params) url.search = new URLSearchParams(params);
     const response = await fetch(url, { method, signal: AbortSignal.timeout(60_000),
@@ -22,7 +22,18 @@ export async function createTableRequest() {
       body: body && JSON.stringify(body) });
     if (!response.ok) throw new Error(`飞书 API 返回错误（HTTP ${response.status}）。`);
     if (output && !response.headers.get('content-type')?.includes('application/json')) {
-      fs.writeFileSync(path.join(cwd, output), Buffer.from(await response.arrayBuffer()));
+      if (maxBytes !== undefined) {
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of response.body) {
+          bytes += chunk.length;
+          if (bytes > maxBytes) throw new Error('附件超过预览大小上限。');
+          chunks.push(chunk);
+        }
+        fs.writeFileSync(path.join(cwd, output), Buffer.concat(chunks, bytes));
+      } else {
+        fs.writeFileSync(path.join(cwd, output), Buffer.from(await response.arrayBuffer()));
+      }
       return;
     }
     const result = await response.json();
@@ -166,7 +177,7 @@ function deriveDocTitle(docTitle, content, fallbackId) {
 }
 
 export async function readDocument(request, doc) {
-  let content = '';
+  let content;
   let resolvedTitle = doc.title || '';
   try {
     const targetToken = identifier(doc.wikiToken || doc.token);
@@ -177,26 +188,22 @@ export async function readDocument(request, doc) {
       },
     });
     const md = fetched?.document?.content ?? fetched?.content;
-    if (typeof md === 'string') content = md;
+    if (typeof md === 'string' && !fetched?.has_more && !fetched?.document?.has_more) content = md;
   } catch {
     // Fall back to official docx/doc raw_content when docs_ai is unavailable.
   }
 
-  if (!content) {
-    if (doc.kind === 'docx') {
-      const raw = await request('GET', `${doc.api}/raw_content`);
-      content = typeof raw?.content === 'string' ? raw.content : '';
-      if (!resolvedTitle) {
-        try {
-          const meta = await request('GET', doc.api);
-          if (typeof meta?.document?.title === 'string') resolvedTitle = meta.document.title.trim();
-        } catch {
-          // Document metadata title is optional when raw_content succeeded.
-        }
+  if (content === undefined) {
+    const raw = await request('GET', `${doc.api}/raw_content`);
+    if (typeof raw?.content !== 'string') throw new Error('飞书返回的文档缺少正文字段，请检查授权后重试。');
+    content = raw.content;
+    if (doc.kind === 'docx' && !resolvedTitle) {
+      try {
+        const meta = await request('GET', doc.api);
+        if (typeof meta?.document?.title === 'string') resolvedTitle = meta.document.title.trim();
+      } catch {
+        // The title is optional when the document body is available.
       }
-    } else {
-      const raw = await request('GET', `${doc.api}/raw_content`);
-      content = typeof raw?.content === 'string' ? raw.content : '';
     }
   }
 
@@ -205,7 +212,7 @@ export async function readDocument(request, doc) {
   for (const att of attachments) {
     if (!shouldInlineTextAttachment(att)) continue;
     try {
-      const buf = await downloadMedia(request, att);
+      const buf = await downloadMedia(request, att, MAX_INLINE_TEXT_ATTACHMENT_BYTES);
       if (!buf || buf.length === 0 || buf.length > MAX_INLINE_TEXT_ATTACHMENT_BYTES || buf.includes(0)) continue;
       const text = buf.toString('utf8').replace(/^\uFEFF/, '').trim();
       if (!text) continue;
@@ -341,11 +348,13 @@ export async function tableOperation(request, url, action = 'list', input = {}) 
   return request('POST', `${table.api}/values_batch_update`, { body: { valueRanges } });
 }
 
-export async function downloadMedia(request, attachment) {
+export async function downloadMedia(request, attachment, maxBytes) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quiteer-feishu-media-'));
   try {
     const api = `/open-apis/drive/v1/medias/${identifier(attachment.fileToken)}/download`;
-    await request('GET', api, { output: 'media', cwd: dir, params: attachment.extra ? { extra: attachment.extra } : undefined });
-    return fs.readFileSync(path.join(dir, 'media'));
+    await request('GET', api, { output: 'media', cwd: dir, maxBytes, params: attachment.extra ? { extra: attachment.extra } : undefined });
+    const file = path.join(dir, 'media');
+    if (maxBytes !== undefined && fs.statSync(file).size > maxBytes) throw new Error('附件超过预览大小上限。');
+    return fs.readFileSync(file);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
