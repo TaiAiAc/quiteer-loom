@@ -180,7 +180,7 @@ const editor = useEditor({
     TaskItem.configure({ nested: true }),
     Image.configure({ inline: false, allowBase64: true }),
     Placeholder.configure({
-      placeholder: '输入详细说明，支持 Markdown 快捷键（- 列表、> 引用、``` 代码块），或直接 Ctrl/Cmd+V 粘贴截图...',
+      placeholder: '输入详细说明，支持 Markdown 快捷键（- 列表、``` 代码块），或直接 Ctrl/Cmd+V 粘贴截图...',
     }),
   ],
   editorProps: {
@@ -443,36 +443,6 @@ onBeforeUnmount(() => {
             <SToolbar v-if="editor" class="composer-toolbar" size="sm" aria-label="正文编辑工具">
               <div class="composer-tool-group" role="group" aria-label="格式">
                 <SToolbarButton
-                  :aria-pressed="editor.isActive('heading', { level: 2 })"
-                  aria-label="二级标题"
-                  title="二级标题"
-                  @click="editor.chain().focus().toggleHeading({ level: 2 }).run()"
-                >H2</SToolbarButton>
-                <SToolbarButton
-                  :aria-pressed="editor.isActive('bold')"
-                  aria-label="加粗"
-                  title="加粗"
-                  @click="editor.chain().focus().toggleBold().run()"
-                ><strong>B</strong></SToolbarButton>
-                <SToolbarButton
-                  :aria-pressed="editor.isActive('italic')"
-                  aria-label="斜体"
-                  title="斜体"
-                  @click="editor.chain().focus().toggleItalic().run()"
-                ><em>I</em></SToolbarButton>
-                <SToolbarButton
-                  :aria-pressed="editor.isActive('strike')"
-                  aria-label="删除线"
-                  title="删除线"
-                  @click="editor.chain().focus().toggleStrike().run()"
-                ><s>S</s></SToolbarButton>
-                <SToolbarButton
-                  :aria-pressed="editor.isActive('code')"
-                  aria-label="行内代码"
-                  title="行内代码"
-                  @click="editor.chain().focus().toggleCode().run()"
-                >&lt;/&gt;</SToolbarButton>
-                <SToolbarButton
                   :aria-pressed="editor.isActive('codeBlock')"
                   aria-label="代码块"
                   title="代码块"
@@ -484,18 +454,6 @@ onBeforeUnmount(() => {
                   title="无序列表"
                   @click="editor.chain().focus().toggleBulletList().run()"
                 >• 列表</SToolbarButton>
-                <SToolbarButton
-                  :aria-pressed="editor.isActive('taskList')"
-                  aria-label="任务清单"
-                  title="任务清单"
-                  @click="editor.chain().focus().toggleTaskList().run()"
-                >☑ 清单</SToolbarButton>
-                <SToolbarButton
-                  :aria-pressed="editor.isActive('blockquote')"
-                  aria-label="引用"
-                  title="引用"
-                  @click="editor.chain().focus().toggleBlockquote().run()"
-                >❝ 引用</SToolbarButton>
               </div>
               <div class="composer-tool-group" role="group" aria-label="附件与编辑历史">
                 <SToolbarButton aria-label="撤销" title="撤销" @click="editor.chain().focus().undo().run()">↶</SToolbarButton>
