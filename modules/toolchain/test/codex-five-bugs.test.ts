@@ -121,6 +121,11 @@ test('Bug 2: worktree overlap radar preserves leading porcelain space across sta
   assert.equal(report.overlappingFiles.length, 1);
   assert.equal(report.overlappingFiles[0].file, 'alpha.ts');
   assert.deepEqual(report.overlappingFiles[0].branches, ['feat-b', 'main']);
+  git(root, ['checkout', '--detach', '--quiet']);
+  git(wt2, ['checkout', '--detach', '--quiet']);
+  assert.deepEqual(scanBranchFileOverlaps(root).overlappingFiles, [{
+    file: 'alpha.ts', branches: [root, wt2].map(wt => 'detached (' + wt + ')').sort(),
+  }]);
 });
 
 test('Bug 3: releaseFileLocksDetailed enforces 3-way semantics when sessionId and file are both given', () => {
@@ -252,13 +257,36 @@ test('same-label safety snapshots keep independently readable contents', async t
   git('add', 'file');
   git('commit', '-qm', 'fixture');
   t.mock.method(Date, 'now', () => 1800000000000);
+  fs.writeFileSync(path.join(root, 'untracked.txt'), 'new');
+  await assert.rejects(createGitSafetySnapshot(root), /未跟踪/);
+  assert.equal(git('for-each-ref', 'refs/quiteer-snapshots'), '');
   fs.writeFileSync(file, 'first');
   const first = await createGitSafetySnapshot(root, 'checkpoint');
   fs.writeFileSync(file, 'second');
   const second = await createGitSafetySnapshot(root, 'checkpoint');
+  assert.match(first.compactText, /未跟踪/);
   assert.notEqual(first.refName, second.refName);
   assert.equal(git('show', first.refName + ':file'), 'first');
   assert.equal(git('show', second.refName + ':file'), 'second');
   assert.equal(git('show', 'HEAD:file'), 'initial');
   assert.equal(git('stash', 'list'), '');
+});
+
+test('watch filter keeps tracked source in build, target and coverage while pruning generated output', async t => {
+  const { createWatchFilter } = await import('../src/daemon/daemon.js');
+  const root = makeTempDir('loom-watch-output-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
+  git('init', '-q');
+  fs.writeFileSync(path.join(root, '.gitignore'), 'packages/web/target/\n');
+  for (const name of ['build', 'coverage', 'target']) {
+    const dir = path.join(root, 'packages/web/src', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'test.ts'), '');
+  }
+  git('add', '.');
+  const ignored = createWatchFilter(root);
+  for (const name of ['build', 'coverage', 'target']) assert.equal(ignored('packages/web/src/' + name + '/test.ts'), false);
+  assert.equal(ignored('packages/web/target/generated.ts'), true);
+  assert.equal(ignored('packages/web/node_modules/vendor/file.ts'), true);
 });

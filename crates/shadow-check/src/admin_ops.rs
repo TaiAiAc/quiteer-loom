@@ -15,8 +15,15 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn codex_home() -> PathBuf {
+    env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".codex"))
+}
+
 pub fn expand_tilde(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
+    if let Some(rest) = raw.strip_prefix("~/.codex/") {
+        codex_home().join(rest)
+    } else if let Some(rest) = raw.strip_prefix("~/") {
         home_dir().join(rest)
     } else {
         PathBuf::from(raw)
@@ -202,6 +209,10 @@ const GOLDEN_RULES_MD: &str = "# Quiteer Loom 全局协作协议
 
 /// 1. `shadow-check setup [all|claude-code|antigravity|codex|cursor|deepseek]` — 一键为本机 AI 工具配置 MCP + 3 段式 Hooks（自动留 .bak 备份）
 pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_dir: Option<&str>) -> Result<(), String> {
+    let project = Path::new(project_root);
+    if !project.is_dir() { return Err(format!("项目目录无效: {}", project.display())); }
+    let canonical = shadow_core::workspace::resolve_canonical_path(project);
+    let project_root = canonical.as_str();
     let target = args.first().map(|s| s.as_str()).unwrap_or("all");
     let disable_arg = args
         .iter()
@@ -221,7 +232,7 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
             if home.join(".gemini").exists() {
                 detected.push("antigravity");
             }
-            if home.join(".codex").exists() {
+            if codex_home().is_dir() {
                 detected.push("codex");
             }
             if home.join(".cursor").exists() {
@@ -242,6 +253,18 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
         "cursor" => vec!["cursor"],
         other => return Err(format!("未知 AI 工具目标: {}（可选: all | claude-code | antigravity | codex | cursor | deepseek）", other)),
     };
+
+    if agents.contains(&"codex") {
+        let host = fs::canonicalize(project).map_err(|e| e.to_string())?;
+        let dir = std::path::absolute(codex_home()).map_err(|e| e.to_string())?;
+        for name in ["config.toml", "hooks.json", "AGENTS.md"] {
+            if name == "AGENTS.md" && !sync_rules { continue; }
+            let file = dir.join(name);
+            if physical_destination(&file).map_err(|e| format!("{}: {}", file.display(), e))?.starts_with(&host) {
+                return Err(format!("Codex 配置位于宿主项目内: {}", file.display()));
+            }
+        }
+    }
 
     // DeepSeek needs the CLI script as well as the MCP entry. Resolve both before
     // creating any client file or backup, including in a mixed setup all.
@@ -361,8 +384,8 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
                 written_files.push(hooks_p.to_string_lossy().to_string());
             }
             "codex" => {
-                let toml_p = home.join(".codex/config.toml");
-                let hooks_p = home.join(".codex/hooks.json");
+                let toml_p = codex_home().join("config.toml");
+                let hooks_p = codex_home().join("hooks.json");
                 let toml_content = format!(
                     r#"[mcp_servers.shadow-toolchain]
 command = {}
@@ -438,7 +461,7 @@ pub fn run_rules(args: &[String], json_output: bool) -> Result<(), String> {
         if json_output {
             println!(r#"{{"ok":true,"synced":3}}"#);
         } else {
-            println!("OK: synced Golden Rules to ~/.codex/AGENTS.md, ~/.gemini/config/rules/quiteer-loom.md, ~/.claude/CLAUDE.md");
+            println!("OK: synced Golden Rules to {}, ~/.gemini/config/rules/quiteer-loom.md, ~/.claude/CLAUDE.md", codex_home().join("AGENTS.md").display());
         }
         return Ok(());
     }
@@ -446,7 +469,7 @@ pub fn run_rules(args: &[String], json_output: bool) -> Result<(), String> {
         let p = expand_tilde(t);
         let exists = p.exists();
         let len = if exists { fs::metadata(&p).map(|m| m.len()).unwrap_or(0) } else { 0 };
-        println!("{} -> {} ({} bytes)", t, if exists { "EXISTS" } else { "MISSING" }, len);
+        println!("{} -> {} ({} bytes)", p.display(), if exists { "EXISTS" } else { "MISSING" }, len);
     }
     Ok(())
 }
@@ -510,16 +533,48 @@ pub fn run_ui(project: Option<&str>, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+// Resolve existing ancestors before creating anything, including when a cache symlink points into the host.
+fn physical_destination(path: &Path) -> std::io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(p) => Ok(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+            match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) => Ok(physical_destination(parent)?.join(name)),
+                _ => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn probe_cache(workspace: &Path, project: &Path) -> std::io::Result<()> {
+    let physical = physical_destination(workspace)?;
+    if physical.starts_with(physical_destination(project)?) {
+        return Err(std::io::Error::other("缓存必须位于宿主项目外"));
+    }
+    fs::create_dir_all(&physical)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let probe = physical.join(format!(".doctor-{}-{}", std::process::id(), stamp));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&probe)?;
+    let result = std::io::Write::write_all(&mut file, b"ok");
+    drop(file);
+    let cleanup = fs::remove_file(probe);
+    result.and(cleanup)
+}
+
 /// 5. `shadow-check doctor` — 全量命令行环境与宿主项目体检
-pub fn run_doctor(project_root: &str, json_output: bool) -> Result<(), String> {
+pub fn run_doctor(project_root: &str, json_output: bool, explicit_cache: Option<&str>) -> Result<(), String> {
     let daemon = resolve_toolchain_script("dist/cli/daemon-cli.js");
     let node_ok = daemon.as_deref().and_then(shadow_core::bundled_node).is_some() || resolve_executable("node").is_some();
     let daemon_ok = daemon.is_some() && node_ok;
     let mcp_ok = resolve_mcp_command().is_ok();
     let npx_ok = resolve_executable("npx").is_some();
     let uvx_ok = resolve_executable("uvx").is_some();
-    let cache_dir = home_dir().join(".cache/shadow-toolchain");
-    let cache_ok = fs::create_dir_all(&cache_dir).is_ok();
+    let cache_dir = std::path::absolute(shadow_core::workspace::resolve_cache_base_dir(explicit_cache))
+        .map_err(|e| e.to_string())?;
+    let project = shadow_core::workspace::resolve_canonical_path(Path::new(project_root));
+    let workspace = cache_dir.join(shadow_core::workspace::compute_project_hash(&project));
+    let cache_ok = probe_cache(&workspace, Path::new(&project)).is_ok();
     let pkg_raw = fs::read_to_string(Path::new(project_root).join("package.json")).unwrap_or_default();
     let has_vue = pkg_raw.contains("\"vue\"");
     let has_tauri = Path::new(project_root).join("src-tauri").exists() || pkg_raw.contains("@tauri-apps");
@@ -527,12 +582,13 @@ pub fn run_doctor(project_root: &str, json_output: bool) -> Result<(), String> {
 
     if json_output {
         println!(
-            r#"{{"ok":{},"node":{},"npx":{},"uvx":{},"cacheWritable":{},"daemonRuntime":{},"mcpRuntime":{},"projectRoot":{},"hasVue":{},"hasTauri":{},"hasElectron":{}}}"#,
+            r#"{{"ok":{},"node":{},"npx":{},"uvx":{},"cacheWritable":{},"cacheDir":{},"daemonRuntime":{},"mcpRuntime":{},"projectRoot":{},"hasVue":{},"hasTauri":{},"hasElectron":{}}}"#,
             node_ok && npx_ok && cache_ok && daemon_ok && mcp_ok,
             node_ok,
             npx_ok,
             uvx_ok,
             cache_ok,
+            escape_json_string(&cache_dir.to_string_lossy()),
             daemon_ok,
             mcp_ok,
             escape_json_string(project_root),
@@ -578,10 +634,13 @@ pub fn run_ports(args: &[String], json_output: bool) -> Result<(), String> {
     #[cfg(windows)]
     let out = Command::new("netstat").args(["-ano", "-p", "TCP"]).output();
 
-    let Ok(output) = out else {
-        println!("No listening dev ports detected (or lsof/netstat unavailable).");
-        return Ok(());
-    };
+    let tool = if cfg!(windows) { "netstat" } else { "lsof" };
+    let output = out.map_err(|e| format!("{} 端口查询失败: {}", tool, e))?;
+    let no_matches = !cfg!(windows) && output.status.code() == Some(1)
+        && output.stdout.is_empty() && output.stderr.is_empty();
+    if !output.status.success() && !no_matches {
+        return Err(format!("{} 端口查询失败 ({}): {}", tool, output.status, String::from_utf8_lossy(&output.stderr).trim()));
+    }
     let text = String::from_utf8_lossy(&output.stdout);
     if json_output {
         println!(r#"{{"raw":{}}}"#, escape_json_string(&text));
@@ -642,6 +701,7 @@ pub fn run_worktrees(project_root: &str) -> Result<(), String> {
         .args(["-C", project_root, "worktree", "list"])
         .output()
         .map_err(|e| format!("执行 git worktree list 失败: {}", e))?;
+    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()); }
     print!("{}", String::from_utf8_lossy(&out.stdout));
     Ok(())
 }
@@ -653,16 +713,21 @@ pub fn run_list_snapshots(project_root: &str) -> Result<(), String> {
             project_root,
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(objectname:short)  %(refname:short)  (rollback: git checkout %(objectname:short) -- .)",
+            "--format=%(objectname:short)  %(refname:short)",
             "refs/quiteer-snapshots",
         ])
         .output()
         .map_err(|e| format!("读取快照失败: {}", e))?;
+    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()); }
     let txt = String::from_utf8_lossy(&out.stdout);
     if txt.trim().is_empty() {
         println!("No safety snapshots found in refs/quiteer-snapshots/*");
     } else {
         print!("{}", txt);
+        println!("选定的工作树：{}", shadow_core::workspace::resolve_canonical_path(Path::new(project_root)));
+        println!("这些引用由所有工作树共享。请核对上方目标目录，在该目录查看 git show <ref>。");
+        println!("含暂存和未暂存改动的 stash 快照，可在对应基线的干净工作树执行 git stash apply --index <ref> 恢复两层状态。仅记录 HEAD 的快照可用 git show 查看。");
+        println!("未跟踪文件未备份；恢复不会移除后来新增的文件。");
     }
     Ok(())
 }
@@ -700,7 +765,7 @@ mod tests {
             }
             let output = Command::new(bin).args(["--exact", TEST_NAME, "--nocapture"])
                 .current_dir(&root.0).env("HOME", &root.0).env("USERPROFILE", &root.0)
-                .env("LOOM_SETUP_TEST_ROOT", &root.0).output().unwrap();
+                .env_remove("CODEX_HOME").env("LOOM_SETUP_TEST_ROOT", &root.0).output().unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             return;
         }
@@ -715,12 +780,26 @@ mod tests {
         assert_eq!(args.len(), 1);
         assert_eq!(Path::new(&args[0]), script);
 
-        run_setup(root.to_str().unwrap(), &["codex".into()], true, None).unwrap();
+        let host = root.join("host");
+        fs::create_dir(&host).unwrap();
+        run_setup(host.to_str().unwrap(), &["codex".into()], true, None).unwrap();
         let config = fs::read_to_string(root.join(".codex/config.toml")).unwrap();
         assert!(config.contains("[mcp_servers.shadow-toolchain]"));
         assert_eq!(config.matches("[mcp_servers.").count(), 1);
         assert!(root.join(".codex/AGENTS.md").is_file());
         assert!(!root.join(".gemini").exists() && !root.join(".claude").exists());
+
+        let alternate = root.join("active-codex");
+        env::set_var("CODEX_HOME", &alternate);
+        run_setup("./host", &["codex".into()], true, None).unwrap();
+        let active_config = fs::read(alternate.join("config.toml")).unwrap();
+        let canonical = shadow_core::workspace::resolve_canonical_path(&host);
+        assert!(String::from_utf8_lossy(&active_config).contains(&escape_json_string(&canonical)));
+        assert!(alternate.join("hooks.json").is_file() && alternate.join("AGENTS.md").is_file());
+        assert!(run_setup("./missing", &["codex".into()], true, None).is_err());
+        assert_eq!(active_config, fs::read(alternate.join("config.toml")).unwrap());
+        assert_eq!(config, fs::read_to_string(root.join(".codex/config.toml")).unwrap());
+        env::remove_var("CODEX_HOME");
 
         let settings = root.join(".claude/settings.json");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();

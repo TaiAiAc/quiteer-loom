@@ -1100,7 +1100,7 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Doctor {
-        return match admin_ops::run_doctor(&opts.project_root, opts.json_output) {
+        return match admin_ops::run_doctor(&opts.project_root, opts.json_output, opts.cache_dir.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check doctor] {}", e);
@@ -1112,6 +1112,7 @@ fn main() -> ExitCode {
         return match admin_ops::run_ports(&opts.files, opts.json_output) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
+                if opts.json_output { println!(r#"{{"ok":false,"error":{}}}"#, shadow_core::json::escape_json_string(&e)); }
                 eprintln!("[shadow-check ports] {}", e);
                 ExitCode::from(1)
             }

@@ -235,7 +235,7 @@ pub fn list_git_worktrees(project_root: &str) -> Result<String, String> {
         .map_err(|e| format!("读取 git worktree 失败: {}", e))?;
 
     if !out.status.success() {
-        return Ok("[]".to_string());
+        return Err(format!("读取 git worktree 失败: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
 
     let text = String::from_utf8_lossy(&out.stdout);
@@ -279,6 +279,12 @@ pub fn create_safety_snapshot(project_root: &str, label: &str) -> Result<String,
         return Err(format!("创建快照失败: {}", String::from_utf8_lossy(&stash.stderr)));
     }
     let mut sha = String::from_utf8_lossy(&stash.stdout).trim().to_string();
+    let untracked = Command::new("git")
+        .args(["-C", project_root, "ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", ":/"])
+        .output().map_err(|e| e.to_string())?;
+    if !untracked.status.success() { return Err(String::from_utf8_lossy(&untracked.stderr).trim().to_owned()); }
+    let omitted = !untracked.stdout.is_empty();
+    if omitted && sha.is_empty() { return Err("只有未跟踪文件，未创建安全快照。请先单独备份这些文件。".into()); }
     if sha.is_empty() {
         // 工作区干净时回退记录当前 HEAD
         let head = Command::new("git")
@@ -312,9 +318,9 @@ pub fn create_safety_snapshot(project_root: &str, label: &str) -> Result<String,
     }
 
     Ok(format!(
-        r#"{{"refName":{},"sha":{}}}"#,
+        r#"{{"refName":{},"sha":{},"untrackedOmitted":{}}}"#,
         escape_json_string(&ref_name),
-        escape_json_string(&sha)
+        escape_json_string(&sha), omitted
     ))
 }
 
@@ -332,7 +338,7 @@ pub fn list_safety_snapshots(project_root: &str) -> Result<String, String> {
         .map_err(|e| format!("列出快照失败: {}", e))?;
 
     if !out.status.success() {
-        return Ok("[]".to_string());
+        return Err(format!("列出快照失败: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
 
     let mut items = Vec::new();

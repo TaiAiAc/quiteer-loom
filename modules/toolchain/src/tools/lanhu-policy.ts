@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import lockfile from 'proper-lockfile';
 import { atomicJson } from '../../runtime/operation-history.mjs';
 import { relevance } from './document-reader.js';
@@ -22,6 +22,7 @@ export interface LanhuCatalogState {
   updatedAt: number;
   pages: LanhuCatalogPage[];
   selectedUrls: string[];
+  selectionRevision?: string;
 }
 export interface LanhuCachedPage {
   title: string;
@@ -131,23 +132,32 @@ export function getLanhuCatalogState(projectDir: string, address: string): { cat
   };
 }
 
+// Serialize only catalog edits. Browser/network work never holds this per-project lock.
+function editCatalog(projectDir: string, address: string, edit: (previous?: LanhuCatalogState) => LanhuCatalogState) {
+  const file = sourceCatalogFile(projectDir, address);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const release = lockfile.lockSync(file, { realpath: false });
+  try {
+    const previous = read<LanhuCatalogState>(file);
+    const next = edit(previous);
+    if (next !== previous) atomicJson(file, next);
+    return next;
+  } finally { release(); }
+}
+
 export function saveLanhuCatalog(
   projectDir: string,
   address: string,
   rawPages: Array<{ title: string; url: string }>,
   selectedUrls?: string[],
 ): { catalog: LanhuCatalogState; nextPullAt: number } {
-  const file = sourceCatalogFile(projectDir, address);
-  const existing = read<LanhuCatalogState>(file);
-  const validUrls = new Set(rawPages.map(p => p.url));
-  const keptSelected = (selectedUrls ?? existing?.selectedUrls ?? []).filter(url => validUrls.has(url));
-  const catalog: LanhuCatalogState = {
-    url: new URL(address).href,
-    updatedAt: Date.now(),
-    pages: enrichCatalogPages(projectDir, address, rawPages),
-    selectedUrls: keptSelected,
-  };
-  atomicJson(file, catalog);
+  const pages = enrichCatalogPages(projectDir, address, rawPages);
+  const valid = new Set(pages.map(p => p.url));
+  const catalog = editCatalog(projectDir, address, previous => ({
+    url: new URL(address).href, updatedAt: Date.now(), pages,
+    selectedUrls: (selectedUrls ?? previous?.selectedUrls ?? []).filter(url => valid.has(url)),
+    selectionRevision: selectedUrls ? randomUUID() : previous?.selectionRevision,
+  }));
   const { service, scope } = lanhuLimitFiles(address);
   return { catalog, nextPullAt: Math.max(deadline(scope), deadline(service)) };
 }
@@ -180,16 +190,12 @@ export async function syncLanhuCatalog(projectDir: string, address: string, fetc
 }
 
 export function updateLanhuSelection(projectDir: string, address: string, selectedUrls: string[]): { catalog: LanhuCatalogState; nextPullAt: number } {
-  const file = sourceCatalogFile(projectDir, address);
-  const existing = read<LanhuCatalogState>(file);
-  if (!existing) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
-  const validUrls = new Set(existing.pages.map(p => p.url));
-  const next: LanhuCatalogState = {
-    ...existing,
-    pages: enrichCatalogPages(projectDir, address, existing.pages),
-    selectedUrls: [...new Set(selectedUrls.filter(url => validUrls.has(url)))],
-  };
-  atomicJson(file, next);
+  const next = editCatalog(projectDir, address, existing => {
+    if (!existing) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
+    const valid = new Set(existing.pages.map(p => p.url));
+    return { ...existing, selectedUrls: [...new Set(selectedUrls.filter(url => valid.has(url)))], selectionRevision: randomUUID() };
+  });
+  next.pages = enrichCatalogPages(projectDir, address, next.pages);
   const { service, scope } = lanhuLimitFiles(address);
   return { catalog: next, nextPullAt: Math.max(deadline(scope), deadline(service)) };
 }
@@ -278,6 +284,23 @@ export async function pullLanhuSelectedPages(
     atomicJson(cachedPageFile(projectDir, address, page.url), { ...page, at });
     persistedUrls.add(page.url);
   };
+  // Historically a successful pull also saves the requested selection. Commit it only if
+  // an editor has not saved a newer one (even if they explicitly re-selected the same URLs).
+  const finishSelection = () => {
+    const requested = targets.map(page => page.url);
+    if (JSON.stringify(requested) === JSON.stringify(existing.selectedUrls)) return;
+    try {
+      editCatalog(projectDir, address, current => {
+        if (!current) throw new Error('蓝湖目录已移除。');
+        if (current.selectionRevision !== existing.selectionRevision) return current;
+        const valid = new Set(current.pages.map(page => page.url));
+        return { ...current, selectedUrls: requested.filter(url => valid.has(url)), selectionRevision: randomUUID() };
+      });
+    } catch (err) {
+      // A concurrent explicit edit owns the catalog; its selection takes precedence.
+      if ((err as NodeJS.ErrnoException).code !== 'ELOCKED') throw err;
+    }
+  };
   try {
     const until = next();
     if (until > Date.now()) {
@@ -291,20 +314,20 @@ export async function pullLanhuSelectedPages(
       if (!persistedUrls.has(page.url)) persistPage(page);
     }
     if (!persistedUrls.size) throw new Error('所选页面未提取到正文，已有快照已保留。');
-    const updated = saveLanhuCatalog(projectDir, address, existing.pages, targets.map(t => t.url));
+    finishSelection();
+    const updated = getLanhuCatalogState(projectDir, address);
     const missed = targets.length - persistedUrls.size;
-    return { catalog: updated.catalog, pulledCount: persistedUrls.size, nextPullAt: next(),
+    return { catalog: updated.catalog ?? existing, pulledCount: persistedUrls.size, nextPullAt: next(),
       message: missed ? `已保存 ${persistedUrls.size} 页，另有 ${missed} 页未提取到正文。` : undefined };
   } catch (err) {
-    if (persistedUrls.size > 0) {
-      saveLanhuCatalog(projectDir, address, existing.pages, targets.map(t => t.url));
-    }
     if (err instanceof LanhuRateLimit) {
       const until = Math.max(next(), err.until);
       atomicJson(service, { until });
+      if (persistedUrls.size) finishSelection();
       const partialNote = persistedUrls.size > 0 ? ` 已保存前 ${persistedUrls.size} 页。` : '';
       throw new Error('蓝湖返回 429，可再次手动拉取的时间为 ' + new Date(until).toISOString() + '。' + partialNote);
     }
+    if (persistedUrls.size) finishSelection();
     if (err instanceof LanhuAuthError && marked && !persistedUrls.size) fs.rmSync(scope, { force: true });
     throw err;
   } finally {

@@ -28,6 +28,8 @@ export async function createGitSafetySnapshot(
   const stash = await execFileAsync('git', ['-C', absRoot, 'stash', 'create', safeLabel]);
   let sha = stash.stdout.trim();
 
+  const { stdout: untracked } = await execFileAsync('git', ['-C', absRoot, 'ls-files', '--others', '--exclude-standard', '--directory', '-z', '--', ':/']);
+  if (!sha && untracked) throw new Error('只有未跟踪文件，未创建安全快照。请先单独备份这些文件。');
   if (!sha) {
     const { stdout } = await execFileAsync('git', ['-C', absRoot, 'rev-parse', 'HEAD']);
     sha = stdout.trim();
@@ -46,6 +48,6 @@ export async function createGitSafetySnapshot(
     refName,
     label: safeLabel,
     sha: shortSha,
-    compactText: `OK: snapshot '${safeLabel}' (${shortSha}) -> ${refName}`,
+    compactText: `OK: snapshot '${safeLabel}' (${shortSha}) -> ${refName}` + (untracked ? '；未跟踪文件未包含在此快照中。' : ''),
   };
 }

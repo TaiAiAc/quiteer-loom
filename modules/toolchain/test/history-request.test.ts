@@ -40,6 +40,11 @@ test('the desktop and CLI history handler restores a Feishu record once and expo
   const id = listHistory(ctx)[0].id;
   const preview = await historyRequest({ action: 'preview', id });
   assert.match(preview.description, /新记录/);
+  assert.equal(preview.project, ctx.project);
+  for (const action of ['preview', 'restore']) {
+    await assert.rejects(historyRequest({ action, id, project: path.join(home, 'other'), token: preview.token, confirmed: true }), /不属于指定项目/);
+  }
+  assert.equal(created, 0);
   await assert.rejects(historyRequest({ action: 'restore', id }), /确认/);
   await historyRequest({ action: 'restore', id, token: preview.token, confirmed: true });
   assert.deepEqual(rows, [{ record_id: 'new-1', fields: { Title: 'private cell' } }]);
@@ -68,6 +73,8 @@ test('a first CLI edit migrates SQLite-only workspaces and an intentionally empt
   db.exec('CREATE TABLE workspaces (id TEXT, name TEXT, primary_path TEXT, folders_json TEXT, sources_json TEXT, sort_order INTEGER)');
   db.prepare('INSERT INTO workspaces VALUES (?,?,?,?,?,0)').run('legacy', '旧名称', project, JSON.stringify([project]), '[]');
   db.close();
+  await assert.rejects(cliWorkspaces(['add', path.join(home, 'missing')]), /目录无效/);
+  await assert.rejects(cliWorkspaces(['add', path.join(config, 'quiteer.db')]), /目录无效/);
   await cliWorkspaces(['rename', 'legacy', '新名称']);
   assert.equal((await historyRequest({ action: 'registry-read' }))[0].name, '新名称');
   await assert.rejects(cliWorkspaces(['remove', 'legacy']), /--yes/);
