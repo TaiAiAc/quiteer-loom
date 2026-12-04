@@ -16,6 +16,8 @@ export class LanhuRateLimit extends Error {
   constructor(readonly until: number) { super('蓝湖限流 HTTP 429'); }
 }
 
+export class LanhuAuthError extends Error {}
+
 export function retryAfter(value: string | undefined, now = Date.now()): number {
   const raw = value?.trim() ?? '';
   const date = /^\d+$/.test(raw) ? now + Number(raw) * 1000 :
@@ -44,11 +46,8 @@ function deadline(file: string): number {
   return state.until;
 }
 
-export async function readLanhuSnapshot(projectDir: string, address: string, refresh: boolean,
-  fetchPage: (started: () => void) => Promise<string>): Promise<LanhuResult> {
+function lanhuLimitFiles(address: string): { shared: string; service: string; scope: string } {
   const url = new URL(address);
-  const key = hash(url.href);
-  const file = path.join(projectDir, 'lanhu-snapshots', key + '.json');
   // All project daemons of this OS user share a single pull slot. Contents remain project-local.
   const shared = path.join(os.homedir(), '.config', 'quiteer-loom', 'lanhu-limits');
   const host = /(^|\.)lanhuapp\.com$/i.test(url.hostname) ? 'lanhuapp.com' : url.origin;
@@ -56,11 +55,24 @@ export async function readLanhuSnapshot(projectDir: string, address: string, ref
   // A page deep link in the same document must not reset its cooldown.
   const parts = url.hash.slice(1).split('?');
   const params = new URLSearchParams(url.search);
-  for (const [k,v] of new URLSearchParams(parts.at(-1))) if (!params.has(k)) params.set(k,v);
+  for (const [k, v] of new URLSearchParams(parts.at(-1))) if (!params.has(k)) params.set(k, v);
   const doc = params.get('document_id') || params.get('docId') || params.get('project_id') || params.get('projectId') || params.get('pid') || params.get('sid');
-  for (const k of ['page','p','pageId','page_id','image_id','imageId','screenId']) url.searchParams.delete(k);
+  for (const k of ['page', 'p', 'pageId', 'page_id', 'image_id', 'imageId', 'screenId']) url.searchParams.delete(k);
   url.hash = '';
   const scope = path.join(shared, 'source-' + hash(doc ? host + ':' + doc : url.href) + '.json');
+  return { shared, service, scope };
+}
+
+export function clearLanhuCooldown(address: string): void {
+  const { scope } = lanhuLimitFiles(address);
+  fs.rmSync(scope, { force: true });
+}
+
+export async function readLanhuSnapshot(projectDir: string, address: string, refresh: boolean,
+  fetchPage: (started: () => void) => Promise<string>): Promise<LanhuResult> {
+  const key = hash(new URL(address).href);
+  const file = path.join(projectDir, 'lanhu-snapshots', key + '.json');
+  const { shared, service, scope } = lanhuLimitFiles(address);
   const next = () => Math.max(deadline(scope), deadline(service));
   function local(nextPullAt: number, message = ''): LanhuResult {
     const snapshot = read<Snapshot>(file);
@@ -79,10 +91,15 @@ export async function readLanhuSnapshot(projectDir: string, address: string, ref
       if ((err as NodeJS.ErrnoException).code !== 'ELOCKED') throw err;
       return local(next(), '本机已有蓝湖拉取正在进行，请稍后手动重试。');
     }
+    let marked = false;
+    const previousScopeUntil = deadline(scope);
     try {
       const until = next();
       if (until > Date.now()) return local(until, '蓝湖冷却中，可再次拉取的时间为 ' + new Date(until).toISOString());
-      const text = await fetchPage(() => atomicJson(scope, { until: Date.now() + cooldown }));
+      const text = await fetchPage(() => {
+        marked = true;
+        atomicJson(scope, { until: Date.now() + cooldown });
+      });
       const at = Date.now();
       atomicJson(file, { at, text });
       return { compactText: '[本次主动拉取蓝湖 · ' + new Date(at).toISOString() + ']\n' + text, nextPullAt: next() };
@@ -91,6 +108,10 @@ export async function readLanhuSnapshot(projectDir: string, address: string, ref
         const until = Math.max(next(), err.until);
         atomicJson(service, {until});
         throw new Error('蓝湖返回 429，可再次手动拉取的时间为 ' + new Date(until).toISOString() + '。本次未更新快照。');
+      }
+      if (err instanceof LanhuAuthError && marked) {
+        if (previousScopeUntil > Date.now()) atomicJson(scope, { until: previousScopeUntil });
+        else fs.rmSync(scope, { force: true });
       }
       throw err;
     } finally { await release(); }

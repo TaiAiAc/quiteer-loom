@@ -369,16 +369,26 @@ test('Lanhu stdio returns only the current prototype, selects sitemap pages and 
     t.mock.method(os, 'homedir', () => path.dirname(project));
     let clock = Date.now(), totalHits = 0, throttled = false;
     t.mock.method(Date, 'now', () => clock);
-    let rule = '三天', denied = false, shellOnly = false, detailHits = 0;
+    let rule = '三天', denied = false, shellOnly = false, detailHits = 0, passwordInProto = false, ssoRedirect = false;
     const server = createServer((request, response) => {
       totalHits++;
       if (throttled) { response.writeHead(429, {'Retry-After': '3600'}); response.end(); return; }
+      if (ssoRedirect && request.url?.startsWith('/web')) {
+        response.writeHead(302, { Location: '/sso/#/main/home' });
+        response.end();
+        return;
+      }
       response.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (ssoRedirect && request.url?.startsWith('/sso')) {
+        response.end('<html><title>蓝湖 SSO</title><body><div>扫码登录</div><input type="password" /></body></html>');
+        return;
+      }
       if (denied) { response.writeHead(403); response.end('无权限'); return; }
       if (request.url === '/refund.html') {
         detailHits++;
+        const pwd = passwordInProto ? '<input type="password" placeholder="请输入密码" />' : '';
         response.end('<html><title>退款确认</title><body><div id="base"><div class="ax_default">审核期限' +
-          rule + '</div><div style="display:none">未发布的文字</div></div></body></html>');
+          rule + pwd + '</div><div style="display:none">未发布的文字</div></div></body></html>');
       } else if (request.url === '/hidden.html') {
         response.end('<html><body><div id="base"><div class="ax_default">隐藏页面内容</div></div></body></html>');
       } else {
@@ -442,12 +452,25 @@ test('Lanhu stdio returns only the current prototype, selects sitemap pages and 
     const hits = totalHits;
     assert.match((await pull('刷新蓝湖')).text, /冷却中/);
     assert.equal(totalHits, hits);
+    throttled = false; shellOnly = false; passwordInProto = true; rule = '七天'; clock += 3_600_000;
+    const withPwd = await pull('拉取退款确认页');
+    assert.ok(!withPwd.error, withPwd.text);
+    assert.match(withPwd.text, /审核期限七天/);
+    ssoRedirect = true; clock += 610_000;
+    const sso = await pull('拉取蓝湖');
+    assert.equal(sso.error, true);
+    assert.match(sso.text, /未登录|登录/);
+    // Auth errors must not lock the 10-minute cooldown.
+    ssoRedirect = false; passwordInProto = false; rule = '九天';
+    const immediate = await pull('拉取退款确认页');
+    assert.ok(!immediate.error, immediate.text);
+    assert.match(immediate.text, /审核期限九天/);
     assert.equal((await ipc.call<{compactText:string}>('document_login', {alias:'checkout', action:'status'})).compactText, '未保存登录');
     assert.deepEqual(fs.readdirSync(project), []);
   });
 
 test('Lanhu cooldown survives daemon restart, shares a user slot, and keeps snapshot contents project-private', async t => {
-  const { readLanhuSnapshot, retryAfter, requestsLanhuPull } = await import('../src/tools/lanhu-policy.js');
+  const { readLanhuSnapshot, retryAfter, requestsLanhuPull, clearLanhuCooldown, LanhuAuthError } = await import('../src/tools/lanhu-policy.js');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lanhu-policy-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   t.mock.method(os, 'homedir', () => home);
@@ -486,4 +509,11 @@ test('Lanhu cooldown survives daemon restart, shares a user slot, and keeps snap
     {encoding:'utf8', env:{...process.env, HOME:home, USERPROFILE:home}});
   assert.match(child, /冷却中/);
   assert.match(child, /仅项目一/);
+  clearLanhuCooldown(url);
+  await assert.rejects(
+    readLanhuSnapshot(one, url, true, async mark => { mark(); throw new LanhuAuthError('未登录'); }),
+    /未登录/,
+  );
+  const retried = await readLanhuSnapshot(one, url, true, async mark => { mark(); return '登录后新内容'; });
+  assert.match(retried.compactText, /登录后新内容/);
 });

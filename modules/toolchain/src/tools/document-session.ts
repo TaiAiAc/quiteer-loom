@@ -7,6 +7,7 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { BrowserDocumentRequired, documentUrl, fetchStaticDocument, loginRequired, maxDocumentBytes, readDocument } from './document-reader.js';
 
 import { hostedLanhu, lanhuOriginAllowed, readLanhu } from './lanhu-reader.js';
+import { clearLanhuCooldown } from './lanhu-policy.js';
 
 type State = Awaited<ReturnType<BrowserContext['storageState']>>;
 interface Login { browser: Browser; context: BrowserContext }
@@ -143,6 +144,7 @@ export async function documentSession(workspace: ShadowWorkspace, address: strin
   if (!prototype) await readInBrowser(url, '', state);
   if (pending.get(file) !== job) throw new Error('登录已取消，请重新登录。');
   atomicJson(file, state);
+  if (prototype) clearLanhuCooldown(url.href);
   await browser.close();
   return prototype ? '登录已保存；点击「拉取最新」读取原型。' : '登录已保存，已成功试读文档';
 }

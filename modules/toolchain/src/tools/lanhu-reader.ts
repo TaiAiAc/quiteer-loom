@@ -1,6 +1,5 @@
 import type { BrowserContext, Frame, Page } from 'playwright-core';
-import { LanhuRateLimit, retryAfter } from './lanhu-policy.js';
-import { loginRequired } from './document-reader.js';
+import { LanhuAuthError, LanhuRateLimit, retryAfter } from './lanhu-policy.js';
 
 // A self-hosted installation stays on its registered origin. The hosted player
 // also loads its published Axure HTML from a separate Lanhu HTTPS origin.
@@ -10,6 +9,10 @@ export function hostedLanhu(url: URL): boolean {
 
 export function lanhuOriginAllowed(source: URL, target: URL): boolean {
   return !target.username && !target.password && (source.origin === target.origin || (hostedLanhu(source) && hostedLanhu(target)));
+}
+
+function isLanhuLoginUrl(url: URL): boolean {
+  return /\/(?:sso|login|signin)(?:\/|$)/i.test(url.pathname) || /^sso\./i.test(url.hostname);
 }
 
 interface Entry { title: string; url: string }
@@ -23,9 +26,13 @@ interface PrototypeFrame {
 async function inspect(frame: Frame, contentFrame: boolean): Promise<PrototypeFrame> {
   return frame.evaluate((contentFrame) => {
     const bodyText = document.body?.innerText.trim().slice(0, 600) ?? '';
-    const denied = /^(?:请先登录|请登录后|无权访问|没有访问权限|分享已失效|分享已过期|请输入访问密码|请完成验证|请输入验证码|安全验证|人机验证)/.test(bodyText) ||
-      /\/(?:login|signin)(?:\/|$)/i.test(location.pathname) ||
+    const isLoginUrl = /\/(?:sso|login|signin)(?:\/|$)/i.test(location.pathname) || /^sso\./i.test(location.hostname);
+    const base = document.querySelector<HTMLElement>('#base');
+    const axureBody = base?.querySelector('.ax_default, [data-label], [id^=u], [class*="ax_"]') ? base : null;
+    const explicitDenied = /^(?:请先登录|请登录后|无权访问|没有访问权限|分享已失效|分享已过期|请输入访问密码|请完成验证|请输入验证码|安全验证|人机验证)/.test(bodyText);
+    const topLoginPrompt = /^(?:登录蓝湖|扫码登录|账号密码登录)/.test(bodyText) ||
       Array.from(document.querySelectorAll<HTMLElement>('input[type=password]')).some(el => el.checkVisibility({ visibilityProperty: true }));
+    const denied = isLoginUrl || (!axureBody && (contentFrame ? explicitDenied : (explicitDenied || topLoginPrompt)));
     let visited = 0;
     const pages: {title: string; url: string}[] = [];
     type Node = { pageName?: string; name?: string; url?: string; children?: Node[] };
@@ -48,14 +55,18 @@ async function inspect(frame: Frame, contentFrame: boolean): Promise<PrototypeFr
       const title = a.innerText.trim();
       if (title) pages.push({title, url: a.href});
     }
-    const base = document.querySelector<HTMLElement>('#base');
-    const axureBody = base?.querySelector('.ax_default, [data-label], [id^=u]') ? base : null;
     // A toolbar or document title is not evidence of prototype contents.
     const main = document.querySelector<HTMLElement>('main,article,[role="main"]');
     const semantic = main?.querySelector('h1,h2') && main.querySelector('p,li,td,dd') ? main : null;
     const root = axureBody ?? (contentFrame ? semantic : null);
     const heading = root?.querySelector<HTMLElement>('h1,h2');
-    const body = root?.checkVisibility({ visibilityProperty: true }) ? root.innerText.trim().slice(0, 24000) : '';
+    let body = root?.checkVisibility({ visibilityProperty: true }) ? root.innerText.trim().slice(0, 24000) : '';
+    if (!body && contentFrame && document.body?.checkVisibility({ visibilityProperty: true })) {
+      const fallback = document.body.innerText.trim();
+      if (fallback.length >= 10 && !/^(?:分享|返回项目|全屏|缩放|适应屏幕|自适应|100%|\s|·)+$/.test(fallback)) {
+        body = fallback.slice(0, 24000);
+      }
+    }
     return {title: heading?.innerText.trim() || document.title, body, pages, denied};
   }, contentFrame);
 }
@@ -69,14 +80,17 @@ function safePage(url: string, base: string, source: URL): URL | undefined {
 
 async function navigate(page: Page, target: URL, source: URL) {
   const response = await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 15_000 });
-  if (!lanhuOriginAllowed(source, new URL(page.url()))) throw new Error('原型跳转到其他站点，请在工作区登录或登记最终原型链接。');
+  const finalUrl = new URL(page.url());
+  if (!lanhuOriginAllowed(source, finalUrl)) throw new Error('原型跳转到其他站点，请在工作区登录或登记最终原型链接。');
   if (response?.status() === 429) throw new LanhuRateLimit(retryAfter(response.headers()['retry-after']));
-  if (!response || [401, 403].includes(response.status())) throw new Error(loginRequired);
+  if (isLanhuLoginUrl(finalUrl) || !response || [401, 403].includes(response.status())) {
+    throw new LanhuAuthError('蓝湖会话未登录或已过期，请在桌面端「资料源 → 蓝湖原型 → 试读 / 登录」中点击「登录此站点」完成后重试。');
+  }
   if (!response.ok()) throw new Error('原型访问失败，HTTP ' + response.status());
 }
 
-async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean) {
-  const end = performance.now() + 7000;
+async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean, timeoutMs = 20_000) {
+  const end = performance.now() + timeoutMs;
   let pages: Entry[] = [];
   do {
     const byUrl = new Map<string, Entry>();
@@ -93,6 +107,10 @@ async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean) {
             if (!await owner.isVisible()) continue;
             contentFrame ||= await owner.evaluate(el => el instanceof Element && /axure|prototype|mainframe/i.test(
               [el.id, el.getAttribute('name'), el.getAttribute('title')].join(' ')));
+            if (!contentFrame) {
+              const box = await owner.boundingBox();
+              if (box && box.width >= 240 && box.height >= 160) contentFrame = true;
+            }
           } finally { await owner.dispose(); }
         }
         data = await inspect(frame, contentFrame);
@@ -101,7 +119,9 @@ async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean) {
         if (frame.isDetached() || /execution context was destroyed/i.test(String(error))) continue;
         throw error;
       }
-      if (data.denied) throw new Error('原型要求登录或人工验证，或当前分享不可访问，请在工作区试读并确认权限。');
+      if (data.denied) {
+        throw new LanhuAuthError('原型要求登录或人工验证，或当前分享不可访问，请在桌面端「试读 / 登录」中重新登录并确认权限。');
+      }
       for (const entry of data.pages) {
         const target = safePage(entry.url, frame.url(), source);
         if (target && !byUrl.has(target.href)) byUrl.set(target.href, { title: entry.title, url: target.href });
@@ -119,12 +139,18 @@ export async function readLanhu(context: BrowserContext, source: URL, query: str
   let backoff: LanhuRateLimit | undefined;
   await context.route('**/*', async route => {
     const request = route.request();
-    if (backoff || !['GET','HEAD'].includes(request.method()) || !lanhuOriginAllowed(source, new URL(request.url()))) return route.abort();
+    const rawUrl = request.url();
+    if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) return route.continue();
+    let target: URL;
+    try { target = new URL(rawUrl); } catch { return route.abort(); }
+    if (backoff || !['GET', 'HEAD', 'OPTIONS'].includes(request.method()) || !lanhuOriginAllowed(source, target)) return route.abort();
     return route.continue();
   });
   const failedDocuments = new Map<string, number>();
   context.on('response', response => {
-    if (response.status() === 429 && lanhuOriginAllowed(source, new URL(response.url()))) {
+    let target: URL;
+    try { target = new URL(response.url()); } catch { return; }
+    if (response.status() === 429 && lanhuOriginAllowed(source, target)) {
       backoff = new LanhuRateLimit(Math.max(backoff?.until ?? 0, retryAfter(response.headers()['retry-after'])));
     }
     if (response.request().resourceType() === 'document' && response.status() >= 400) {
@@ -166,11 +192,16 @@ async function readPages(context: BrowserContext, source: URL, query: string, fa
   if (selected && bodies.some(b => b.url === selected.url)) bodies = bodies.filter(b => b.url === selected.url);
   if (bodies.some(b => failedDocuments.has(b.url.split('#')[0])) ||
       (!bodies.length && [...failedDocuments.values()].some(status => status === 401 || status === 403))) {
-    throw new Error('原型页面访问被拒绝，请检查分享权限并重新登录。');
+    throw new LanhuAuthError('原型页面访问被拒绝，请检查分享权限并重新登录。');
   }
   if (!bodies.length) {
+    const currentUrl = safePage(page.url(), source.href, source);
+    if (currentUrl && isLanhuLoginUrl(currentUrl)) {
+      throw new LanhuAuthError('蓝湖会话未登录或已过期，请在桌面端「资料源 → 蓝湖原型 → 试读 / 登录」中点击「登录此站点」完成后重试。');
+    }
     if (catalog) throw new Error('已取得原型目录，请指定要读取的页面：\n' + catalog);
-    throw new Error('未取得可验证的原型正文。请确认分享权限、打开具体 Axure 原型页并登记链接；图片或播放器工具栏不能作为正文。');
+    const childFrames = page.frames().filter(frame => frame !== page.mainFrame()).length;
+    throw new Error(`未取得可验证的原型正文（当前路径：${new URL(page.url()).pathname}，子框架：${childFrames}）。请确认分享权限、打开具体 Axure 原型页并登记链接；图片或播放器工具栏不能作为正文。`);
   }
   const content = bodies.map(b => [selected?.title ?? b.title, b.body].join('\n')).join('\n\n');
   const citation = selected && !new URL(selected.url).search ? selected.url : source.href;

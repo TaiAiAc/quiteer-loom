@@ -1,5 +1,5 @@
-use shadow_core::ipc::send_ndjson_request;
-use shadow_core::json::escape_json_string;
+use shadow_core::ipc::{send_ndjson_request, send_ndjson_request_with_timeout};
+use shadow_core::json::{escape_json_string, parse_json};
 use shadow_core::workspace::resolve_workspace_endpoint;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -106,12 +106,31 @@ fn next_id(prefix: &str) -> String {
     format!("qs-{}-{}", prefix, nanos)
 }
 
-fn is_daemon_alive(socket_path: &str) -> bool {
+fn probe_daemon_health(socket_path: &str) -> Option<String> {
     let req = format!(
         r#"{{"id":{},"method":"health"}}"#,
         escape_json_string(&next_id("probe"))
     );
-    send_ndjson_request(socket_path, &req).is_ok()
+    send_ndjson_request(socket_path, &req).ok()
+}
+
+fn daemon_health_compatible(raw: &str) -> bool {
+    let Ok(parsed) = parse_json(raw) else {
+        return false;
+    };
+    let Some(methods) = parsed
+        .get("result")
+        .and_then(|r| r.get("ipcMethods"))
+        .and_then(|m| m.as_array())
+    else {
+        return false;
+    };
+    let has = |name: &str| methods.iter().any(|item| item.as_str() == Some(name));
+    has("read_lanhu_snapshot") && has("document_login")
+}
+
+fn is_daemon_alive(socket_path: &str) -> bool {
+    probe_daemon_health(socket_path).is_some()
 }
 
 const BUNDLED_DAEMON_CLI: &str = "resources/toolchain/dist/cli/daemon-cli.js";
@@ -240,12 +259,25 @@ pub fn ensure_daemon_started(
     let ep = resolve_workspace_endpoint(trimmed, None);
     let mut stopped = state.explicitly_stopped.lock().map_err(|_| "守护进程状态不可用")?;
     if explicit_connect { stopped.remove(&ep.socket_path); }
-    if is_daemon_alive(&ep.socket_path) {
-        return Ok(format!(
-            r#"{{"started":false,"alreadyRunning":true,"projectHash":{},"socketPath":{}}}"#,
-            escape_json_string(&ep.project_hash),
-            escape_json_string(&ep.socket_path)
-        ));
+    if let Some(raw) = probe_daemon_health(&ep.socket_path) {
+        if daemon_health_compatible(&raw) {
+            return Ok(format!(
+                r#"{{"started":false,"alreadyRunning":true,"projectHash":{},"socketPath":{}}}"#,
+                escape_json_string(&ep.project_hash),
+                escape_json_string(&ep.socket_path)
+            ));
+        }
+        let req = format!(
+            r#"{{"id":{},"method":"shutdown"}}"#,
+            escape_json_string(&next_id("upgrade-stop"))
+        );
+        let _ = send_ndjson_request_with_timeout(&ep.socket_path, &req, 5_000);
+        for _ in 0..25 {
+            if !is_daemon_alive(&ep.socket_path) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 
     if stopped.contains(&ep.socket_path) {
@@ -434,5 +466,19 @@ mod tests {
         assert!(file_err.contains("不是有效目录"), "got: {file_err}");
 
         fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn health_compatibility_requires_lanhu_and_document_login_methods() {
+        assert!(!daemon_health_compatible(r#"{"ok":true,"result":{"pid":1}}"#));
+        assert!(!daemon_health_compatible(
+            r#"{"ok":true,"result":{"ipcMethods":["health","document_login"]}}"#
+        ));
+        assert!(!daemon_health_compatible(
+            r#"{"ok":true,"result":{"ipcMethods":["health","read_lanhu_snapshot"]}}"#
+        ));
+        assert!(daemon_health_compatible(
+            r#"{"ok":true,"result":{"ipcMethods":["health","document_login","read_lanhu_snapshot"]}}"#
+        ));
     }
 }

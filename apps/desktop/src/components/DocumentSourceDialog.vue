@@ -36,7 +36,10 @@ async function run(action: 'read' | 'refresh' | 'start' | 'finish' | 'status' | 
     if (action === 'read' || action === 'refresh') {
       preview.value = result.compactText;
       updateDeadline(result.nextPullAt);
-    } else status.value = result.compactText;
+    } else {
+      status.value = result.compactText;
+      if (action === 'finish') updateDeadline(0);
+    }
   } catch (e) {
     error.value = String(e);
     if (lanhu.value && action === 'refresh') {
