@@ -35,10 +35,13 @@ test('managed file edits preserve user settings and stop at collisions', () => {
 test('startup installs five clients, off survives another startup, and an open MCP session detaches and reattaches', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-attach-'));
   const client = new Client({ name:'hotplug-test', version:'1' });
-  const stale = new Client({ name:'other-workspace', version:'1' });
+  const stale = new Client({ name: 'other-workspace', version: '1' });
   t.after(async () => {
-    await Promise.all([client.close(), stale.close()]);
-    fs.rmSync(home, { recursive: true, force: true });
+    try {
+      await Promise.all([client.close(), stale.close()]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
   for (const dir of ['.codex','.claude','.cursor','.gemini','.dsh','project','other']) fs.mkdirSync(path.join(home,dir));
   const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home,'.codex'),

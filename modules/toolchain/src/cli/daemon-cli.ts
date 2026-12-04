@@ -12,6 +12,7 @@ import { resolvePluginDir } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
 import { configureDeepSeek } from './deepseek-setup.js';
+import { externalMcpServers } from './external-mcp.js';
 import { cliWorkspaces, runHistoryCli } from './history.js';
 
 type CliCommand = 'start' | 'stop' | 'status' | 'setup' | 'ui' | 'doctor' | 'feishu';
@@ -59,13 +60,23 @@ function parseArgs(argv: string[]): ParsedCliArgs {
   return { command: command as CliCommand, subArg, projectRoot, cacheDir, noLint, noTypecheck, disableFlag };
 }
 
-function writeWithBackup(filePath: string, content: string): void {
+function writeWithBackup(filePath: string, content: string, expected?: string | null): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  if (fs.existsSync(filePath)) {
-    const ts = Math.floor(Date.now() / 1000);
-    fs.copyFileSync(filePath, `${filePath}.bak.${ts}-${randomUUID()}`, fs.constants.COPYFILE_EXCL);
+  const temporary = filePath + '.loom-' + randomUUID();
+  try {
+    const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
+    fs.writeFileSync(temporary, content, { flag: 'wx', mode: mode === undefined ? 0o600 : mode & 0o777 });
+    if (expected !== undefined && expected !== (fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null)) {
+      throw new Error('配置刚被更新，请重试：' + filePath);
+    }
+    if (fs.existsSync(filePath)) {
+      const ts = Math.floor(Date.now() / 1000);
+      fs.copyFileSync(filePath, `${filePath}.bak.${ts}-${randomUUID()}`, fs.constants.COPYFILE_EXCL);
+    }
+    fs.renameSync(temporary, filePath);
+  } finally {
+    fs.rmSync(temporary, { force: true });
   }
-  fs.writeFileSync(filePath, content, 'utf8');
 }
 
 function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: string, cacheDir?: string): void {
@@ -98,9 +109,7 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
         command: mcpCommand,
         args: [...mcpPrefix, '--project', projectRoot, '--agent', agent, ...(disableFlag ? [disableFlag] : [])],
       },
-      'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest'] },
-      'windows-mcp': { command: 'uvx', args: ['windows-mcp', 'serve'] },
-      peekaboo: { command: 'npx', args: ['-y', '@steipete/peekaboo', 'mcp'] },
+      ...externalMcpServers(),
     },
   });
 
@@ -121,9 +130,16 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
       console.log(result.launchCommand);
     } else if (agent === 'claude-code' || agent === 'claude') {
       const p1 = path.join(home, '.claude', 'settings.json');
-      const p2 = path.join(home, '.claude', 'mcp.json');
+      const p2 = path.join(process.env.CLAUDE_CONFIG_DIR || home, '.claude.json');
+      const before = fs.existsSync(p2) ? fs.readFileSync(p2, 'utf8') : null;
+      const profile = JSON.parse(before ?? '{}');
+      if (!profile || typeof profile !== 'object' || Array.isArray(profile)
+        || (profile.mcpServers !== undefined && (!profile.mcpServers || typeof profile.mcpServers !== 'object' || Array.isArray(profile.mcpServers)))) {
+        throw new Error('Claude 用户配置的 mcpServers 格式无效。');
+      }
+      profile.mcpServers = { ...profile.mcpServers, ...buildMcpObj('claude-code').mcpServers };
       writeWithBackup(p1, JSON.stringify(buildHooksObj('claude-code', 'Bash|Edit|Write|MultiEdit', 'Edit|Write|MultiEdit'), null, 2));
-      writeWithBackup(p2, JSON.stringify(buildMcpObj('claude-code'), null, 2));
+      writeWithBackup(p2, JSON.stringify(profile, null, 2), before);
       written.push(p1, p2);
     } else if (agent === 'antigravity' || agent === 'agy') {
       const p1 = path.join(home, '.gemini', 'config', 'mcp_config.json');
@@ -148,7 +164,9 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
       const argsList = [...mcpPrefix, '--project', projectRoot, '--agent', 'codex', ...(disableFlag ? [disableFlag] : [])]
         .map((a) => JSON.stringify(a))
         .join(', ');
-      const toml = `[mcp_servers.shadow-toolchain]\ncommand = ${JSON.stringify(mcpCommand)}\nargs = [${argsList}]\n\n[mcp_servers.chrome-devtools]\ncommand = "npx"\nargs = ["-y", "chrome-devtools-mcp@latest"]\n`;
+      const external = Object.entries(externalMcpServers()).map(([name, server]) =>
+        `[mcp_servers.${name}]\ncommand = ${JSON.stringify(server.command)}\nargs = ${JSON.stringify(server.args)}\n`);
+      const toml = [`[mcp_servers.shadow-toolchain]\ncommand = ${JSON.stringify(mcpCommand)}\nargs = [${argsList}]\n`, ...external].join('\n');
       writeWithBackup(p1, toml);
       writeWithBackup(
         p2,
@@ -172,6 +190,10 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === 'external-mcp') {
+    console.log(JSON.stringify(externalMcpServers()));
+    return;
+  }
   if (process.argv[2] === 'harness') {
     const { configureHarness } = await import('./harness-setup.js');
     const args = process.argv.slice(3);

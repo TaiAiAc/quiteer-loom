@@ -397,6 +397,7 @@ const autoHarness = useAutoHarness(projectRoot, computed(() => computeDisabledCa
 const agentGuides = computed(() =>
   buildAgentAdapterGuides(projectRoot.value, {
     ...integrationToggles.value,
+    externalMcp: runtimePrereqs.value.externalMcp,
     mcpCommand: runtimePrereqs.value.mcpCommand || undefined,
     mcpPrefixArgs: runtimePrereqs.value.mcpServerPath ? [runtimePrereqs.value.mcpServerPath] : undefined,
   }),
@@ -2222,10 +2223,10 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
                   >随包内置</STag>
                   <STag
                     v-else-if="item.key === 'includeWindowsMcp'"
-                    :color="runtimePrereqs.uvx ? 'primary' : 'accent'"
+                    :color="runtimePrereqs.externalMcp?.['windows-mcp'] ? 'primary' : 'accent'"
                     variant="soft"
                     size="sm"
-                  >{{ runtimePrereqs.uvx ? 'uvx 就绪' : '缺 uvx (需装 uv)' }}</STag>
+                  >{{ runtimePrereqs.externalMcp?.['windows-mcp'] ? '已找到启动程序' : '需安装 Windows-MCP 或 uv' }}</STag>
                   <STag
                     v-else
                     :color="runtimePrereqs.npx ? 'primary' : 'accent'"
