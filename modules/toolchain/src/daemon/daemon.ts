@@ -73,7 +73,30 @@ const IGNORED_DIRS = new Set([
   'out',
   'build',
   '.cache',
+  'target',
+  'coverage',
+  '.turbo',
+  '.nuxt',
+  '.next',
+  '.output',
+  '.vite',
+  '.venv',
+  'venv',
+  '__pycache__',
+  'graphify-out',
 ]);
+
+function isIgnoredWatchPath(relPath: string): boolean {
+  if (!relPath) return false;
+  for (const seg of relPath.split(/[/\\]/)) {
+    if (!seg) continue;
+    if (IGNORED_DIRS.has(seg)) return true;
+    if (/^\.(?:venv|screenshots|eb-tmp|electron-signing|idea|vscode|agents|claude|codex|mastergo|workbuddy)/i.test(seg)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Quiteer Loom 后台守护进程主控制器：
@@ -870,12 +893,8 @@ export class ShadowToolchainDaemon {
       const chokidar = await import('chokidar');
       const watcher = chokidar.watch(projectRoot, {
         ignoreInitial: true,
-        ignored: (targetPath: string) => {
-          const rel = path.relative(projectRoot, targetPath);
-          if (!rel) return false;
-          const firstSeg = rel.split(path.sep)[0];
-          return IGNORED_DIRS.has(firstSeg);
-        },
+        followSymlinks: false,
+        ignored: (targetPath: string) => isIgnoredWatchPath(path.relative(projectRoot, targetPath)),
       });
       watcher.on('add', (p: string) => this.handleFileEvent(p));
       watcher.on('change', (p: string) => this.handleFileEvent(p));
@@ -890,9 +909,7 @@ export class ShadowToolchainDaemon {
 
     try {
       const nativeWatcher = fs.watch(projectRoot, { recursive: true }, (_event, filename) => {
-        if (!filename) return;
-        const firstSeg = filename.split(path.sep)[0];
-        if (IGNORED_DIRS.has(firstSeg)) return;
+        if (!filename || isIgnoredWatchPath(filename)) return;
         const full = path.join(projectRoot, filename);
         if (!fs.existsSync(full)) {
           this.store.removeFile(full);

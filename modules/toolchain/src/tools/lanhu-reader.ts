@@ -11,6 +11,19 @@ export function lanhuOriginAllowed(source: URL, target: URL): boolean {
   return !target.username && !target.password && (source.origin === target.origin || (hostedLanhu(source) && hostedLanhu(target)));
 }
 
+function isLanhuOssHost(url: URL): boolean {
+  return url.protocol === 'https:' && !url.port && /^lanhu-[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/i.test(url.hostname);
+}
+
+export function isLanhuAssetRequest(source: URL, target: URL, method: string): boolean {
+  const upper = method.toUpperCase();
+  if (lanhuOriginAllowed(source, target)) {
+    return ['GET', 'HEAD', 'OPTIONS'].includes(upper) ||
+      (upper === 'POST' && /^\/api\/dayu\/design\/project\/permission$/i.test(target.pathname));
+  }
+  return hostedLanhu(source) && isLanhuOssHost(target) && ['GET', 'HEAD', 'OPTIONS'].includes(upper);
+}
+
 function isLanhuLoginUrl(url: URL): boolean {
   return /\/(?:sso|login|signin)(?:\/|$)/i.test(url.pathname) || /^sso\./i.test(url.hostname);
 }
@@ -78,6 +91,45 @@ function safePage(url: string, base: string, source: URL): URL | undefined {
   } catch { /* A player can expose non-navigable placeholders. */ }
 }
 
+export function extractLanhuManifestPages(manifest: unknown, source: URL): Entry[] {
+  if (!manifest || typeof manifest !== 'object') return [];
+  const record = manifest as {
+    sitemap?: { rootNodes?: unknown };
+    pages?: Record<string, { html?: { sign_md5?: unknown } }>;
+  };
+  const top = record.sitemap?.rootNodes;
+  if (!Array.isArray(top)) return [];
+  const pageMap = record.pages && typeof record.pages === 'object' ? record.pages : {};
+  type ManifestNode = { pageName?: unknown; name?: unknown; url?: unknown; children?: unknown };
+  const stack = top.slice(0, 500).reverse().map(node => ({ node: node as ManifestNode, parent: '', depth: 0 }));
+  const result: Entry[] = [];
+  const seen = new Set<string>();
+  let visited = 0;
+  while (stack.length && visited++ < 2000 && result.length < 500) {
+    const { node, parent, depth } = stack.pop()!;
+    if (!node || typeof node !== 'object') continue;
+    const name = typeof node.pageName === 'string' ? node.pageName : typeof node.name === 'string' ? node.name : '';
+    const title = [parent, name].filter(Boolean).join(' / ').slice(0, 400);
+    if (name && typeof node.url === 'string' && node.url) {
+      const signMd5 = pageMap[node.url]?.html?.sign_md5;
+      const rawUrl = typeof signMd5 === 'string' && signMd5
+        ? `https://axure-file.lanhuapp.com/${signMd5.replace(/^\/+/, '')}`
+        : node.url;
+      const target = safePage(rawUrl, source.href, source);
+      if (target && !seen.has(target.href)) {
+        seen.add(target.href);
+        result.push({ title, url: target.href });
+      }
+    }
+    if (depth < 16 && Array.isArray(node.children)) {
+      for (const child of node.children.slice(0, 500).reverse()) {
+        stack.push({ node: child as ManifestNode, parent: title, depth: depth + 1 });
+      }
+    }
+  }
+  return result;
+}
+
 async function navigate(page: Page, target: URL, source: URL) {
   const response = await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 15_000 });
   const finalUrl = new URL(page.url());
@@ -89,7 +141,13 @@ async function navigate(page: Page, target: URL, source: URL) {
   if (!response.ok()) throw new Error('原型访问失败，HTTP ' + response.status());
 }
 
-async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean, timeoutMs = 20_000) {
+async function inspectPlayer(
+  page: Page,
+  source: URL,
+  directoryOnly: boolean,
+  hasManifestPages: () => boolean = () => false,
+  timeoutMs = 20_000,
+) {
   const end = performance.now() + timeoutMs;
   let pages: Entry[] = [];
   do {
@@ -129,7 +187,7 @@ async function inspectPlayer(page: Page, source: URL, directoryOnly: boolean, ti
       if (data.body) bodies.push({title: data.title, body: data.body, url: frame.url()});
     }
     pages = [...byUrl.values()];
-    if (bodies.length || (directoryOnly && pages.length)) return { pages, bodies };
+    if (bodies.length || (directoryOnly && (pages.length || hasManifestPages()))) return { pages, bodies };
     await new Promise(resolve => setTimeout(resolve, 200));
   } while (performance.now() < end);
   return { pages, bodies: [] };
@@ -143,10 +201,12 @@ export async function readLanhu(context: BrowserContext, source: URL, query: str
     if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) return route.continue();
     let target: URL;
     try { target = new URL(rawUrl); } catch { return route.abort(); }
-    if (backoff || !['GET', 'HEAD', 'OPTIONS'].includes(request.method()) || !lanhuOriginAllowed(source, target)) return route.abort();
+    if (backoff || !isLanhuAssetRequest(source, target, request.method())) return route.abort();
     return route.continue();
   });
   const failedDocuments = new Map<string, number>();
+  const manifestPages: Entry[] = [];
+  const manifestTasks: Promise<void>[] = [];
   context.on('response', response => {
     let target: URL;
     try { target = new URL(response.url()); } catch { return; }
@@ -156,18 +216,45 @@ export async function readLanhu(context: BrowserContext, source: URL, query: str
     if (response.request().resourceType() === 'document' && response.status() >= 400) {
       failedDocuments.set(response.url().split('#')[0], response.status());
     }
+    if (response.ok() && /\.json$/i.test(target.pathname) && (isLanhuOssHost(target) || lanhuOriginAllowed(source, target))) {
+      manifestTasks.push(
+        response.json()
+          .then(data => {
+            for (const entry of extractLanhuManifestPages(data, source)) {
+              if (!manifestPages.some(existing => existing.url === entry.url)) manifestPages.push(entry);
+            }
+          })
+          .catch(() => { /* Ignore non-manifest JSON responses. */ }),
+      );
+    }
   });
-  try { return await readPages(context, source, query, failedDocuments, started); }
+  try { return await readPages(context, source, query, failedDocuments, manifestPages, manifestTasks, started); }
   finally { if (backoff) throw backoff; }
 }
 
-async function readPages(context: BrowserContext, source: URL, query: string, failedDocuments: Map<string, number>, started?: () => void) {
+function stripUrlQuery(rawUrl: string): string {
+  return rawUrl.split('#')[0].split('?')[0];
+}
+
+async function readPages(
+  context: BrowserContext,
+  source: URL,
+  query: string,
+  failedDocuments: Map<string, number>,
+  manifestPages: Entry[],
+  manifestTasks: Promise<void>[],
+  started?: () => void,
+) {
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
   started?.();
   await navigate(page, source, source);
   const directoryOnly = /目录|页面列表|有哪些页|哪些页面|list pages|sitemap/i.test(query);
-  const initial = await inspectPlayer(page, source, directoryOnly);
+  const initial = await inspectPlayer(page, source, directoryOnly, () => manifestPages.length > 0);
+  await Promise.allSettled(manifestTasks);
+  for (const entry of manifestPages) {
+    if (!initial.pages.some(existing => existing.url === entry.url)) initial.pages.push(entry);
+  }
   if (initial.bodies.some(b => failedDocuments.has(b.url.split('#')[0]))) throw new Error('原型页面读取失败，请检查分享权限。');
   if (directoryOnly && !initial.pages.length && initial.bodies.length) {
     return ['未取得完整页面目录，当前可见页面', ...initial.bodies.map(b => b.title), source.href].join('\n');
@@ -183,13 +270,15 @@ async function readPages(context: BrowserContext, source: URL, query: string, fa
   if (matches.length > 1) throw new Error('问题匹配多个原型页面，请指定目录路径：' + matches.map(p => p.title).join('、'));
   const selected = matches[0];
   let bodies = initial.bodies;
-  if (selected && !bodies.some(item => item.url === selected.url)) {
+  if (selected && !bodies.some(item => stripUrlQuery(item.url) === stripUrlQuery(selected.url))) {
     // A second page forces navigation even for same-document hash routes.
     const detail = await context.newPage();
     await navigate(detail, new URL(selected.url), source);
     bodies = (await inspectPlayer(detail, source, false)).bodies;
   }
-  if (selected && bodies.some(b => b.url === selected.url)) bodies = bodies.filter(b => b.url === selected.url);
+  if (selected && bodies.some(b => stripUrlQuery(b.url) === stripUrlQuery(selected.url))) {
+    bodies = bodies.filter(b => stripUrlQuery(b.url) === stripUrlQuery(selected.url));
+  }
   if (bodies.some(b => failedDocuments.has(b.url.split('#')[0])) ||
       (!bodies.length && [...failedDocuments.values()].some(status => status === 401 || status === 403))) {
     throw new LanhuAuthError('原型页面访问被拒绝，请检查分享权限并重新登录。');

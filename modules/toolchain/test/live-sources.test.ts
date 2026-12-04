@@ -349,7 +349,7 @@ test('legacy pulls reject a packet from a different concurrent revision', async 
 
 test('prototype and PRD requests resolve a registered Lanhu source and preserve explicit vendor choice', async () => {
   const { promptSource } = await import('../src/tools/source-awareness.js');
-  const { lanhuOriginAllowed } = await import('../src/tools/lanhu-reader.js');
+  const { extractLanhuManifestPages, isLanhuAssetRequest, lanhuOriginAllowed } = await import('../src/tools/lanhu-reader.js');
   const source = { alias: 'checkout', label: '交付材料', kind: 'lanhu' as const, releaseVersion: 'v1',
     url: 'https://lanhuapp.com/web/#/prototype', pluginId: 'quiteer-plugin-lanhu' };
   const design = {...source, alias: 'other', kind: 'mastergo' as const};
@@ -361,6 +361,24 @@ test('prototype and PRD requests resolve a registered Lanhu source and preserve 
   for (const [host, allowed] of [['axure-file.lanhuapp.com', true], ['lanhuapp.com.example.org', false]] as const) {
     assert.equal(lanhuOriginAllowed(new URL(source.url), new URL('https://' + host)), allowed);
   }
+  const sourceUrl = new URL(source.url);
+  assert.equal(isLanhuAssetRequest(sourceUrl, new URL('https://lanhu-axure-file.oss-cn-beijing.aliyuncs.com/demo.json'), 'GET'), true);
+  assert.equal(isLanhuAssetRequest(sourceUrl, new URL('https://lanhuapp.com/api/dayu/design/project/permission'), 'POST'), true);
+  assert.equal(isLanhuAssetRequest(sourceUrl, new URL('https://evil.oss-cn-beijing.aliyuncs.com/demo.json'), 'GET'), false);
+  assert.equal(isLanhuAssetRequest(sourceUrl, new URL('https://lanhuapp.com/api/project/delete'), 'POST'), false);
+  const parsed = extractLanhuManifestPages({
+    sitemap: {
+      rootNodes: [{
+        pageName: '桌面端',
+        url: '',
+        children: [{ pageName: '安装页面', url: '安装页面.html' }],
+      }],
+    },
+    pages: {
+      '安装页面.html': { html: { sign_md5: 'abc123.html' } },
+    },
+  }, sourceUrl);
+  assert.deepEqual(parsed, [{ title: '桌面端 / 安装页面', url: 'https://axure-file.lanhuapp.com/abc123.html' }]);
 });
 
 test('Lanhu stdio returns only the current prototype, selects sitemap pages and fails after access is revoked',
