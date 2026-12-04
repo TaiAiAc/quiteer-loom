@@ -54,13 +54,20 @@ function finish(ctx, entry, status) {
   entry.finished = Date.now();
   atomicJson(filename(ctx, entry.id), entry);
 }
-export async function traceOperation(ctx, action, target, run, parent) {
+export function beginOperation(ctx, action, target, parent) {
   const entry = start(ctx, action, target);
   entry.parent = parent;
+  return {
+    checkpoint(remote) { entry.remote = remote; atomicJson(filename(ctx, entry.id), entry); },
+    finish(status) { finish(ctx, entry, status); },
+  };
+}
+export async function traceOperation(ctx, action, target, run, parent) {
+  const operation = beginOperation(ctx, action, target, parent);
   let result;
-  try { result = await run(remote => { entry.remote = remote; atomicJson(filename(ctx, entry.id), entry); }); }
-  catch (error) { finish(ctx, entry, 'failed'); throw error; }
-  finish(ctx, entry, 'success');
+  try { result = await run(operation.checkpoint); }
+  catch (error) { operation.finish('failed'); throw error; }
+  operation.finish('success');
   return result;
 }
 function dataFile(ctx, kind) {

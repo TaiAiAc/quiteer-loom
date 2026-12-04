@@ -18,9 +18,9 @@ function cliEnvironment() {
   return env;
 }
 
-function cliError(err, stdout, stderr) {
+function cliError(err, stdout, stderr, isApiCall = false) {
   if (err.code === 'ENOENT') return Object.assign(new Error('请点击「绑定飞书」安装飞书 CLI。'), { code: 'cli_missing' });
-  if (err.killed) return new Error('飞书操作等待超时，请重试。');
+  if (err.killed) return new Error('等待飞书 CLI 响应超时。');
   // Never echo the command line, device code or raw CLI diagnostics.
   for (const output of [stderr, stdout]) {
     try {
@@ -28,6 +28,7 @@ function cliError(err, stdout, stderr) {
       if (start < 0) continue;
       const detail = JSON.parse(output.slice(start, output.lastIndexOf('}') + 1));
       const code = detail.error?.subtype || detail.error?.type || detail.code;
+      if (isApiCall && Number.isInteger(detail.code) && detail.code !== 0) return new Error(`飞书 API 返回错误（${detail.code}）。`);
       const reason = String(detail.error?.message || detail.msg || '');
       const message = /expired|过期/i.test(code + ' ' + reason) ? '飞书授权已过期，请重新绑定。'
         : /denied|refused|cancel|拒绝/i.test(reason) ? '飞书授权已取消或未获批准，可以重新绑定。'
@@ -48,7 +49,7 @@ export async function runLarkCli(args, { timeout = 60_000, cwd, input, onStderr 
     const child = execFile(binary, args, {
       cwd, env: cliEnvironment(), timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024,
     }, (error, stdout, stderr) => {
-      if (error) reject(cliError(error, stdout, stderr));
+      if (error) reject(cliError(error, stdout, stderr, args[0] === 'api'));
       else resolve(stdout);
     });
     if (onStderr) createInterface({ input: child.stderr }).on('line', onStderr);
@@ -149,7 +150,7 @@ export async function larkRequest(method, apiPath, { params, body, output, cwd }
   if (output) return;
   const result = JSON.parse(stdout);
   if (result.ok === false || (result.code != null && result.code !== 0)) {
-    throw new Error(result.error?.message || result.msg || '飞书请求失败');
+    throw new Error(`飞书 API 返回错误（${result.code ?? result.error?.type ?? 'unknown'}）：${result.error?.message || result.msg || '请求失败'}`);
   }
   return result.data ?? result;
 }

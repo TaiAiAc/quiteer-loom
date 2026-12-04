@@ -13,7 +13,7 @@ import { getLarkCliStatus, loginWithLarkCli, logoutLarkCli } from './lark-cli-ad
 import { ensureLarkCli, getCliInstallation, uninstallLarkCli } from './install-lark-cli.mjs';
 import { collectAttachmentsWithCache, materializeTableArchive } from './materializer.mjs';
 import { projectContext, traceOperation } from '../../../toolchain/runtime/operation-history.mjs';
-import { writeTrackedRecord } from './record-history.mjs';
+import { writeReportBatch, writeTrackedRecord } from './record-history.mjs';
 
 function parseArgs(argv) {
   const cmd = argv[0] || 'help';
@@ -73,6 +73,16 @@ function flattenFieldValue(val, rowIndex, pendingAttachments) {
   }
   if (typeof val === 'object' && val.text) return val.text;
   return JSON.stringify(val);
+}
+
+function reportFields({ status, note }, opts) {
+  if ([status, note].some(value => value !== undefined && typeof value !== 'string') || !(status || note)) {
+    throw new Error('每条回填需要 status 或 note 文本。');
+  }
+  const fields = Object.create(null);
+  if (status) fields[opts.statusField || '状态'] = status;
+  if (note) fields[opts.noteField || '备注'] = note;
+  return fields;
 }
 
 async function main(opts) {
@@ -210,15 +220,36 @@ async function main(opts) {
   }
 
   if (opts.cmd === 'report-back') {
+    if (opts.input !== undefined) {
+      if (opts.input !== '-' || !opts.url || opts.recordId || opts.status || opts.note) {
+        throw new Error('批量回填需要 --url 和 --input -，每条记录的状态或备注通过标准输入提供。');
+      }
+      const { records } = JSON.parse(fs.readFileSync(0, 'utf8'));
+      if (!Array.isArray(records) || !records.length || records.length > 500) throw new Error('每批需要 1 至 500 条记录。');
+      const ids = new Set();
+      const updates = records.map(row => {
+        if (!row || typeof row.recordId !== 'string' || !/^[\w-]+$/.test(row.recordId) || ids.has(row.recordId)) {
+          throw new Error('批量回填需要有效且唯一的 recordId。');
+        }
+        ids.add(row.recordId);
+        return { record_id: row.recordId, fields: reportFields(row, opts) };
+      });
+      const recordIds = await writeReportBatch(projectContext(opts.project), opts.url, updates);
+      console.log(JSON.stringify({ recordIds }));
+      return;
+    }
     if (!opts.url || !opts.recordId || (!opts.status && !opts.note)) {
       throw new Error(
         '用法: quiteer-feishu-tables report-back --url <飞书多维表格URL> --record-id <rec_xxx> --status <状态> [--note <备注>] [--status-field 状态] [--note-field 备注]',
       );
     }
-    const fields = Object.create(null);
-    if (opts.status) fields[opts.statusField || '状态'] = opts.status;
-    if (opts.note) fields[opts.noteField || '备注'] = opts.note;
-    await writeTrackedRecord(projectContext(opts.project), opts.url, 'update', { id: opts.recordId, fields }, { label: '回填飞书记录' });
+    const fields = reportFields(opts, opts);
+    try {
+      await writeTrackedRecord(projectContext(opts.project), opts.url, 'update', { id: opts.recordId, fields }, { label: '回填飞书记录' });
+    } catch (error) {
+      if (error.beforeWrite) throw error;
+      throw new Error(`${error.message}。请先核对原表再重试。`, { cause: error });
+    }
     console.log(`OK: 已回填 ${opts.recordId} (${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(', ')})`);
     return;
   }
@@ -230,7 +261,8 @@ async function main(opts) {
   list / create / update / delete --url <链接> [--record-id <记录或行号>] [--fields <JSON>] [--stamp <行标记>] [--yes]
   login  --app-id <ID> --app-secret <SECRET> [--mode self-built|oauth]   保存凭据（默认自建应用）
   pull        --url <飞书表格URL> --project <项目目录> [--release v2.4.0] [--task-id <ID>]       拉取表格、下载截图并版本化归档
-  report-back --url <飞书多维表格URL> --record-id <rec_xxx> --status <状态> [--note <备注>]      回填飞书多维表格状态与备注`);
+  report-back --url <飞书多维表格URL> --record-id <rec_xxx> --status <状态> [--note <备注>]      回填飞书多维表格状态与备注
+  report-back --url <飞书多维表格URL> --input -    从标准输入读取 {"records":[{"recordId":"rec_xxx","status":"复测"}]} 批量回填`);
 }
 
 async function dispatch() {

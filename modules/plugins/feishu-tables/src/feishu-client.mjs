@@ -20,18 +20,18 @@ export async function createTableRequest() {
     const response = await fetch(url, { method, signal: AbortSignal.timeout(60_000),
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body && JSON.stringify(body) });
-    if (!response.ok) throw new Error(`飞书请求失败（HTTP ${response.status}），请检查表格权限。`);
+    if (!response.ok) throw new Error(`飞书 API 返回错误（HTTP ${response.status}）。`);
     if (output && !response.headers.get('content-type')?.includes('application/json')) {
       fs.writeFileSync(path.join(cwd, output), Buffer.from(await response.arrayBuffer()));
       return;
     }
     const result = await response.json();
-    if (result.code !== 0) throw new Error(result.msg || '飞书请求失败');
+    if (result.code !== 0) throw new Error(`飞书 API 返回错误（${result.code}）：${result.msg || '请求失败'}`);
     return result.data;
   };
 }
 
-async function resolveTable(request, rawUrl) {
+export async function resolveTable(request, rawUrl) {
   const url = new URL(rawUrl);
   const match = /^\/(?:[^/]+\/)?(base|sheets|wiki)\/([\w-]+)\/?$/.exec(url.pathname);
   if (url.protocol !== 'https:' || !/(^|\.)(feishu\.cn|larksuite\.com|larkoffice\.com)$/.test(url.hostname) || !match) {
@@ -93,7 +93,7 @@ function rowStamp(table, id, headers, row) {
   return createHash('sha256').update(JSON.stringify([table.token, table.id, id, headers, row])).digest('hex');
 }
 
-async function readTable(request, table) {
+export async function readTable(request, table) {
   const { id, title, kind } = table;
   if (kind === 'bitable') {
     const [definitions, records] = await Promise.all([

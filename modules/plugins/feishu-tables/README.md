@@ -46,3 +46,19 @@ shadow-check feishu uninstall --yes
 ### 操作历史
 
 在「工作区 → 操作记录」或 `shadow-check history list` 中可以按操作、项目和结果查询。表格记录变更支持预览与恢复，可恢复字段取决于原表的当前结构和账号权限。恢复已删除的多维表格记录会生成新的记录 ID，电子表格行追加到末尾。清理过的任务包可以恢复为新的固定版本，包含归档的摘要与附件。导出的清单只包含操作元数据。
+
+### 回填状态和备注
+
+MCP 工具 `report_back_source` 支持按 `recordId` 单条回填，也可一次提交同一多维表格的多条记录。每条记录至少提供 `status` 或 `note`，自定义列名 `statusField`、`noteField` 对整批生效。
+
+```json
+{
+  "query": "feishu-bugs",
+  "records": [
+    { "recordId": "recA", "status": "复测", "note": "已修复顶栏图标" },
+    { "recordId": "recB", "note": "已补充回归测试" }
+  ]
+}
+```
+
+CLI 使用 `shadow-check feishu report-back --url <表格链接> --input -`，从标准输入读取仅含 `records` 的 JSON 对象。每批最多 500 条记录，只提交一次写请求。IPC 等待超时后，daemon 仍可能完成写入，请按记录 ID 核对原表再重试。

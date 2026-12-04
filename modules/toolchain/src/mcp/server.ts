@@ -8,11 +8,11 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { AgentCaller, DaemonHealthResult, ProjectContextSummary } from '@shadow/protocol';
 import { z } from 'zod';
 import type { WorkspaceTodo } from '../tools/todos.js';
-import { daemonPath, readLiveWithDaemon } from './live-source-client.js';
+import { daemonPath, readLiveWithDaemon, SOURCE_IPC_TIMEOUT_MS } from './live-source-client.js';
 import { IpcClient } from '../ipc/client.js';
 import { addWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos } from '../tools/todos.js';
 import { asHistoryCaller } from '../../runtime/operation-history.mjs';
-import { formatSourcesCompact, listConfiguredSources } from '../tools/sources-registry.js';
+import { formatSourcesCompact, listConfiguredSources, reportBackParams } from '../tools/sources-registry.js';
 import { liveSourceRule, sourceCatalog } from '../tools/source-awareness.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
@@ -326,25 +326,10 @@ export function createShadowMcpServer(
   // 2.7 修复完成后回填外部表格（如飞书多维表格）的状态与备注
   server.tool(
     'report_back_source',
-    'Write back fix status and remarks to a pre-configured external table (e.g. Feishu Bitable) by record_id after verification passes.',
-    {
-      query: z.string().describe('Configured source alias or keyword (e.g. feishu-bugs, 飞书).'),
-      recordId: z.string().describe('Target record_id from the pulled task packet.'),
-      status: z.string().optional().describe('New status value, e.g. 待验证 / 已修复.'),
-      note: z.string().optional().describe('Short fix summary or remarks.'),
-      statusField: z.string().optional().describe('Optional custom status column name (default: 状态).'),
-      noteField: z.string().optional().describe('Optional custom note column name (default: 备注).'),
-    },
-    async ({ query, recordId, status, note, statusField, noteField }) => {
-      const res = await client.call<{ compactText: string }>('report_back_source', {
-        query,
-        recordId,
-        status,
-        note,
-        statusField,
-        noteField,
-        caller,
-      });
+    'Write back verified fixes to a configured table. Use recordId for one update or records for a Feishu Bitable batch of up to 500 updates. Check the table before retrying an unconfirmed write.',
+    reportBackParams.shape,
+    async params => {
+      const res = await client.call<{ compactText: string }>('report_back_source', { ...params, caller }, SOURCE_IPC_TIMEOUT_MS);
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );

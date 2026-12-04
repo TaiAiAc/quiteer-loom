@@ -3,9 +3,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
@@ -153,16 +154,10 @@ test('registered URLs in sentences keep query parameters and prefer literal punc
   assert.equal(requests.length, 7);
 });
 
-async function verifyFeishuPulls(t: TestContext, Daemon = ShadowToolchainDaemon) {
-  const { client, ws, root } = await fixture(t, Daemon);
-  let remote = 'first-remote', hits = 0, failing = false;
-  const server = createServer((req, res) => {
-    const records = req.url?.includes('/records');
-    if (records) hits++;
-    res.writeHead(failing ? 503 : 200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ code: 0, data: { has_more: false, items: records
-      ? [{ record_id: 'recDemo', fields: { title: remote } }] : [{ field_name: 'title', type: 1 }] } }));
-  });
+async function feishuFixture(t: TestContext, handler: RequestListener, Daemon = ShadowToolchainDaemon) {
+  const fixtureState = await fixture(t, Daemon);
+  const { ws, root } = fixtureState;
+  const server = createServer(handler);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const addr = server.address(); assert.ok(addr && typeof addr === 'object');
@@ -183,6 +178,18 @@ async function verifyFeishuPulls(t: TestContext, Daemon = ShadowToolchainDaemon)
   }
   saveConfiguredSource(ws, { alias: 'bugs', label: '缺陷表', kind: 'feishu-table', taskId: 'SPRINT', releaseVersion: 'v1',
     url: 'https://team.feishu.cn/base/appDemo?table=tblDemo', pluginId: 'quiteer-plugin-feishu-tables' });
+  return fixtureState;
+}
+
+async function verifyFeishuPulls(t: TestContext, Daemon = ShadowToolchainDaemon) {
+  let remote = 'first-remote', hits = 0, failing = false;
+  const { client, ws } = await feishuFixture(t, (req, res) => {
+    const records = req.url?.includes('/records');
+    if (records) hits++;
+    res.writeHead(failing ? 503 : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: { has_more: false, items: records
+      ? [{ record_id: 'recDemo', fields: { title: remote } }] : [{ field_name: 'title', type: 1 }] } }));
+  }, Daemon);
   const pull = await client.callTool({ name: 'pull_source', arguments: { query: '查一下飞书' } });
   assert.match(JSON.stringify(pull.content), /first-remote/);
   remote = 'second-remote';
@@ -216,6 +223,68 @@ test('new MCP reads live Feishu records with the released v0.3.0 daemon', {
 }, async t => {
   const legacy = await import(pathToFileURL(process.env.LOOM_TEST_LEGACY_DAEMON!).href);
   await verifyFeishuPulls(t, legacy.ShadowToolchainDaemon);
+});
+
+test('MCP waits for slow report-back and sends one Bitable batch, surfacing API errors and missing receipts', async t => {
+  const writes: string[] = [];
+  const rows = [{ record_id: 'recA', fields: { 进度: '待修', 说明: '' } }, { record_id: 'recB', fields: { 进度: '待修', 说明: '' } }];
+  let rejectWrite = false, omitReceipt = false;
+  const { client, root, ipc } = await feishuFixture(t, async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    const api = req.url!.split('?')[0];
+    if (req.method === 'GET') {
+      const items = api.endsWith('/fields') ? ['进度', '说明'].map(field_name => ({ field_name, type: 1 })) : rows;
+      res.end(JSON.stringify({ code: 0, data: { items, has_more: false } }));
+      return;
+    }
+    writes.push(req.method + ' ' + api);
+    if (rejectWrite) { res.end(JSON.stringify({ code: 1254061, msg: 'NumberFieldConvFail' })); return; }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const input = JSON.parse(body);
+    const records = input.records ?? [{ record_id: 'recA', fields: input.fields }];
+    for (const rec of records) Object.assign(rows.find(row => row.record_id === rec.record_id)!.fields, rec.fields);
+    if (req.method === 'PUT') await delay(2200);
+    res.end(JSON.stringify({ code: 0, data: { records: omitReceipt ? records.slice(1) : records, record: records[0] } }));
+  });
+  const fields = { query: 'bugs', statusField: '进度', noteField: '说明' };
+  const report = (args: Record<string, unknown>) => client.callTool({ name: 'report_back_source', arguments: { ...fields, ...args } });
+  const single = await report({ recordId: 'recA', status: '复测' });
+  assert.ok(!single.isError, JSON.stringify(single.content));
+  assert.equal(rows[0].fields.进度, '复测');
+  const records = [{ recordId: 'recA', note: '已修复\n顶栏' }, { recordId: 'recB', status: '待验证' }];
+  const result = await report({ records });
+  assert.ok(!result.isError, JSON.stringify(result.content));
+  assert.match(JSON.stringify(result.content), /2 条记录.*recA, recB/);
+  assert.deepEqual(rows.map(row => row.fields), [{ 进度: '复测', 说明: '已修复\n顶栏' }, { 进度: '待验证', 说明: '' }]);
+  const base = '/open-apis/bitable/v1/apps/appDemo/tables/tblDemo/records';
+  assert.deepEqual(writes, ['PUT ' + base + '/recA', 'POST ' + base + '/batch_update']);
+  const journal = path.join(root, '.config/quiteer-loom/operation-history');
+  const entries = fs.readdirSync(journal).map(f => JSON.parse(fs.readFileSync(path.join(journal, f), 'utf8')));
+  assert.ok(entries.some(e => e.remote?.recordId === 'recB' && e.remote?.undo === 'update' && e.remote.previous.进度 === '待修'));
+
+  for (const invalid of [{ records: [] }, { records: [records[0], records[0]] }, { records: [{ recordId: 'recA' }] },
+    { recordId: 'recA', records }, { records, status: '复测' }]) assert.equal((await report(invalid)).isError, true);
+  assert.equal(writes.length, 2);
+  rejectWrite = true;
+  const failure = await report({ records });
+  assert.equal(failure.isError, true);
+  assert.match(JSON.stringify(failure.content), /飞书 API.*1254061.*NumberFieldConvFail/);
+  assert.doesNotMatch(JSON.stringify(failure.content), /IPC request|--url/);
+  rejectWrite = false;
+  omitReceipt = true;
+  const partial = await report({ records });
+  assert.equal(partial.isError, true);
+  assert.match(JSON.stringify(partial.content), /缺少记录 recA.*核对/);
+  assert.equal(writes.length, 4);
+
+  // Simulate a caller with a shorter deadline while the plugin still owns the write.
+  omitReceipt = false;
+  const previousEntries = new Set(fs.readdirSync(journal));
+  await assert.rejects(ipc.call('report_back_source', { ...fields, records }, 5), /IPC request.*timed out.*回填结果未知/);
+  await waitFor(async () => fs.readdirSync(journal).filter(f => f.endsWith('.json') && !previousEntries.has(f))
+    .filter(f => JSON.parse(fs.readFileSync(path.join(journal, f), 'utf8')).status === 'success').length === 2);
+  assert.equal(writes.length, 5);
 });
 
 test('routing honors names, business purpose, ambiguous providers and negative requests', async () => {
