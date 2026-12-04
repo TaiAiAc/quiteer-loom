@@ -1553,7 +1553,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
       <div class="brand-lockup">
         <span class="brand-title">Quiteer Loom</span>
         <span class="brand-sub inline-group">
-          {{ isTauriRuntime() ? '本地工作台' : '浏览器预览' }} · v{{ desktopVersion }}
+          {{ isTauriRuntime() ? '本地工作台' : '浏览器预览' }}
         </span>
       </div>
     </template>
