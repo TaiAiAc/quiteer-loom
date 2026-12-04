@@ -22,6 +22,7 @@ const emit = defineEmits<{
 }>();
 const recordEditor = ref<{ source: WorkspaceSourceItem; root: string } | null>(null);
 const documentInspector = ref<WorkspaceSourceItem | null>(null);
+const documentAutoSync = ref(false);
 const sourceKindOptions = computed(() => props.page.kinds.map(value => ({ value, label: sourceKindLabel(value) })));
 const sourceFormOpen = ref(false);
 const sourceSaving = ref(false);
@@ -116,6 +117,10 @@ async function handleSaveSource(): Promise<void> {
     await props.saveSource(ws, item, editingSourceAlias.value ?? undefined);
     sourceFormOpen.value = false;
     emit('notify', `已保存到工作区「${ws.name}」：${item.label}`);
+    if (item.kind === 'lanhu') {
+      documentAutoSync.value = true;
+      documentInspector.value = item;
+    }
   } catch (error) {
     sourceSaveError.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -194,7 +199,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           <template #url="{ row: src }">
             <div class="source-actions">
               <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario' || src.kind === 'lanhu'" size="sm" variant="outline"
-                @click="documentInspector = src">试读 / 登录</SButton>
+                @click="documentAutoSync = false; documentInspector = src">试读 / 登录</SButton>
               <SButton v-if="src.kind === 'feishu-table' && workspace" variant="outline" size="sm"
                 @click="recordEditor = { source: src, root: workspace.path }">查看 / 管理</SButton>
               <SButtonIcon :icon="externalLinkIcon" variant="outline" size="sm"
@@ -208,7 +213,8 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
     </SCard>
 
     <DocumentSourceDialog v-if="documentInspector && workspace" :key="workspace.path + documentInspector.alias"
-      :project-root="workspace.path" :source="documentInspector" @close="documentInspector = null"
+      :project-root="workspace.path" :source="documentInspector" :auto-sync="documentAutoSync"
+      @close="documentInspector = null; documentAutoSync = false"
       @request-confirm="emit('requestConfirm', $event)" />
 
     <SDialog :open="sourceFormOpen" class="source-popup" :ui="{ content: 'field-focus-gutter' }"

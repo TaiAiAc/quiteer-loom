@@ -31,7 +31,7 @@ import { generateReleaseNotes } from '../tools/release-notes.js';
 import { acquireFileLocks, checkFileLockConflicts, formatLocksCompact, listActiveFileLocks, releaseFileLocks, scanBranchFileOverlaps } from '../tools/file-locks.js';
 import { closeDocumentLogins, type LoginAction } from '../tools/document-session.js';
 import { promptSource, sourceCatalog } from '../tools/source-awareness.js';
-import { deleteConfiguredSource, formatSourcesCompact, manageDocumentLogin, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, reportBackParams, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
+import { deleteConfiguredSource, formatSourcesCompact, manageDocumentLogin, manageLanhuCatalog, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, reportBackParams, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
 
@@ -514,6 +514,10 @@ export class ShadowToolchainDaemon {
     this.ipcServer.register('document_login', async raw => {
       const { alias, action } = raw as { alias: string; action: LoginAction };
       return manageDocumentLogin(this.workspace, alias, action);
+    });
+    this.ipcServer.register('lanhu_catalog', async raw => {
+      const params = raw as { alias: string; action: 'get' | 'sync' | 'select' | 'pull' | 'page'; selectedUrls?: string[]; pageUrl?: string };
+      return manageLanhuCatalog(this.workspace, params);
     });
 
     const readLive = async (params: { query: string; question?: string; caller?: AgentCaller; feishuOnly?: boolean; taskLookup?: boolean; refresh?: boolean }) => {

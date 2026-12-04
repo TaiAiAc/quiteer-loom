@@ -589,3 +589,86 @@ test('MCP pull_source resolves Feishu wiki docx via natural query, downloads att
   assert.equal(writeAttempt.isError, true);
   assert.match(JSON.stringify(writeAttempt.content), /仅支持读取/);
 });
+
+test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache, and answers local queries by page relevance', async t => {
+  const {
+    clearLanhuCooldown,
+    getLanhuCatalogState,
+    pullLanhuSelectedPages,
+    readLanhuCachedPage,
+    readLanhuSnapshot,
+    saveLanhuCatalog,
+    updateLanhuSelection,
+  } = await import('../src/tools/lanhu-policy.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lanhu-catalog-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const projectDir = path.join(home, 'shadow-proj');
+  const url = 'https://lanhuapp.com/web/#/prototype?docId=cat1';
+  clearLanhuCooldown(url);
+
+  const initial = saveLanhuCatalog(projectDir, url, [
+    { title: '废弃 / 旧版群聊', url: 'https://axure-file.lanhuapp.com/old.html' },
+    { title: 'IM / 群@功能', url: 'https://axure-file.lanhuapp.com/at.html' },
+    { title: 'IM / 群接龙', url: 'https://axure-file.lanhuapp.com/chain.html' },
+  ]);
+  assert.equal(initial.catalog.pages.length, 3);
+  assert.deepEqual(initial.catalog.selectedUrls, []);
+
+  const updatedSel = updateLanhuSelection(projectDir, url, [
+    'https://axure-file.lanhuapp.com/at.html',
+    'https://axure-file.lanhuapp.com/chain.html',
+  ]);
+  assert.equal(updatedSel.catalog.selectedUrls.length, 2);
+
+  const pulled = await pullLanhuSelectedPages(
+    projectDir,
+    url,
+    updatedSel.catalog.selectedUrls,
+    async (targets, started) => {
+      started();
+      return targets.map(item => ({
+        ...item,
+        body: item.title.includes('群@') ? '支持 @所有人 与 @指定成员。' : '支持发起群接龙与追加条目。',
+        at: Date.now(),
+      }));
+    },
+  );
+  assert.equal(pulled.pulledCount, 2);
+  assert.ok(pulled.nextPullAt > Date.now());
+  assert.match(readLanhuCachedPage(projectDir, url, 'https://axure-file.lanhuapp.com/at.html')!.body, /@所有人/);
+  assert.equal(getLanhuCatalogState(projectDir, url).catalog!.pages.filter(p => p.syncedAt).length, 2);
+
+  const localAnswer = await readLanhuSnapshot(
+    projectDir,
+    url,
+    false,
+    async () => { throw new Error('unexpected network'); },
+    '群接龙怎么用',
+  );
+  assert.match(localAnswer.compactText, /支持发起群接龙/);
+  assert.match(localAnswer.compactText, /已同步 2 页/);
+
+  clearLanhuCooldown(url);
+  const { LanhuRateLimit } = await import('../src/tools/lanhu-policy.js');
+  const many = Array.from({ length: 35 }, (_, i) => ({
+    title: `IM / 页面${i}`,
+    url: `https://axure-file.lanhuapp.com/p${i}.html`,
+  }));
+  saveLanhuCatalog(projectDir, url, many);
+  await assert.rejects(
+    pullLanhuSelectedPages(projectDir, url, many.map(p => p.url), async () => { throw new Error('should not fetch >30'); }),
+    /单次最多批量拉取 30 个页面/,
+  );
+
+  await assert.rejects(
+    pullLanhuSelectedPages(projectDir, url, many.slice(0, 3).map(p => p.url), async (targets, started, onPage) => {
+      started();
+      onPage({ title: targets[0].title, url: targets[0].url, body: '第一页已保存内容', at: Date.now() });
+      throw new LanhuRateLimit(Date.now() + 600_000);
+    }),
+    /429.*已保存前 1 页/,
+  );
+  assert.equal(readLanhuCachedPage(projectDir, url, many[0].url)!.body, '第一页已保存内容');
+  assert.equal(getLanhuCatalogState(projectDir, url).catalog!.pages.filter(p => p.syncedAt).length, 1);
+});

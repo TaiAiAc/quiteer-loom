@@ -1291,6 +1291,24 @@ fn main() -> ExitCode {
             );
             return run_compact_response(send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 60_000), opts.json_output, true);
         }
+        if first == Some("catalog") {
+            let [_, alias, action, rest @ ..] = opts.files.as_slice() else {
+                eprintln!("Usage: shadow-check sources catalog <alias> <get|sync|select|pull> [urls...]");
+                return ExitCode::from(1);
+            };
+            let urls_json = format!(
+                "[{}]",
+                rest.iter().map(|u| escape_json_string(u)).collect::<Vec<_>>().join(",")
+            );
+            let req = format!(
+                r#"{{"id":{},"method":"lanhu_catalog","params":{{"alias":{},"action":{},"selectedUrls":{}}}}}"#,
+                escape_json_string(&make_request_id("lanhu-catalog")),
+                escape_json_string(alias),
+                escape_json_string(action),
+                urls_json
+            );
+            return run_compact_response(send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 305_000), opts.json_output, true);
+        }
         if first == Some("rm") || first == Some("delete") {
             let Some(alias) = opts.files.get(1) else {
                 eprintln!("Usage: shadow-check sources rm <alias>");
@@ -1330,6 +1348,24 @@ fn main() -> ExitCode {
     }
     if opts.subcommand == Subcommand::Todo {
         let first = opts.files.first().map(|s| s.as_str());
+        if first == Some("catalog") {
+            let [_, alias, action, rest @ ..] = opts.files.as_slice() else {
+                eprintln!("Usage: shadow-check sources catalog <alias> <get|sync|select|pull> [urls...]");
+                return ExitCode::from(1);
+            };
+            let urls_json = format!(
+                "[{}]",
+                rest.iter().map(|u| escape_json_string(u)).collect::<Vec<_>>().join(",")
+            );
+            let req = format!(
+                r#"{{"id":{},"method":"lanhu_catalog","params":{{"alias":{},"action":{},"selectedUrls":{}}}}}"#,
+                escape_json_string(&make_request_id("lanhu-catalog")),
+                escape_json_string(alias),
+                escape_json_string(action),
+                urls_json
+            );
+            return run_compact_response(send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 305_000), opts.json_output, true);
+        }
         if first == Some("rm") || first == Some("delete") {
             let Some(id) = opts.files.get(1) else {
                 eprintln!("Usage: shadow-check todo rm <T-01>");
