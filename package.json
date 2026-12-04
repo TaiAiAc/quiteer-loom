@@ -1,6 +1,6 @@
 {
   "name": "quiteer-loom",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "Quiteer Loom — Modular AI Shadow Toolchain Desktop Workbench (Tauri 2 + Vue 3), Sub-ms Rust CLI & VitePress Landing Site",
   "workspaces": [
