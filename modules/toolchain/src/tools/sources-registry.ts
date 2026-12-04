@@ -190,7 +190,7 @@ export function selectLiveSource(sources: ConfiguredDataSource[], query: string,
       : '该任务没有关联当前项目的登记链接。请检查 list_sources 或登记来源后重试。');
   }
   const matched = resolveSource(candidates, query);
-  if (options.feishuOnly && matched.pluginId !== 'quiteer-plugin-feishu-tables') throw new Error('请选择已登记的飞书表格。');
+  if (options.feishuOnly && matched.pluginId !== 'quiteer-plugin-feishu-tables') throw new Error('请选择已登记的飞书表格或知识库文档。');
   return matched;
 }
 

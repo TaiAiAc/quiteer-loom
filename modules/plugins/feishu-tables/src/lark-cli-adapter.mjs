@@ -32,14 +32,14 @@ function cliError(err, stdout, stderr, isApiCall = false) {
       const reason = String(detail.error?.message || detail.msg || '');
       const message = /expired|过期/i.test(code + ' ' + reason) ? '飞书授权已过期，请重新绑定。'
         : /denied|refused|cancel|拒绝/i.test(reason) ? '飞书授权已取消或未获批准，可以重新绑定。'
-        : /scope|permission|forbidden|AccessDenied|权限/i.test(reason) ? '当前飞书账号或应用缺少此操作的权限，请确认表格共享权限并重新授权。'
-        : `飞书操作失败（${code || err.code}），请检查连接和表格权限后重试。`;
+        : /scope|permission|forbidden|AccessDenied|权限/i.test(reason) ? '当前飞书账号或应用缺少此操作的权限，请确认表格或文档权限并重新授权。'
+        : `飞书操作失败（${code || err.code}），请检查连接和表格或文档权限后重试。`;
       return Object.assign(new Error(message), { code });
     } catch {
       // Native errors can be unstructured.
     }
   }
-  return new Error(`飞书组件执行失败（${err.code}）。请检查网络、飞书授权和表格权限。`);
+  return new Error(`飞书组件执行失败（${err.code}）。请检查网络、飞书授权和表格或文档权限。`);
 }
 
 export async function runLarkCli(args, { timeout = 60_000, cwd, input, onStderr } = {}) {
@@ -127,7 +127,7 @@ export async function loginWithLarkCli({
   }
   progress({ stage: 'authorize' });
   const grant = JSON.parse(await run(['auth', 'login', '--scope',
-    'bitable:app sheets:spreadsheet wiki:wiki:readonly offline_access', '--no-wait', '--json']));
+    'bitable:app sheets:spreadsheet wiki:wiki:readonly docx:document:readonly drive:file:download offline_access', '--no-wait', '--json']));
   if (!grant.device_code) throw new Error('飞书未发起个人授权，请重新绑定。');
   await showVerification('authorize', grant.verification_url, options);
   const timeout = Math.min(1800, Math.max(60, Number(grant.expires_in) || 600)) * 1000 + 10_000;

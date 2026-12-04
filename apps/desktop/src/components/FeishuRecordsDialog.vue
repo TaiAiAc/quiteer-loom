@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { SAlert, SButton, SCheckbox, SDialog, SEmpty, SInput, SLabel, SList, SListItem, SSelect } from '@vean/ui';
-import { listFeishuRows, pullWorkspaceSource, writeFeishuRow,
+import { SAlert, SButton, SCheckbox, SDialog, SEmpty, SInput, SLabel, SList, SListItem, SSelect, STag } from '@vean/ui';
+import { listFeishuRows, openWorkspaceSourceLink, pullWorkspaceSource, writeFeishuRow,
   type FeishuField, type FeishuRow, type FeishuTable, type WorkspaceSourceItem } from '../composables/useShadowBridge';
 import type { ConfirmationRequest } from './ConfirmActionDialog.vue';
 
@@ -16,6 +16,15 @@ const page = ref(0);
 const pageSize = 15;
 const editing = ref<FeishuRow | 'new' | null>(null);
 const changes = ref<Record<string, unknown>>({});
+const isDoc = computed(() => table.value?.kind === 'docx' || table.value?.kind === 'doc');
+const filteredDocSections = computed(() => {
+  const raw = table.value?.content ?? '';
+  if (!raw.trim()) return [];
+  const term = search.value.trim().toLowerCase();
+  if (!term) return [raw];
+  return raw.split(/\n{2,}/).filter(section => section.toLowerCase().includes(term));
+});
+const filteredDocContent = computed(() => filteredDocSections.value.join('\n\n'));
 const matches = computed(() => {
   const term = search.value.trim().toLowerCase();
   return (table.value?.rows ?? []).filter(row => !term || row.id.toLowerCase().includes(term)
@@ -87,6 +96,30 @@ async function refresh() {
   finally { busy.value = false; }
 }
 
+async function archiveDoc() {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = '';
+  message.value = '';
+  try {
+    await pullWorkspaceSource(props.projectRoot, props.source.alias);
+    message.value = '已归档最新版本。';
+    emit('archived');
+  } catch (err) {
+    error.value = String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function openChildPage(url: string) {
+  try {
+    await openWorkspaceSourceLink(url);
+  } catch (err) {
+    error.value = String(err);
+  }
+}
+
 async function write(action: 'create' | 'update' | 'delete', row?: FeishuRow) {
   if (busy.value || !table.value) return;
   busy.value = true;
@@ -129,8 +162,9 @@ onMounted(refresh);
 </script>
 
 <template>
-  <SDialog :open="true" :title="source.label" description="管理飞书原表中的记录" class="feishu-records-popup"
-    :ui="{ content: 'field-focus-gutter' }"
+  <SDialog :open="true" :title="table?.title || source.label"
+    :description="isDoc ? '预览飞书知识库 / 云文档正文，并可归档到本地任务包' : '管理飞书原表中的记录'"
+    class="feishu-records-popup" :ui="{ content: 'field-focus-gutter' }"
     @update:open="open => { if (!open && !busy) emit('close') }">
     <div class="section-stack" :aria-busy="busy">
       <SAlert v-if="error" color="warning" :description="error" title="操作提示" />
@@ -154,6 +188,32 @@ onMounted(refresh);
             @click="saveForm">保存到飞书</SButton>
           <SButton variant="pure" :disabled="busy" @click="editing = null">取消</SButton>
         </div>
+      </template>
+      <template v-else-if="isDoc">
+        <div class="inline-group">
+          <SInput v-model="search" placeholder="搜索文档正文" :control-props="{ 'aria-label': '搜索飞书文档' }" clearable />
+          <SButton size="sm" variant="outline" :disabled="busy" @click="refresh">刷新</SButton>
+          <SButton size="sm" color="primary" :disabled="busy" @click="archiveDoc">归档最新</SButton>
+        </div>
+        <div class="inline-group">
+          <STag color="primary" variant="soft" size="sm">飞书知识库文档</STag>
+          <STag variant="soft" size="sm">共 {{ (table?.content ?? '').length }} 字</STag>
+          <STag v-if="table?.attachments?.length" variant="soft" size="sm">{{ table.attachments.length }} 个附件</STag>
+          <STag v-if="table?.children?.length" variant="soft" size="sm">{{ table.children.length }} 个子页面</STag>
+        </div>
+        <div v-if="table?.children?.length" class="section-stack">
+          <strong class="muted">子页面目录</strong>
+          <SList size="sm">
+            <SListItem v-for="child in table.children" :key="child.nodeToken">
+              <div class="record-row">
+                <span>{{ child.title }}</span>
+                <SButton size="sm" variant="pure" @click="openChildPage(child.url)">打开链接</SButton>
+              </div>
+            </SListItem>
+          </SList>
+        </div>
+        <SEmpty v-if="!filteredDocContent" :description="search.trim() ? '文档中没有匹配内容' : '文档暂无可显示的文本内容'" size="sm" />
+        <pre v-else class="feishu-doc-content" tabindex="0">{{ filteredDocContent }}</pre>
       </template>
       <template v-else>
         <div class="inline-group">
@@ -192,4 +252,5 @@ onMounted(refresh);
 .record-fields { display: grid; grid-template-columns: minmax(5rem, 1fr) 3fr; gap: .25rem .75rem; margin: .5rem 0; }
 .record-fields dt { opacity: .7; }
 .record-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.feishu-doc-content { max-block-size: 46vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); margin: 0; }
 </style>

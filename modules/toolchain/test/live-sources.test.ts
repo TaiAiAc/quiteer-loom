@@ -292,6 +292,13 @@ test('routing honors names, business purpose, ambiguous providers and negative r
   const api = { alias: 'invoices', label: '开票规则', kind: 'scenario' as const,
     purpose: '查询企业抬头和发票税率', pluginId: 'builtin-document', releaseVersion: 'v1', url: 'https://example.invalid' };
   const docs = { ...api, alias: 'orders-api', kind: 'api-doc' as const, label: '订单 API', purpose: '订单详情' };
+  const { selectLiveSource } = await import('../src/tools/sources-registry.js');
+  const feishu = { ...api, alias: 'reimburse', label: '报销清单', kind: 'feishu-table' as const };
+  for (const label of ['工程 Wiki', '工程知识库', '工程云文档']) {
+    const handbook = { ...api, kind: 'custom' as const, alias: 'eng-handbook', label };
+    assert.equal(selectLiveSource([handbook, feishu], '查一下 ' + label).alias, handbook.alias);
+    assert.equal(selectLiveSource([handbook, feishu], '查一下飞书知识库').alias, feishu.alias);
+  }
   const payments = { ...docs, alias: 'pay-api', label: '支付 API' };
   assert.equal(promptSource([api, docs], '企业发票要填什么抬头')?.alias, 'invoices');
   assert.equal(promptSource([api, docs], '查一下 orders-api')?.alias, 'orders-api');
@@ -534,4 +541,58 @@ test('Lanhu cooldown survives daemon restart, shares a user slot, and keeps snap
   );
   const retried = await readLanhuSnapshot(one, url, true, async mark => { mark(); return '登录后新内容'; });
   assert.match(retried.compactText, /登录后新内容/);
+});
+
+test('MCP pull_source resolves Feishu wiki docx via natural query, downloads attachment, and rejects report_back_source', async t => {
+  const { client, ws, ipc } = await feishuFixture(t, async (req, res) => {
+    const api = req.url!.split('?')[0];
+    if (api.endsWith('/get_node')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: { node: { obj_type: 'docx', obj_token: 'docWikiObj1', title: 'IM 系统提示', has_child: false } } }));
+      return;
+    }
+    if (api === '/open-apis/docs_ai/v1/documents/wikiDocToken1/fetch') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: { document: { content: '# IM 系统提示\n\n<source name="spec.md" mime="text/markdown" size="64" token="tokSpec1"/>' } } }));
+      return;
+    }
+    if (api === '/open-apis/drive/v1/medias/tokSpec1/download') {
+      res.writeHead(200, { 'Content-Type': 'text/markdown' });
+      res.end('支持撤回与置顶的系统提示协议正文。');
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 404, msg: 'not found' }));
+  });
+
+  saveConfiguredSource(ws, {
+    alias: 'im-notice',
+    label: 'IM 系统提示',
+    kind: 'feishu-table',
+    taskId: 'IM-NOTICE',
+    releaseVersion: 'v1',
+    url: 'https://team.feishu.cn/wiki/wikiDocToken1',
+    pluginId: 'quiteer-plugin-feishu-tables',
+  });
+
+  const promptCtx = await ipc.call<{ compactText: string }>('source_prompt_context', {
+    prompt: '查一下知识库 IM 系统提示',
+    sessionId: 'wiki-session',
+    caller: 'codex',
+  });
+  assert.match(promptCtx.compactText, /支持撤回与置顶的系统提示协议正文/);
+
+  const pulled = await client.callTool({ name: 'pull_source', arguments: { query: '查一下飞书知识库 IM 系统提示' } });
+  assert.notEqual(pulled.isError, true);
+  assert.match(JSON.stringify(pulled.content), /支持撤回与置顶的系统提示协议正文/);
+
+  const summary = await client.getPrompt({ name: 'summarize_feishu_table', arguments: { taskId: 'IM-NOTICE' } });
+  assert.match(JSON.stringify(summary.messages), /飞书资料|IM 系统提示/);
+
+  const writeAttempt = await client.callTool({
+    name: 'report_back_source',
+    arguments: { query: 'im-notice', recordId: 'recA', status: '已完成' },
+  });
+  assert.equal(writeAttempt.isError, true);
+  assert.match(JSON.stringify(writeAttempt.content), /仅支持读取/);
 });

@@ -33,6 +33,9 @@ export async function writeTrackedRecord(ctx, url, action, input, options = {}) 
     const request = options.request || await createTableRequest();
     const address = historyUrl(url);
     const table = await tableOperation(request, address);
+    if (table.kind === 'docx' || table.kind === 'doc') {
+      throw new Error('飞书知识库文档目前仅支持读取和归档，不支持修改或回填记录。');
+    }
     const pinnedAddress = new URL(address);
     pinnedAddress.searchParams.set(table.kind === 'sheets' ? 'sheet' : 'table', table.id);
     const row = table.rows.find(item => item.id === input.id);

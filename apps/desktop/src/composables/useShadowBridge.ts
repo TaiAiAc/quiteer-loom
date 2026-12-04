@@ -1061,12 +1061,32 @@ export interface FeishuRow {
   stamp?: string;
 }
 
+export interface FeishuDocChild {
+  title: string;
+  nodeToken: string;
+  objType: string;
+  hasChild?: boolean;
+  url: string;
+}
+
+export interface FeishuDocAttachment {
+  fileToken: string;
+  filename: string;
+  mime?: string;
+  size?: number;
+  kind: 'file' | 'image';
+  inlined?: boolean;
+}
+
 export interface FeishuTable {
-  kind: 'bitable' | 'sheets';
+  kind: 'bitable' | 'sheets' | 'docx' | 'doc';
   id: string;
   title: string;
   fields: FeishuField[];
   rows: FeishuRow[];
+  content?: string;
+  children?: FeishuDocChild[];
+  attachments?: FeishuDocAttachment[];
 }
 
 async function feishuTableCall(action: string, url: string, payload: object, confirmed = false, projectRoot?: string): Promise<string> {

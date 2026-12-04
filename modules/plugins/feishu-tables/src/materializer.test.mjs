@@ -127,3 +127,45 @@ test('archive preserves repeated filenames and rejects missing pooled attachment
   assert.deepEqual(fs.readFileSync(index), before);
   assert.deepEqual(fs.readdirSync(projectRoot), []);
 });
+
+test('materializeTableArchive archives Feishu wiki/docx documents with children and delta summary', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-feishu-doc-archive-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, 'host');
+  const cacheBaseDir = path.join(root, 'cache');
+  fs.mkdirSync(projectRoot);
+  const r1 = materializeTableArchive({
+    projectRoot,
+    cacheBaseDir,
+    taskId: 'WIKI-DOC',
+    title: 'IM 系统提示',
+    sourceUrl: 'https://team.feishu.cn/wiki/nodeDoc1',
+    kind: 'docx',
+    sourceKey: 'docx:docObj1:nodeDoc1',
+    content: '# 协议说明\n\n## 第一节\n消息结构定义。',
+    children: [{ title: '子页面 A', nodeToken: 'child1', objType: 'docx', url: 'https://team.feishu.cn/wiki/child1' }],
+    attachments: [{ filename: 'notice.md', buffer: Buffer.from('# attached') }],
+  });
+  assert.equal(r1.version, 1);
+  assert.equal(r1.assetCount, 1);
+  const md1 = fs.readFileSync(path.join(r1.versionDir, 'task.md'), 'utf8');
+  assert.match(md1, /飞书知识库文档 \(docx\)/);
+  assert.match(md1, /## 文档正文/);
+  assert.match(md1, /消息结构定义/);
+  assert.match(md1, /\[子页面 A\]\(https:\/\/team\.feishu\.cn\/wiki\/child1\)/);
+  assert.match(fs.readFileSync(path.join(r1.versionDir, 'summary.txt'), 'utf8'), /主要章节：协议说明；第一节/);
+
+  const r2 = materializeTableArchive({
+    projectRoot,
+    cacheBaseDir,
+    taskId: 'WIKI-DOC',
+    title: 'IM 系统提示',
+    sourceUrl: 'https://team.feishu.cn/wiki/nodeDoc1',
+    kind: 'docx',
+    sourceKey: 'docx:docObj1:nodeDoc1',
+    content: '# 协议说明\n\n## 第一节\n消息结构定义，新增字段。',
+  });
+  assert.equal(r2.version, 2);
+  assert.match(fs.readFileSync(path.join(r2.versionDir, 'summary.txt'), 'utf8'), /较上次拉取正文变化 \+\d+ 字/);
+  assert.deepEqual(fs.readdirSync(projectRoot), []);
+});

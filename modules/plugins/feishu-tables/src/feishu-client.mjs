@@ -14,7 +14,7 @@ export async function createTableRequest() {
   if ((await getLarkCliStatus()).loggedIn) return larkRequest;
   // Existing explicit OAuth and tenant configurations remain supported.
   const token = await resolveAccessToken();
-  return async (method, apiPath, { params, body, output, cwd } = {}) => {
+  return async (method, apiPath, { params, body, output, cwd, maxBytes } = {}) => {
     const url = new URL(apiPath, 'https://open.feishu.cn');
     if (params) url.search = new URLSearchParams(params);
     const response = await fetch(url, { method, signal: AbortSignal.timeout(60_000),
@@ -22,7 +22,18 @@ export async function createTableRequest() {
       body: body && JSON.stringify(body) });
     if (!response.ok) throw new Error(`飞书 API 返回错误（HTTP ${response.status}）。`);
     if (output && !response.headers.get('content-type')?.includes('application/json')) {
-      fs.writeFileSync(path.join(cwd, output), Buffer.from(await response.arrayBuffer()));
+      if (maxBytes !== undefined) {
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of response.body) {
+          bytes += chunk.length;
+          if (bytes > maxBytes) throw new Error('附件超过预览大小上限。');
+          chunks.push(chunk);
+        }
+        fs.writeFileSync(path.join(cwd, output), Buffer.concat(chunks, bytes));
+      } else {
+        fs.writeFileSync(path.join(cwd, output), Buffer.from(await response.arrayBuffer()));
+      }
       return;
     }
     const result = await response.json();
@@ -33,29 +44,54 @@ export async function createTableRequest() {
 
 export async function resolveTable(request, rawUrl) {
   const url = new URL(rawUrl);
-  const match = /^\/(?:[^/]+\/)?(base|sheets|wiki)\/([\w-]+)\/?$/.exec(url.pathname);
+  const match = /^\/(?:[^/]+\/)?(base|sheets|wiki|docx|docs)\/([\w-]+)\/?$/.exec(url.pathname);
   if (url.protocol !== 'https:' || !/(^|\.)(feishu\.cn|larksuite\.com|larkoffice\.com)$/.test(url.hostname) || !match) {
-    throw new Error('请粘贴飞书多维表格、电子表格或知识库表格的分享链接。');
+    throw new Error('请粘贴飞书多维表格、电子表格、云文档或知识库页面的分享链接。');
   }
   let [, kind, token] = match;
+  let wikiToken = null;
+  let wikiTitle = '';
+  let spaceId = null;
+  let hasChild = false;
   if (kind === 'wiki') {
+    wikiToken = token;
     const { node } = await request('GET', '/open-apis/wiki/v2/spaces/get_node', { params: { token } });
     kind = node?.obj_type;
     token = identifier(node?.obj_token);
+    wikiTitle = typeof node?.title === 'string' ? node.title.trim() : '';
+    spaceId = node?.space_id || null;
+    hasChild = Boolean(node?.has_child);
   }
   if (kind === 'base' || kind === 'bitable') {
     const base = `/open-apis/bitable/v1/apps/${token}/tables`;
     const tables = url.searchParams.get('table') ? [] : (await request('GET', base)).items;
     const id = identifier(url.searchParams.get('table') || tables?.[0]?.table_id);
-    return { kind: 'bitable', token, id, api: `${base}/${id}`, view: url.searchParams.get('view'), title: tables?.[0]?.name || id };
+    return { kind: 'bitable', token, id, api: `${base}/${id}`, view: url.searchParams.get('view'), title: tables?.[0]?.name || wikiTitle || id };
   }
-  if (kind !== 'sheets' && kind !== 'sheet') throw new Error('这个知识库页面没有关联飞书表格。');
-  const { sheets } = await request('GET', `/open-apis/sheets/v3/spreadsheets/${token}/sheets/query`);
-  const id = url.searchParams.get('sheet');
-  const sheet = id ? sheets?.find(s => s.sheet_id === id) : sheets?.[0];
-  if (!sheet) throw new Error('找不到链接指定的工作表，请检查链接后重试。');
-  return { kind: 'sheets', token, id: identifier(sheet.sheet_id), title: sheet.title,
-    grid: sheet.grid_properties, api: `/open-apis/sheets/v2/spreadsheets/${token}` };
+  if (kind === 'sheets' || kind === 'sheet') {
+    const { sheets } = await request('GET', `/open-apis/sheets/v3/spreadsheets/${token}/sheets/query`);
+    const id = url.searchParams.get('sheet');
+    const sheet = id ? sheets?.find(s => s.sheet_id === id) : sheets?.[0];
+    if (!sheet) throw new Error('找不到链接指定的工作表，请检查链接后重试。');
+    return { kind: 'sheets', token, id: identifier(sheet.sheet_id), title: sheet.title || wikiTitle,
+      grid: sheet.grid_properties, api: `/open-apis/sheets/v2/spreadsheets/${token}` };
+  }
+  if (kind === 'docx' || kind === 'doc' || kind === 'docs') {
+    const docKind = kind === 'docx' ? 'docx' : 'doc';
+    const id = identifier(token);
+    return {
+      kind: docKind,
+      token: id,
+      id,
+      title: wikiTitle,
+      wikiToken,
+      spaceId,
+      hasChild,
+      origin: url.origin,
+      api: docKind === 'docx' ? `/open-apis/docx/v1/documents/${id}` : `/open-apis/doc/v2/${id}`,
+    };
+  }
+  throw new Error(`暂不支持读取此类型的飞书知识库节点（${kind || 'unknown'}）。`);
 }
 
 async function listItems(request, api, params = {}) {
@@ -93,8 +129,135 @@ function rowStamp(table, id, headers, row) {
   return createHash('sha256').update(JSON.stringify([table.token, table.id, id, headers, row])).digest('hex');
 }
 
+const MAX_INLINE_TEXT_ATTACHMENT_BYTES = 256 * 1024;
+const TEXT_ATTACHMENT_EXTS = /\.(?:md|markdown|txt|json|ya?ml|xml|csv)$/i;
+const TEXT_ATTACHMENT_MIMES = /^(?:text\/|application\/(?:json|xml|yaml|x-yaml)$)/i;
+
+function parseTagAttrs(tag) {
+  const attrs = Object.create(null);
+  for (const match of tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    attrs[match[1].toLowerCase()] = match[2] ?? match[3] ?? '';
+  }
+  return attrs;
+}
+
+function extractDocumentAttachments(markdown) {
+  const attachments = [];
+  const seen = new Set();
+  for (const match of String(markdown || '').matchAll(/<(source|image)\b([^>]*?)\/?>(?:<\/\1>)?/gi)) {
+    const tagKind = match[1].toLowerCase() === 'image' ? 'image' : 'file';
+    const attrs = parseTagAttrs(match[2]);
+    const fileToken = attrs.token;
+    if (typeof fileToken !== 'string' || !/^[\w-]+$/.test(fileToken) || seen.has(fileToken)) continue;
+    seen.add(fileToken);
+    const size = attrs.size ? Number(attrs.size) : undefined;
+    attachments.push({
+      fileToken,
+      filename: attrs.name || `${fileToken}.${tagKind === 'image' ? 'png' : 'bin'}`,
+      mime: attrs.mime || undefined,
+      size: Number.isFinite(size) ? size : undefined,
+      kind: tagKind,
+    });
+  }
+  return attachments;
+}
+
+function shouldInlineTextAttachment(att) {
+  if (att.kind !== 'file') return false;
+  if (att.size && att.size > MAX_INLINE_TEXT_ATTACHMENT_BYTES) return false;
+  return Boolean((att.mime && TEXT_ATTACHMENT_MIMES.test(att.mime)) || TEXT_ATTACHMENT_EXTS.test(att.filename));
+}
+
+function deriveDocTitle(docTitle, content, fallbackId) {
+  if (docTitle) return docTitle;
+  const heading = /^#\s+(.+)$/m.exec(content);
+  if (heading?.[1]?.trim()) return heading[1].trim().slice(0, 80);
+  const firstLine = String(content || '').split(/\r?\n/).map(line => line.trim()).find(Boolean);
+  return firstLine ? firstLine.slice(0, 80) : fallbackId;
+}
+
+export async function readDocument(request, doc) {
+  let content;
+  let resolvedTitle = doc.title || '';
+  try {
+    const targetToken = identifier(doc.wikiToken || doc.token);
+    const fetched = await request('POST', `/open-apis/docs_ai/v1/documents/${targetToken}/fetch`, {
+      body: {
+        export_option: { export_block_id: false, export_cite_extra_data: false, export_style_attrs: false },
+        format: 'markdown',
+      },
+    });
+    const md = fetched?.document?.content ?? fetched?.content;
+    if (typeof md === 'string' && !fetched?.has_more && !fetched?.document?.has_more) content = md;
+  } catch {
+    // Fall back to official docx/doc raw_content when docs_ai is unavailable.
+  }
+
+  if (content === undefined) {
+    const raw = await request('GET', `${doc.api}/raw_content`);
+    if (typeof raw?.content !== 'string') throw new Error('飞书返回的文档缺少正文字段，请检查授权后重试。');
+    content = raw.content;
+    if (doc.kind === 'docx' && !resolvedTitle) {
+      try {
+        const meta = await request('GET', doc.api);
+        if (typeof meta?.document?.title === 'string') resolvedTitle = meta.document.title.trim();
+      } catch {
+        // The title is optional when the document body is available.
+      }
+    }
+  }
+
+  const attachments = extractDocumentAttachments(content);
+  let finalContent = String(content || '');
+  for (const att of attachments) {
+    if (!shouldInlineTextAttachment(att)) continue;
+    try {
+      const buf = await downloadMedia(request, att, MAX_INLINE_TEXT_ATTACHMENT_BYTES);
+      if (!buf || buf.length === 0 || buf.length > MAX_INLINE_TEXT_ATTACHMENT_BYTES || buf.includes(0)) continue;
+      const text = buf.toString('utf8').replace(/^\uFEFF/, '').trim();
+      if (!text) continue;
+      finalContent += `\n\n---\n\n### 附件正文：${att.filename}\n\n${text}`;
+      att.inlined = true;
+    } catch {
+      // Keep reading the main document even if an inline text attachment fails to download.
+    }
+  }
+
+  let children = [];
+  if (doc.hasChild && doc.spaceId && doc.wikiToken) {
+    try {
+      const nodes = await listItems(request, `/open-apis/wiki/v2/spaces/${identifier(doc.spaceId)}/nodes`, {
+        parent_node_token: doc.wikiToken,
+      });
+      children = nodes.map(item => ({
+        title: item.title || item.node_token,
+        nodeToken: item.node_token,
+        objType: item.obj_type || 'docx',
+        hasChild: Boolean(item.has_child),
+        url: `${doc.origin || 'https://feishu.cn'}/wiki/${item.node_token}`,
+      }));
+    } catch {
+      children = [];
+    }
+  }
+
+  const title = deriveDocTitle(resolvedTitle, finalContent, doc.id);
+  return {
+    kind: doc.kind,
+    id: doc.id,
+    title,
+    sourceKey: [doc.kind, doc.token, doc.wikiToken || ''].join(':'),
+    fields: [],
+    rows: [],
+    content: finalContent.trim(),
+    children,
+    attachments,
+  };
+}
+
 export async function readTable(request, table) {
   const { id, title, kind } = table;
+  if (kind === 'docx' || kind === 'doc') return readDocument(request, table);
   if (kind === 'bitable') {
     const [definitions, records] = await Promise.all([
       listItems(request, `${table.api}/fields`),
@@ -141,6 +304,9 @@ export async function readTable(request, table) {
 export async function tableOperation(request, url, action = 'list', input = {}) {
   const table = await resolveTable(request, url);
   if (action === 'list') return readTable(request, table);
+  if (table.kind === 'docx' || table.kind === 'doc') {
+    throw new Error('飞书知识库文档目前仅支持读取和归档，不支持修改表格记录。');
+  }
   if (!['create', 'update', 'delete'].includes(action)) throw new Error('未知表格操作。');
   if (input.tableId && table.id !== input.tableId) throw new Error('工作表已变更，请刷新后重试。');
   if (action === 'delete' && input.confirm !== true) throw new Error('请先确认删除这条飞书记录。');
@@ -182,11 +348,13 @@ export async function tableOperation(request, url, action = 'list', input = {}) 
   return request('POST', `${table.api}/values_batch_update`, { body: { valueRanges } });
 }
 
-export async function downloadMedia(request, attachment) {
+export async function downloadMedia(request, attachment, maxBytes) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quiteer-feishu-media-'));
   try {
     const api = `/open-apis/drive/v1/medias/${identifier(attachment.fileToken)}/download`;
-    await request('GET', api, { output: 'media', cwd: dir, params: attachment.extra ? { extra: attachment.extra } : undefined });
-    return fs.readFileSync(path.join(dir, 'media'));
+    await request('GET', api, { output: 'media', cwd: dir, maxBytes, params: attachment.extra ? { extra: attachment.extra } : undefined });
+    const file = path.join(dir, 'media');
+    if (maxBytes !== undefined && fs.statSync(file).size > maxBytes) throw new Error('附件超过预览大小上限。');
+    return fs.readFileSync(file);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }

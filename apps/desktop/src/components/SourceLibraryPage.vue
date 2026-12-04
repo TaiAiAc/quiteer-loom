@@ -46,7 +46,7 @@ const filteredWorkspaceSources = computed(() =>
 function sourceKindLabel(kind: WorkspaceSourceKind): string {
   if (kind === 'api-doc') return '接口文档';
   if (kind === 'scenario') return '自定义场景';
-  if (kind === 'feishu-table') return '飞书表格';
+  if (kind === 'feishu-table') return '飞书资料';
   if (kind === 'lanhu') return '蓝湖原型';
   if (kind === 'mastergo') return 'MasterGo';
   return '自定义';
@@ -196,7 +196,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
               <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario' || src.kind === 'lanhu'" size="sm" variant="outline"
                 @click="documentInspector = src">试读 / 登录</SButton>
               <SButton v-if="src.kind === 'feishu-table' && workspace" variant="outline" size="sm"
-                @click="recordEditor = { source: src, root: workspace.path }">管理记录</SButton>
+                @click="recordEditor = { source: src, root: workspace.path }">查看 / 管理</SButton>
               <SButtonIcon :icon="externalLinkIcon" variant="outline" size="sm"
                 :aria-label="`打开来源「${src.label}」`" title="在浏览器中打开" @click="handleOpenSource(src)" />
               <SButton variant="pure" size="sm" @click="openEditSourceForm(src)">编辑</SButton>
@@ -230,7 +230,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
         <div class="source-form-field">
           <SLabel for="source-url">来源链接</SLabel>
           <SInput id="source-url" v-model="sourceDraft.url" :disabled="sourceSaving"
-            :placeholder="sourceDraft.kind === 'feishu-table' ? '粘贴飞书表格的完整链接' : '粘贴完整链接'" />
+            :placeholder="sourceDraft.kind === 'feishu-table' ? '粘贴飞书表格或知识库文档的完整链接' : '粘贴完整链接'" />
         </div>
         <div v-if="sourceDraft.kind === 'scenario' || sourceDraft.kind === 'api-doc' || sourceDraft.kind === 'lanhu'" class="source-form-field">
           <SLabel for="source-purpose">什么时候用它</SLabel>

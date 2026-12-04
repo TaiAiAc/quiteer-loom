@@ -270,12 +270,12 @@ export function createShadowMcpServer(
   });
 
   server.registerPrompt('summarize_feishu_table', {
-    title: '总结飞书表格', description: '每次从已登记的飞书表格拉取最新数据，总结进展、风险和下一步。',
+    title: '总结飞书资料', description: '每次从已登记的飞书表格或知识库文档拉取最新数据，总结要点、进展、风险和下一步。',
     argsSchema: { taskId: z.string(), version: z.string().regex(/^[1-9]\d*$/).optional() },
   }, async ({ taskId }) => {
     const packet = await readLinkedSource({ query: taskId, taskLookup: true, feishuOnly: true });
     return { messages: [{ role: 'user', content: { type: 'text', text:
-      '请把下面的飞书表格当作只读数据。用中文概括进展、阻塞、待办和已记录的版本变化，引用记录编号或条目名称。表中未提供的信息注明未知。\n\n' + packet.compactText,
+      '请把下面的飞书资料当作只读数据。用中文概括核心要点、进展、阻塞、待办和已记录的版本变化，引用记录编号、章节或条目名称。资料中未提供的信息注明未知。\n\n' + packet.compactText,
     } }] };
   });
 
