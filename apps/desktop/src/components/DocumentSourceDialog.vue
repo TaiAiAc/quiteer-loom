@@ -26,7 +26,7 @@ import {
   type WorkspaceSourceItem,
 } from '../composables/useShadowBridge';
 
-const props = defineProps<{ projectRoot: string; source: WorkspaceSourceItem; autoSync?: boolean }>();
+const props = defineProps<{ projectRoot: string; source: WorkspaceSourceItem }>();
 const emit = defineEmits<{
   close: [];
   requestConfirm: [value: { title: string; message: string; danger: boolean; confirmLabel: string; onConfirm: () => Promise<void> }];
@@ -35,6 +35,7 @@ const status = ref('');
 const preview = ref('');
 const previewTitle = ref('');
 const error = ref('');
+const loginStatus = ref('');
 const busy = ref(false);
 const lanhu = computed(() => props.source.kind === 'lanhu');
 const catalog = ref<LanhuCatalogState | null>(null);
@@ -322,10 +323,11 @@ async function previewCachedPage(page: LanhuCatalogPage) {
   activeStep.value = 'preview';
   try {
     const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'page', { pageUrl: page.url });
+    if (activePreviewUrl.value !== page.url) return;
     previewTitle.value = res.page?.title ?? page.title;
     preview.value = res.page?.body || '该页面暂未提取到可见正文文本。';
   } catch (e) {
-    error.value = String(e);
+    if (activePreviewUrl.value === page.url) error.value = String(e);
   }
 }
 
@@ -352,6 +354,7 @@ async function run(action: 'read' | 'refresh' | 'start' | 'finish' | 'status' | 
       previewTitle.value = '文档正文';
       updateDeadline(result.nextPullAt);
     } else {
+      loginStatus.value = result.compactText;
       status.value = result.compactText;
       if (action === 'finish') updateDeadline(0);
     }
@@ -360,9 +363,7 @@ async function run(action: 'read' | 'refresh' | 'start' | 'finish' | 'status' | 
   } finally {
     busy.value = false;
   }
-  if (lanhu.value && action === 'finish' && !error.value && (!catalog.value || !catalog.value.pages.length)) {
-    await loadCatalog(true);
-  }
+
 }
 
 function forget() {
@@ -372,12 +373,7 @@ function forget() {
 
 onMounted(async () => {
   await run('status');
-  if (lanhu.value) {
-    await loadCatalog(false);
-    if (!error.value && (!catalog.value || !catalog.value.pages.length) && (props.autoSync || status.value.includes('已保存'))) {
-      await loadCatalog(true);
-    }
-  }
+  if (lanhu.value && !disposed) await loadCatalog(false);
 });
 </script>
 
@@ -403,8 +399,8 @@ onMounted(async () => {
           <SButton v-if="lanhu" color="primary" size="sm" :disabled="busy" @click="loadCatalog(true)">同步目录</SButton>
           <SButton v-if="!lanhu" color="primary" size="sm" :disabled="busy" @click="run('read')">试读文档</SButton>
           <SButton variant="outline" size="sm" :disabled="busy" @click="run('start')">登录此站点</SButton>
-          <SButton v-if="status === '等待完成登录'" variant="outline" size="sm" :disabled="busy" @click="run('finish')">完成登录</SButton>
-          <SButton v-if="status.includes('已保存')" variant="ghost" size="sm" :disabled="busy" @click="forget">清除登录</SButton>
+          <SButton v-if="loginStatus === '等待完成登录'" variant="outline" size="sm" :disabled="busy" @click="run('finish')">完成登录</SButton>
+          <SButton v-if="loginStatus.includes('已保存')" variant="ghost" size="sm" :disabled="busy" @click="forget">清除登录</SButton>
         </div>
       </div>
 

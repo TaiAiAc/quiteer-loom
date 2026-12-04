@@ -16,7 +16,7 @@ import {
   readLanhuCachedPage,
   readLanhuSnapshot,
   requestsLanhuPull,
-  saveLanhuCatalog,
+  syncLanhuCatalog,
   updateLanhuSelection,
 } from './lanhu-policy.js';
 import { documentUrl, relevance } from './document-reader.js';
@@ -77,8 +77,7 @@ export async function manageLanhuCatalog(
     return { ...state, compactText: state.catalog ? `已同步 ${state.catalog.pages.length} 个目录页。` : '尚未同步蓝湖目录。' };
   }
   if (params.action === 'sync') {
-    const pages = await syncLanhuCatalogFromSource(workspace, source.url);
-    const saved = saveLanhuCatalog(workspace.paths.rootDir, source.url, pages, params.selectedUrls);
+    const saved = await syncLanhuCatalog(workspace.paths.rootDir, source.url, () => syncLanhuCatalogFromSource(workspace, source.url));
     return { ...saved, compactText: `已同步蓝湖目录，共 ${saved.catalog.pages.length} 个页面。` };
   }
   if (params.action === 'select') {

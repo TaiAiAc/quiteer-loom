@@ -650,7 +650,14 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
   assert.match(localAnswer.compactText, /已同步 2 页/);
 
   clearLanhuCooldown(url);
-  const { LanhuRateLimit } = await import('../src/tools/lanhu-policy.js');
+  await assert.rejects(pullLanhuSelectedPages(projectDir, url, updatedSel.catalog.selectedUrls,
+    async (targets, started) => {
+      started();
+      return targets.map(p => ({ ...p, at: Date.now(), body: '' }));
+    }), /未提取到正文/);
+  assert.match(readLanhuCachedPage(projectDir, url, updatedSel.catalog.selectedUrls[0])!.body, /@所有人/);
+  clearLanhuCooldown(url);
+  const { LanhuRateLimit, syncLanhuCatalog } = await import('../src/tools/lanhu-policy.js');
   const many = Array.from({ length: 35 }, (_, i) => ({
     title: `IM / 页面${i}`,
     url: `https://axure-file.lanhuapp.com/p${i}.html`,
@@ -671,4 +678,6 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
   );
   assert.equal(readLanhuCachedPage(projectDir, url, many[0].url)!.body, '第一页已保存内容');
   assert.equal(getLanhuCatalogState(projectDir, url).catalog!.pages.filter(p => p.syncedAt).length, 1);
+  await assert.rejects(syncLanhuCatalog(projectDir, url, async () => { throw new Error('unexpected network'); }), /冷却中/);
+  assert.doesNotMatch((await readLanhuSnapshot(projectDir, url, false, async () => '')).compactText, /@所有人/);
 });

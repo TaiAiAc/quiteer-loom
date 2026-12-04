@@ -155,6 +155,7 @@ async function inspectPlayer(
   directoryOnly: boolean,
   hasManifestPages: () => boolean = () => false,
   timeoutMs = 20_000,
+  requireDirectory = false,
 ) {
   const end = performance.now() + timeoutMs;
   let pages: Entry[] = [];
@@ -195,7 +196,7 @@ async function inspectPlayer(
       if (data.body) bodies.push({title: data.title, body: data.body, url: frame.url()});
     }
     pages = [...byUrl.values()];
-    if (bodies.length || (directoryOnly && (pages.length || hasManifestPages()))) return { pages, bodies };
+    if ((!requireDirectory && bodies.length) || (directoryOnly && (pages.length || hasManifestPages()))) return { pages, bodies };
     await new Promise(resolve => setTimeout(resolve, 200));
   } while (performance.now() < end);
   return { pages, bodies: [] };
@@ -264,7 +265,7 @@ export async function readLanhuCatalog(context: BrowserContext, source: URL): Pr
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     await navigate(page, source, source);
-    const initial = await inspectPlayer(page, source, true, () => manifestPages.length > 0);
+    const initial = await inspectPlayer(page, source, true, () => manifestPages.length > 0, 20_000, true);
     await Promise.allSettled(manifestTasks);
     const merged: Entry[] = [...initial.pages];
     for (const entry of manifestPages) {
@@ -318,6 +319,7 @@ export async function readLanhuPagesBatch(
         throw new LanhuAuthError('原型页面访问被拒绝，请检查分享权限并重新登录。');
       }
       const body = bodies.map(b => b.body).filter(Boolean).join('\n\n').slice(0, 24000);
+      if (getBackoff()) throw getBackoff();
       const item = { title: entry.title, url: target.href, body };
       results.push(item);
       options.onPage?.(item);

@@ -562,7 +562,8 @@ async fn manage_lanhu_catalog(
             urls_json,
             page_json
         );
-        shadow_core::ipc::send_ndjson_request_with_timeout(&ep.socket_path, &req, 305_000)
+        let timeout = if action == "pull" { 1_800_000 } else { 305_000 };
+        shadow_core::ipc::send_ndjson_request_with_timeout(&ep.socket_path, &req, timeout)
     })
     .await
     .map_err(|e| format!("IPC 异步任务失败: {}", e))?
