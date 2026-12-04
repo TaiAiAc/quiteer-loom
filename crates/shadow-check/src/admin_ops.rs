@@ -36,6 +36,7 @@ pub fn resolve_executable(cmd: &str) -> Option<PathBuf> {
     if runnable(Path::new(cmd)) {
         return Some(PathBuf::from(cmd));
     }
+    #[allow(unused_variables)]
     let home = home_dir();
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "windows")]
@@ -208,6 +209,7 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
         .cloned()
         .unwrap_or_default();
     let sync_rules = !args.iter().any(|a| a == "--no-rules");
+    #[allow(unused_variables)]
     let home = home_dir();
 
     let agents: Vec<&str> = match target {

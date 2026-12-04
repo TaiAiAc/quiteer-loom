@@ -63,6 +63,7 @@ fn resolve_bin_path(cmd: &str) -> Option<String> {
     if runnable(Path::new(cmd)) {
         return Some(cmd.to_string());
     }
+    #[allow(unused_variables)]
     let home = home_dir();
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "windows")]

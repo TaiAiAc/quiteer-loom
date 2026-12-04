@@ -57,7 +57,7 @@ pub fn resolve_cache_base_dir(explicit: Option<&str>) -> PathBuf {
     PathBuf::from(home).join(".cache").join("shadow-toolchain")
 }
 
-pub fn resolve_workspace_endpoint(project_root: &str, cache_dir: Option<&str>) -> WorkspaceEndpoint {
+pub fn resolve_workspace_endpoint(project_root: &str, _cache_dir: Option<&str>) -> WorkspaceEndpoint {
     let canonical = resolve_canonical_path(Path::new(project_root));
     let project_hash = compute_project_hash(&canonical);
 
@@ -65,7 +65,7 @@ pub fn resolve_workspace_endpoint(project_root: &str, cache_dir: Option<&str>) -
     let socket_path = format!(r"\\.\pipe\shadow-toolchain-{}", project_hash);
 
     #[cfg(not(windows))]
-    let socket_path = resolve_cache_base_dir(cache_dir)
+    let socket_path = resolve_cache_base_dir(_cache_dir)
         .join(&project_hash)
         .join("daemon.sock")
         .to_string_lossy()
