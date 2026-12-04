@@ -254,3 +254,13 @@ test('Feishu wiki docx/doc resolves links, inlines markdown attachments, falls b
   assert.equal(direct.title, '直链云文档');
   assert.match(direct.content, /第一行正文/);
 });
+
+test('document archives distinguish missing and empty content and discard partial Markdown', async () => {
+  const url = 'https://team.feishu.cn/docx/docX';
+  await assert.rejects(tableOperation(async () => ({}), url, 'list'), /缺少正文字段/);
+  const doc = await tableOperation(async (_method: string, api: string) =>
+    api.includes('/docs_ai/') ? { document: { content: 'partial' }, has_more: true } : { content: 'complete' }, url, 'list');
+  assert.equal(doc.content, 'complete');
+  const empty = await tableOperation(async () => ({ document: { content: '' } }), url, 'list');
+  assert.equal(empty.content, '');
+});

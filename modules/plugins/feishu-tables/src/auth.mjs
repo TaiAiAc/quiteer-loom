@@ -164,7 +164,7 @@ export function runInteractiveOAuthLogin({
   const authParams = new URLSearchParams({
     client_id: resolvedAppId,
     response_type: 'code',
-    scope: process.env.QUITEER_FEISHU_SCOPES || 'bitable:app:readonly sheets:spreadsheet:readonly drive:drive:readonly offline_access',
+    scope: process.env.QUITEER_FEISHU_SCOPES || 'bitable:app:readonly sheets:spreadsheet:readonly drive:drive:readonly wiki:wiki:readonly docx:document:readonly drive:file:download offline_access',
     redirect_uri: redirectUri,
     state,
   });
