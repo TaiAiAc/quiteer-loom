@@ -8,7 +8,7 @@ import type {
   TaskPacketListItem,
   TelemetrySnapshot,
 } from '@shadow/protocol';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { Channel, convertFileSrc, invoke as tauriInvoke } from '@tauri-apps/api/core';
 import type { AgentAdapterId } from '../modules/agent-adapters';
 
 interface TauriInternals {
@@ -783,8 +783,7 @@ export interface RuntimePrereqs {
 export async function detectRuntimePrereqs(): Promise<RuntimePrereqs> {
   if (isTauriRuntime()) {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      return JSON.parse(await invoke<string>('detect_runtime_prereqs')) as RuntimePrereqs;
+      return JSON.parse(await tauriInvoke<string>('detect_runtime_prereqs')) as RuntimePrereqs;
     } catch {
       // fallback
     }
@@ -807,8 +806,7 @@ export interface StartupSelfCheckResult {
 }
 
 export async function runStartupSelfCheck(): Promise<StartupSelfCheckResult> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  const { ok, items } = JSON.parse(await invoke<string>('run_startup_self_check'));
+  const { ok, items } = JSON.parse(await tauriInvoke<string>('run_startup_self_check'));
   if (typeof ok !== 'boolean' || !Array.isArray(items) || !items.length ||
       !items.every(item => item && typeof item.ok === 'boolean' && typeof item.label === 'string')) {
     throw new Error('自检返回了无效结果');
@@ -830,8 +828,7 @@ export interface WorkspaceSourceItem {
 }
 
 export async function pullWorkspaceSource(projectRoot: string, alias: string): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  const raw = await invoke<string>('pull_workspace_source', { projectRoot, alias });
+  const raw = await tauriInvoke<string>('pull_workspace_source', { projectRoot, alias });
   const response = JSON.parse(raw);
   if (response.error || !response.result?.packet) {
     throw new Error(response.error?.message ?? '拉取完成后未找到任务包');
@@ -839,10 +836,9 @@ export async function pullWorkspaceSource(projectRoot: string, alias: string): P
 }
 
 export async function inspectWorkspaceDocument(projectRoot: string, alias: string, action: 'read' | 'refresh' | 'start' | 'finish' | 'status' | 'forget'): Promise<{compactText: string; nextPullAt?: number}> {
-  const { invoke } = await import('@tauri-apps/api/core');
   const response = JSON.parse(action === 'read' || action === 'refresh'
-    ? await invoke<string>('pull_workspace_source', { projectRoot, alias, refresh: action === 'refresh' })
-    : await invoke<string>('workspace_document_login', { projectRoot, alias, action }));
+    ? await tauriInvoke<string>('pull_workspace_source', { projectRoot, alias, refresh: action === 'refresh' })
+    : await tauriInvoke<string>('workspace_document_login', { projectRoot, alias, action }));
   if (response.error || typeof response.result?.compactText !== 'string') {
     throw new Error(response.error?.message ?? '未收到文档读取结果');
   }
@@ -852,8 +848,7 @@ export async function inspectWorkspaceDocument(projectRoot: string, alias: strin
 export async function queryWorkspaceSources(projectRoot: string): Promise<WorkspaceSourceItem[]> {
   if (isTauriRuntime()) {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const parsed = JSON.parse(await invoke<string>('query_sources', { projectRoot }));
+      const parsed = JSON.parse(await tauriInvoke<string>('query_sources', { projectRoot }));
       return parsed?.result?.sources ?? [];
     } catch {
       return [];
@@ -878,9 +873,8 @@ export async function saveWorkspaceSource(
   previousAlias?: string,
 ): Promise<WorkspaceSourceItem[] | null> {
   if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
     const parsed = JSON.parse(
-      await invoke<string>('save_workspace_source', {
+      await tauriInvoke<string>('save_workspace_source', {
         projectRoot,
         sourceJson: JSON.stringify({ ...source, previousAlias, caller: 'desktop' }),
       }),
@@ -893,8 +887,7 @@ export async function saveWorkspaceSource(
 
 export async function removeWorkspaceSource(projectRoot: string, alias: string): Promise<void> {
   if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const parsed = JSON.parse(await invoke<string>('remove_workspace_source', { projectRoot, alias }));
+    const parsed = JSON.parse(await tauriInvoke<string>('remove_workspace_source', { projectRoot, alias }));
     if (parsed.error) throw new Error(parsed.error.message);
   }
 }
@@ -936,8 +929,7 @@ let registryBaseline: string | null = null;
 export async function loadWorkspacesRegistry(): Promise<RegisteredWorkspace[]> {
   registryBaseline = null;
   if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const raw = await invoke<string>('read_workspaces_registry');
+    const raw = await tauriInvoke<string>('read_workspaces_registry');
     const saved = normalizeWorkspaces(JSON.parse(raw));
     registryBaseline = raw;
     return saved;
@@ -952,8 +944,7 @@ export async function saveWorkspacesRegistry(list: RegisteredWorkspace[]): Promi
   if (registryBaseline === null) throw new Error('请先重新读取工作区，再保存修改。');
   const jsonStr = JSON.stringify(list, null, 2);
   if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const raw = await invoke<string>('write_workspaces_registry', { jsonStr, before: registryBaseline });
+    const raw = await tauriInvoke<string>('write_workspaces_registry', { jsonStr, before: registryBaseline });
     const merged = normalizeWorkspaces(JSON.parse(raw));
     registryBaseline = raw;
     return merged;
@@ -979,12 +970,10 @@ export async function operationHistory<T = unknown>(request: {
   id?: string; project?: string; status?: string; search?: string; page?: number; token?: string; confirmed?: boolean;
 }): Promise<T> {
   if (!isTauriRuntime()) throw new Error('请在桌面端查看本机操作记录。');
-  const { invoke } = await import('@tauri-apps/api/core');
-  return JSON.parse(await invoke<string>('manage_operation_history', { request: JSON.stringify(request) }));
+  return JSON.parse(await tauriInvoke<string>('manage_operation_history', { request: JSON.stringify(request) }));
 }
 export async function revealHistoryExport(path: string): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('reveal_history_export', { path });
+  await tauriInvoke('reveal_history_export', { path });
 }
 
 export interface FeishuSessionState {
@@ -1000,8 +989,7 @@ export interface FeishuSessionState {
 export async function getFeishuSessionStatus(): Promise<FeishuSessionState> {
   if (isTauriRuntime()) {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const parsed = JSON.parse(await invoke<string>('get_feishu_session_status'));
+      const parsed = JSON.parse(await tauriInvoke<string>('get_feishu_session_status'));
       return {
         loggedIn: Boolean(parsed.loggedIn),
         authMode: parsed.authMode ?? undefined,
@@ -1020,8 +1008,7 @@ export async function getFeishuSessionStatus(): Promise<FeishuSessionState> {
 
 export async function manageFeishuCli(request: { action: 'install' } | { action: 'uninstall'; expected: string }): Promise<{ removed?: boolean; executable?: string }> {
   if (!isTauriRuntime()) throw new Error('请在 Quiteer Loom 桌面端管理飞书 CLI。');
-  const { invoke } = await import('@tauri-apps/api/core');
-  return JSON.parse(await invoke<string>('manage_feishu_cli', {
+  return JSON.parse(await tauriInvoke<string>('manage_feishu_cli', {
     action: request.action,
     confirmed: request.action === 'uninstall',
     expected: request.action === 'uninstall' ? request.expected : null,
@@ -1037,9 +1024,8 @@ export async function startRealFeishuQrLogin(opts?: {
   if (!isTauriRuntime()) {
     throw new Error('飞书连接配置需在桌面端运行时执行');
   }
-  const { Channel, invoke } = await import('@tauri-apps/api/core');
   const progress = new Channel<string>(line => opts?.onProgress?.(JSON.parse(line)));
-  const raw = await invoke<string>('start_feishu_qr_login', {
+  const raw = await tauriInvoke<string>('start_feishu_qr_login', {
     progress,
     mode: opts?.mode ?? null,
     appId: opts?.appId ?? null,
@@ -1085,8 +1071,7 @@ export interface FeishuTable {
 
 async function feishuTableCall(action: string, url: string, payload: object, confirmed = false, projectRoot?: string): Promise<string> {
   if (!isTauriRuntime()) throw new Error('请在 Quiteer Loom 桌面端打开飞书表格。');
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<string>('feishu_table', { action, url, payload: JSON.stringify(payload), confirmed, projectRoot: projectRoot || null });
+  return tauriInvoke<string>('feishu_table', { action, url, payload: JSON.stringify(payload), confirmed, projectRoot: projectRoot || null });
 }
 
 export async function listFeishuRows(url: string, projectRoot?: string): Promise<FeishuTable> {
@@ -1100,8 +1085,7 @@ export async function writeFeishuRow(action: 'create' | 'update' | 'delete', url
 }
 
 export async function logoutFeishu(): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke<string>('logout_feishu_session');
+  await tauriInvoke<string>('logout_feishu_session');
 }
 
 export interface DbStats {
@@ -1148,8 +1132,7 @@ export function dbSetSetting(key: string, value: string): Promise<void> {
 export async function dbSyncTelemetry(projectRoot: string, events: ActivityEvent[]): Promise<void> {
   if (!isTauriRuntime() || !events.length) return;
   try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<number>('db_sync_telemetry', { projectRoot, eventsJson: JSON.stringify(events) });
+    await tauriInvoke<number>('db_sync_telemetry', { projectRoot, eventsJson: JSON.stringify(events) });
   } catch {
     // ignore
   }
@@ -1158,8 +1141,7 @@ export async function dbSyncTelemetry(projectRoot: string, events: ActivityEvent
 export async function dbQueryTelemetryHistory(projectRoot?: string, limit = 100): Promise<ActivityEvent[]> {
   if (!isTauriRuntime()) return [];
   try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const parsed = JSON.parse(await invoke<string>('db_query_telemetry_history', { projectRoot: projectRoot || null, limit }));
+    const parsed = JSON.parse(await tauriInvoke<string>('db_query_telemetry_history', { projectRoot: projectRoot || null, limit }));
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -1174,8 +1156,7 @@ export async function dbAppendRuntimeLog(
 ): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<void>('db_append_runtime_log', { projectRoot, level, source, message });
+    await tauriInvoke<void>('db_append_runtime_log', { projectRoot, level, source, message });
   } catch {
     // ignore
   }
@@ -1184,8 +1165,7 @@ export async function dbAppendRuntimeLog(
 export async function dbSyncTodos(projectRoot: string, todos: WorkspaceTodoItem[]): Promise<void> {
   if (!isTauriRuntime() || !projectRoot.trim()) return;
   try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<void>('db_sync_todos', { projectRoot, todosJson: JSON.stringify(todos) });
+    await tauriInvoke<void>('db_sync_todos', { projectRoot, todosJson: JSON.stringify(todos) });
   } catch {
     // ignore
   }
@@ -1194,8 +1174,7 @@ export async function dbSyncTodos(projectRoot: string, todos: WorkspaceTodoItem[
 export async function dbGetStats(): Promise<DbStats | null> {
   if (!isTauriRuntime()) return null;
   try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return JSON.parse(await invoke<string>('db_get_stats')) as DbStats;
+    return JSON.parse(await tauriInvoke<string>('db_get_stats')) as DbStats;
   } catch {
     return null;
   }
@@ -1219,8 +1198,7 @@ export interface BranchOverlapEntry {
 export async function queryFileLocks(projectRoot: string): Promise<FileLockEntry[]> {
   if (isTauriRuntime()) {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const parsed = JSON.parse(await invoke<string>('query_file_locks', { projectRoot }));
+      const parsed = JSON.parse(await tauriInvoke<string>('query_file_locks', { projectRoot }));
       return parsed?.result?.locks ?? [];
     } catch {
       return [];
@@ -1231,16 +1209,14 @@ export async function queryFileLocks(projectRoot: string): Promise<FileLockEntry
 
 export async function unlockFileLock(projectRoot: string, file?: string, all = false): Promise<void> {
   if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke<string>('unlock_file_lock', { projectRoot, file: file ?? null, all });
+    await tauriInvoke<string>('unlock_file_lock', { projectRoot, file: file ?? null, all });
   }
 }
 
 export async function queryBranchOverlaps(projectRoot: string): Promise<BranchOverlapEntry[]> {
   if (isTauriRuntime()) {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const parsed = JSON.parse(await invoke<string>('query_branch_overlaps', { projectRoot }));
+      const parsed = JSON.parse(await tauriInvoke<string>('query_branch_overlaps', { projectRoot }));
       return parsed?.result?.overlappingFiles ?? [];
     } catch {
       return [];

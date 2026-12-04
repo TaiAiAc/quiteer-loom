@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { SButton, SDialog } from '@vean/ui';
+import { isTauriRuntime } from '../composables/useShadowBridge';
 
 type Phase = 'idle' | 'checking' | 'current' | 'unconfigured' | 'available' | 'downloading' | 'ready' | 'installing' | 'failed';
 interface Release { status: 'current' | 'unconfigured' | 'available' | 'ready'; current: string; version?: string; notes?: string }
@@ -16,6 +17,7 @@ const label = computed(() => ({
   available: '发现新版本 ' + release.value?.version, ready: '重启更新', downloading: '正在下载更新', installing: '正在安装',
 } as Partial<Record<Phase,string>>)[phase.value] || '软件更新');
 async function check() {
+  if (!isTauriRuntime()) { phase.value = 'unconfigured'; return; }
   if (busy.value) return;
   issue.value = '';
   phase.value = 'checking';
