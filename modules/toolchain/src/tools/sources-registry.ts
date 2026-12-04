@@ -83,7 +83,7 @@ export function resolveSource(sources: ConfiguredDataSource[], query: string): C
   const kinds: [ExternalSourceKind, RegExp][] = [
     ['api-doc', /接口文档|接口|参数|要传什么|api-doc|\b(?:api|openapi|swagger)\b/i],
     ['scenario', /自定义场景|场景|scenario/i],
-    ['feishu-table', /飞书|feishu|多维表格|bug\s*表|缺陷表|知识库|云文档|飞书文档|\bwiki\b/i], ['lanhu', /蓝湖|lanhu|原型(?:图|文档)?|\bprd\b|设计稿/i], ['mastergo', /mastergo|原型图|设计稿/i],
+    ['feishu-table', /飞书|feishu|多维表格|bug\s*表|缺陷表/i], ['lanhu', /蓝湖|lanhu|原型(?:图|文档)?|\bprd\b|设计稿/i], ['mastergo', /mastergo|原型图|设计稿/i],
   ];
   const vendorQuery = /蓝湖|lanhu|mastergo/i.test(q) ? q.replace(/原型(?:图|文档)?|\bprd\b|设计稿/gi, '') : q;
   const hinted = kinds.filter(([, keyword]) => keyword.test(vendorQuery)).map(([kind]) => kind);

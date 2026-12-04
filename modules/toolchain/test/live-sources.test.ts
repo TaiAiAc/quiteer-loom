@@ -292,6 +292,13 @@ test('routing honors names, business purpose, ambiguous providers and negative r
   const api = { alias: 'invoices', label: '开票规则', kind: 'scenario' as const,
     purpose: '查询企业抬头和发票税率', pluginId: 'builtin-document', releaseVersion: 'v1', url: 'https://example.invalid' };
   const docs = { ...api, alias: 'orders-api', kind: 'api-doc' as const, label: '订单 API', purpose: '订单详情' };
+  const { selectLiveSource } = await import('../src/tools/sources-registry.js');
+  const feishu = { ...api, alias: 'reimburse', label: '报销清单', kind: 'feishu-table' as const };
+  for (const label of ['工程 Wiki', '工程知识库', '工程云文档']) {
+    const handbook = { ...api, kind: 'custom' as const, alias: 'eng-handbook', label };
+    assert.equal(selectLiveSource([handbook, feishu], '查一下 ' + label).alias, handbook.alias);
+    assert.equal(selectLiveSource([handbook, feishu], '查一下飞书知识库').alias, feishu.alias);
+  }
   const payments = { ...docs, alias: 'pay-api', label: '支付 API' };
   assert.equal(promptSource([api, docs], '企业发票要填什么抬头')?.alias, 'invoices');
   assert.equal(promptSource([api, docs], '查一下 orders-api')?.alias, 'orders-api');
