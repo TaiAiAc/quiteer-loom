@@ -178,7 +178,7 @@ export async function documentSession(workspace: ShadowWorkspace, address: strin
   atomicJson(file, state);
   if (prototype) clearLanhuCooldown(url.href);
   await browser.close();
-  return prototype ? '登录已保存；点击「拉取最新」读取原型。' : '登录已保存，已成功试读文档';
+  return prototype ? '登录已保存；点击「同步目录」后选择要拉取的页面。' : '登录已保存，已成功试读文档';
 }
 
 export async function closeDocumentLogins(workspace: ShadowWorkspace): Promise<void> {

@@ -79,15 +79,14 @@ async function inspect(frame: Frame, contentFrame: boolean): Promise<PrototypeFr
     const semantic = main?.querySelector('h1,h2') && main.querySelector('p,li,td,dd') ? main : null;
     const root = axureBody ?? (contentFrame ? semantic : null);
     const heading = root?.querySelector<HTMLElement>('h1,h2');
-    const normalizeText = (raw: string) =>
-      raw.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 24000);
-    let body = root?.checkVisibility({ visibilityProperty: true }) ? normalizeText(root.innerText) : '';
+    let body = root?.checkVisibility({ visibilityProperty: true }) ? root.innerText.trim() : '';
     if (!body && contentFrame && document.body?.checkVisibility({ visibilityProperty: true })) {
-      const fallback = normalizeText(document.body.innerText);
+      const fallback = document.body.innerText.trim();
       if (fallback.length >= 10 && !/^(?:分享|返回项目|全屏|缩放|适应屏幕|自适应|100%|\s|·)+$/.test(fallback)) {
         body = fallback;
       }
     }
+    body = body.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 24000);
     return {title: heading?.innerText.trim() || document.title, body, pages, denied};
   }, contentFrame);
 }
@@ -144,7 +143,7 @@ async function navigate(page: Page, target: URL, source: URL) {
   if (!lanhuOriginAllowed(source, finalUrl)) throw new Error('原型跳转到其他站点，请在工作区登录或登记最终原型链接。');
   if (response?.status() === 429) throw new LanhuRateLimit(retryAfter(response.headers()['retry-after']));
   if (isLanhuLoginUrl(finalUrl) || !response || [401, 403].includes(response.status())) {
-    throw new LanhuAuthError('蓝湖会话未登录或已过期，请在桌面端「资料源 → 蓝湖原型 → 试读 / 登录」中点击「登录此站点」完成后重试。');
+    throw new LanhuAuthError('蓝湖需要登录，会话尚未建立或已过期，请在桌面端「资料源 → 蓝湖原型 → 试读 / 登录」中点击「登录此站点」完成后重试。');
   }
   if (!response.ok()) throw new Error('原型访问失败，HTTP ' + response.status());
 }
@@ -272,12 +271,12 @@ export async function readLanhuCatalog(context: BrowserContext, source: URL): Pr
       if (!merged.some(existing => existing.url === entry.url)) merged.push(entry);
     }
     if (!merged.length && [...failedDocuments.values()].some(status => status === 401 || status === 403)) {
-      throw new LanhuAuthError('蓝湖会话未登录或已过期，请在桌面端「试读 / 登录」中重新登录并确认权限。');
+      throw new LanhuAuthError('蓝湖需要登录，会话尚未建立或已过期，请在桌面端「试读 / 登录」中重新登录并确认权限。');
     }
     if (!merged.length) {
       const currentUrl = safePage(page.url(), source.href, source);
       if (currentUrl && isLanhuLoginUrl(currentUrl)) {
-        throw new LanhuAuthError('蓝湖会话未登录或已过期，请在桌面端「试读 / 登录」中点击「登录此站点」完成后重试。');
+        throw new LanhuAuthError('蓝湖需要登录，会话尚未建立或已过期，请在桌面端「试读 / 登录」中点击「登录此站点」完成后重试。');
       }
       throw new Error('未在当前蓝湖链接中找到可解析的页面目录。请确认已打开包含左侧目录树的原型链接。');
     }
@@ -389,7 +388,7 @@ async function readPages(
   if (!bodies.length) {
     const currentUrl = safePage(page.url(), source.href, source);
     if (currentUrl && isLanhuLoginUrl(currentUrl)) {
-      throw new LanhuAuthError('蓝湖会话未登录或已过期，请在桌面端「资料源 → 蓝湖原型 → 试读 / 登录」中点击「登录此站点」完成后重试。');
+      throw new LanhuAuthError('蓝湖需要登录，会话尚未建立或已过期，请在桌面端「资料源 → 蓝湖原型 → 试读 / 登录」中点击「登录此站点」完成后重试。');
     }
     if (catalog) throw new Error('已取得原型目录，请指定要读取的页面：\n' + catalog);
     const childFrames = page.frames().filter(frame => frame !== page.mainFrame()).length;

@@ -664,6 +664,17 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
     }), /未提取到正文/);
   assert.match(readLanhuCachedPage(projectDir, url, updatedSel.catalog.selectedUrls[0])!.body, /@所有人/);
   clearLanhuCooldown(url);
+  const mixed = await pullLanhuSelectedPages(projectDir, url, updatedSel.catalog.selectedUrls,
+    async (targets, started, onPage) => {
+      started();
+      const pages = targets.map((p, i) => ({ ...p, at: Date.now(), body: i ? '新正文' : '' }));
+      pages.forEach(onPage);
+      return pages;
+    });
+  assert.equal(mixed.pulledCount, 1);
+  assert.match(mixed.message!, /1 页未提取/);
+  assert.match(readLanhuCachedPage(projectDir, url, updatedSel.catalog.selectedUrls[0])!.body, /@所有人/);
+  clearLanhuCooldown(url);
   const { LanhuRateLimit, syncLanhuCatalog } = await import('../src/tools/lanhu-policy.js');
   const many = Array.from({ length: 35 }, (_, i) => ({
     title: `IM / 页面${i}`,
