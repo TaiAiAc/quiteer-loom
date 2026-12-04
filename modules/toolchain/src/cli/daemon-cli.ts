@@ -81,15 +81,16 @@ function writeWithBackup(filePath: string, content: string, expected?: string | 
 
 function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: string, cacheDir?: string): void {
   const home = os.homedir();
+  const codexHome = process.env.CODEX_HOME || path.join(home, '.codex');
   const dshHome = process.env.DSH_HOME || path.join(home, '.dsh');
   const agents =
     target === 'all'
       ? ['claude-code', 'antigravity', 'codex', 'cursor', 'deepseek'].filter((id) => {
           if (id === 'deepseek') return fs.existsSync(dshHome);
+          if (id === 'codex') return fs.existsSync(codexHome);
           const dirMap: Record<string, string> = {
             'claude-code': '.claude',
             antigravity: '.gemini',
-            codex: '.codex',
             cursor: '.cursor',
           };
           return fs.existsSync(path.join(home, dirMap[id]));
@@ -122,6 +123,22 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
     },
   });
 
+  function outsideProject(file: string) {
+    let ancestor = path.resolve(file);
+    while (!fs.lstatSync(ancestor, { throwIfNoEntry: false })) ancestor = path.dirname(ancestor);
+    const resolved = path.join(fs.realpathSync(ancestor), path.relative(ancestor, path.resolve(file)));
+    const rel = path.relative(projectRoot, resolved);
+    if (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) throw new Error('客户端配置位于宿主项目内：' + file);
+    return resolved;
+  }
+
+  let claudeProfile = path.join(process.env.CLAUDE_CONFIG_DIR || home, '.claude.json');
+  if (effectiveAgents.some(agent => agent === 'claude' || agent === 'claude-code')) {
+    claudeProfile = outsideProject(claudeProfile);
+  }
+  if (effectiveAgents.includes('codex')) {
+    for (const name of ['config.toml', 'hooks.json']) outsideProject(path.join(codexHome, name));
+  }
   const written: string[] = [];
   for (const agent of effectiveAgents) {
     if (agent === 'deepseek') {
@@ -130,7 +147,7 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
       console.log(result.launchCommand);
     } else if (agent === 'claude-code' || agent === 'claude') {
       const p1 = path.join(home, '.claude', 'settings.json');
-      const p2 = path.join(process.env.CLAUDE_CONFIG_DIR || home, '.claude.json');
+      const p2 = claudeProfile;
       const before = fs.existsSync(p2) ? fs.readFileSync(p2, 'utf8') : null;
       const profile = JSON.parse(before ?? '{}');
       if (!profile || typeof profile !== 'object' || Array.isArray(profile)
@@ -159,8 +176,8 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
       );
       written.push(p1, p2);
     } else if (agent === 'codex') {
-      const p1 = path.join(home, '.codex', 'config.toml');
-      const p2 = path.join(home, '.codex', 'hooks.json');
+      const p1 = path.join(codexHome, 'config.toml');
+      const p2 = path.join(codexHome, 'hooks.json');
       const argsList = [...mcpPrefix, '--project', projectRoot, '--agent', 'codex', ...(disableFlag ? [disableFlag] : [])]
         .map((a) => JSON.stringify(a))
         .join(', ');
@@ -211,6 +228,8 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
 
   if (args.command === 'setup') {
+    if (!fs.statSync(args.projectRoot, { throwIfNoEntry: false })?.isDirectory()) throw new Error('项目目录无效：' + args.projectRoot);
+    args.projectRoot = fs.realpathSync(args.projectRoot);
     if (['deepseek', 'dsh', 'deepseek-harness'].includes(args.subArg ?? '')) {
       const configure = () => configureDeepSeek(args.projectRoot, args.disableFlag, args.cacheDir);
       const result = process.env.QUITEER_SETUP_TRACKED === '1' ? configure()

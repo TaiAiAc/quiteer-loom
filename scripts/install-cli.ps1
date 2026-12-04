@@ -79,6 +79,8 @@ try {
   if ($env:SHADOW_AUTO_SETUP -eq "1") {
     & $TargetBin setup all --project (Get-Location).Path
     if ($LASTEXITCODE -ne 0) { throw "接入失败 (exit $LASTEXITCODE)" }
+  } else {
+    Write-Host "手动接入可能仍指向旧运行时。请检查现有自定义配置，按需在项目根目录运行 shadow-check setup codex --project . --no-rules，然后重启对应客户端。其他客户端可替换 codex。"
   }
   if ($env:SHADOW_AUTO_UI -eq "1") {
     & $TargetBin ui --project (Get-Location).Path

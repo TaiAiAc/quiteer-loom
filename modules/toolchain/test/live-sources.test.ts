@@ -699,3 +699,30 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
   await assert.rejects(syncLanhuCatalog(projectDir, url, async () => { throw new Error('unexpected network'); }), /冷却中/);
   assert.doesNotMatch((await readLanhuSnapshot(projectDir, url, false, async () => '')).compactText, /@所有人/);
 });
+
+test('finishing a Lanhu pull never writes an older selection back to the catalog', async t => {
+  const { clearLanhuCooldown, getLanhuCatalogState, pullLanhuSelectedPages, readLanhuCachedPage, saveLanhuCatalog, updateLanhuSelection } = await import('../src/tools/lanhu-policy.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lanhu-selection-'));
+  t.mock.method(os, 'homedir', () => home);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const address = 'https://example.invalid/catalog';
+  const pages = ['alpha', 'beta'].map(title => ({ title, url: address + '/' + title }));
+  for (const outcome of ['success', 'partial', 'empty', 'implicit']) {
+    const store = path.join(home, outcome);
+    const [alpha, beta] = pages;
+    saveLanhuCatalog(store, address, pages, []);
+    clearLanhuCooldown(address);
+    const pull = pullLanhuSelectedPages(store, address, [alpha.url], async (_, started, onPage) => {
+      started();
+      if (outcome !== 'implicit') updateLanhuSelection(store, address, [beta.url]);
+      if (outcome !== 'empty') onPage({ ...alpha, at: 1, body: 'Alpha snapshot' });
+      if (outcome === 'partial' || outcome === 'empty') throw new Error('interrupted');
+      return [];
+    });
+    const expected = outcome === 'implicit' ? [alpha.url] : [beta.url];
+    if (outcome === 'success' || outcome === 'implicit') assert.deepEqual((await pull).catalog.selectedUrls, expected);
+    else await assert.rejects(pull, /interrupted/);
+    assert.deepEqual(getLanhuCatalogState(store, address).catalog?.selectedUrls, expected);
+    assert.equal(readLanhuCachedPage(store, address, alpha.url)?.body, outcome === 'empty' ? undefined : 'Alpha snapshot');
+  }
+});

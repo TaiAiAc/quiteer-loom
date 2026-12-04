@@ -293,18 +293,21 @@ export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport
     }
   }
 
-  const fileOwners = new Map<string, Set<string>>();
+  const branchCounts = new Map<string, number>();
+  for (const wt of worktrees) branchCounts.set(wt.branch, (branchCounts.get(wt.branch) ?? 0) + 1);
+  const fileOwners = new Map<string, Map<string, string>>();
   for (const wt of worktrees) {
     for (const f of wt.changedFiles) {
-      if (!fileOwners.has(f)) fileOwners.set(f, new Set());
-      fileOwners.get(f)!.add(wt.branch);
+      if (!fileOwners.has(f)) fileOwners.set(f, new Map());
+      const label = wt.branch === 'detached' || branchCounts.get(wt.branch)! > 1 ? wt.branch + ' (' + wt.path + ')' : wt.branch;
+      fileOwners.get(f)!.set(wt.path, label);
     }
   }
 
   const overlappingFiles: Array<{ file: string; branches: string[] }> = [];
   for (const [file, branches] of fileOwners.entries()) {
     if (branches.size >= 2) {
-      overlappingFiles.push({ file, branches: Array.from(branches).sort() });
+      overlappingFiles.push({ file, branches: Array.from(branches.values()).sort() });
     }
   }
 

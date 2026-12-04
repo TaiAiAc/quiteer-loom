@@ -1,5 +1,6 @@
 import lockfile from 'proper-lockfile';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -68,13 +69,7 @@ const TS_CONFIG_NAMES = new Set([
 const IGNORED_DIRS = new Set([
   'node_modules',
   '.git',
-  'dist',
-  'dist-electron',
-  'out',
-  'build',
   '.cache',
-  'target',
-  'coverage',
   '.turbo',
   '.nuxt',
   '.next',
@@ -86,16 +81,30 @@ const IGNORED_DIRS = new Set([
   'graphify-out',
 ]);
 
-function isIgnoredWatchPath(relPath: string): boolean {
-  if (!relPath) return false;
-  for (const seg of relPath.split(/[/\\]/)) {
-    if (!seg) continue;
-    if (IGNORED_DIRS.has(seg)) return true;
-    if (/^\.(?:venv|screenshots|eb-tmp|electron-signing|idea|vscode|agents|claude|codex|mastergo|workbuddy)/i.test(seg)) {
-      return true;
+const OUTPUT_DIR_NAMES = new Set(['dist', 'dist-electron', 'out', 'build', 'target', 'coverage']);
+
+// Only ask Git at ambiguous directory boundaries, never once per changed source file.
+export function createWatchFilter(projectRoot: string): (relative: string) => boolean {
+  const ignoredOutputs = new Map<string, boolean>();
+  return relative => {
+    const parts = relative.split(/[/\\]/);
+    for (let i = 0; i < parts.length; i++) {
+      const name = parts[i];
+      if (IGNORED_DIRS.has(name) || /^\.(?:venv|screenshots|eb-tmp|electron-signing|idea|vscode|agents|claude|codex|mastergo|workbuddy)/i.test(name)) return true;
+      if (!OUTPUT_DIR_NAMES.has(name)) continue;
+      const dir = parts.slice(0, i + 1).join('/');
+      let ignored = ignoredOutputs.get(dir);
+      if (ignored === undefined) {
+        const excluded = spawnSync('git', ['check-ignore', '-q', '--', dir + '/'], { cwd: projectRoot, stdio: 'ignore' });
+        // Git can ignore a directory containing force-added source. A tracked descendant wins.
+        const tracked = spawnSync('git', ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', dir], { cwd: projectRoot, stdio: 'ignore' });
+        ignored = tracked.status !== 0 && (excluded.status !== 1 || !parts.slice(0, i).includes('src'));
+        ignoredOutputs.set(dir, ignored);
+      }
+      if (ignored) return true;
     }
-  }
-  return false;
+    return false;
+  };
 }
 
 /**
@@ -893,6 +902,7 @@ export class ShadowToolchainDaemon {
 
   private async startFileWatcher(): Promise<void> {
     const projectRoot = this.workspace.paths.projectRoot;
+    const isIgnoredWatchPath = createWatchFilter(projectRoot);
     try {
       const chokidar = await import('chokidar');
       const watcher = chokidar.watch(projectRoot, {

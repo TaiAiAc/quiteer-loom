@@ -46,6 +46,7 @@ export interface GitWorktreeEntry {
 }
 
 export interface SafetySnapshotEntry {
+  untrackedOmitted?: boolean;
   refName: string;
   label: string;
   sha: string;
@@ -403,8 +404,8 @@ export async function createSafetySnapshot(
     return { refName: `refs/quiteer-snapshots/${Date.now()}-${label}`, label, sha: '9f4a2c1' };
   }
   const raw = await invoke<string>('create_safety_snapshot', { projectRoot, label });
-  const parsed = JSON.parse(raw) as { refName: string; sha: string };
-  return { refName: parsed.refName, label, sha: parsed.sha.slice(0, 7) };
+  const parsed = JSON.parse(raw) as SafetySnapshotEntry;
+  return { ...parsed, label, sha: parsed.sha.slice(0, 7) };
 }
 
 export async function listSafetySnapshots(projectRoot: string): Promise<SafetySnapshotEntry[]> {

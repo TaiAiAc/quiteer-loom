@@ -63,14 +63,17 @@ export async function historyRequest(request: Request) {
     case 'preview':
     case 'restore': {
       const entry = lookupHistory(ctx, id);
-      if (!entry.remote) return request.action === 'preview' ? previewRestore(ctx, id)
+      if (filter.project && (!entry.project || path.relative(filter.project, entry.project) !== '')) {
+        throw new Error('该操作记录不属于指定项目：' + filter.project);
+      }
+      if (!entry.remote) return request.action === 'preview' ? { ...previewRestore(ctx, id), project: entry.project }
         : restoreHistory(ctx, id, request.confirmed === true, request.token);
       const plugin = resolvePluginDir('quiteer-plugin-feishu-tables');
       if (!plugin) throw new Error('找不到飞书表格插件。');
       const { createTableRequest } = await import(pathToFileURL(path.join(plugin, 'src', 'feishu-client.mjs')).href);
       const { previewRecord, writeTrackedRecord } = await import(pathToFileURL(path.join(plugin, 'src', 'record-history.mjs')).href);
       const api = await createTableRequest();
-      if (request.action === 'preview') return previewRecord(entry, api);
+      if (request.action === 'preview') return { ...await previewRecord(entry, api), project: entry.project };
       if (request.confirmed !== true) throw new Error('写回飞书原表需要确认。');
       return applyRemoteRestore(ctx, id, async item => {
         const record = item.remote!;
@@ -153,8 +156,11 @@ async function readCliRegistry() {
 
 export async function cliWorkspaces(args: string[]) {
   const ctx = projectContext();
-  const data = await readCliRegistry();
   const [action = 'list', target, name] = args;
+  if (action === 'add' && (!target || !fs.statSync(target, { throwIfNoEntry: false })?.isDirectory())) {
+    throw new Error('工作区目录无效：' + (target || ''));
+  }
+  const data = await readCliRegistry();
   if (action === 'list') return console.log(JSON.stringify(hydratedRegistry(data)));
   if (!target) throw new Error('请指定工作区编号或目录。');
   const root = projectContext(target).project;

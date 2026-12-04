@@ -824,7 +824,7 @@ async function refreshGitSafety(): Promise<void> {
 async function handleCreateSnapshot(): Promise<void> {
   try {
     const snap = await createSafetySnapshot(projectRoot.value, snapshotLabel.value || 'snapshot');
-    showToast(`快照已创建 (${snap.sha})`);
+    showToast(`快照已创建 (${snap.sha})` + (snap.untrackedOmitted ? '。未跟踪文件未备份。' : ''));
     pushNotify('Git 改前安全快照已创建', `标签 ${snap.label} (${snap.sha}) 已保存，未污染提交历史。`);
     await refreshGitSafety();
   } catch (err) {
@@ -2161,8 +2161,8 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
                       <div class="supporting mono">{{ snap.refName }}</div>
                     </div>
                     <SButton variant="outline" size="sm"
-                      @click="copyText('snap-' + snap.sha, `git checkout ${snap.sha} -- .`, '回滚命令')">
-                      {{ copiedKey === 'snap-' + snap.sha ? '已复制' : '复制回滚命令' }}
+                      @click="copyText('snap-' + snap.sha, `目标工作树：${projectRoot}\n请先在此目录运行 git show ${snap.sha} 核对内容。\n对于含改动的 stash 快照，在对应基线的干净工作树运行 git stash apply --index ${snap.sha}，可恢复暂存与未暂存状态。未跟踪文件未备份，后来新增的文件需自行处理。`, '恢复说明')">
+                      {{ copiedKey === 'snap-' + snap.sha ? '已复制' : '复制恢复说明' }}
                     </SButton>
                   </div>
                 </SListItem>

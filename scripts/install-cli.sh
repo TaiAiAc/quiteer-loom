@@ -123,6 +123,8 @@ echo "安装完成: ${INSTALL_DIR}/shadow-check"
 
 if [ "$AUTO_SETUP" = "1" ]; then
   "${INSTALL_DIR}/shadow-check" setup all --project "$PROJECT_DIR"
+else
+  echo "手动接入可能仍指向旧运行时。请检查现有自定义配置，按需在项目根目录运行 shadow-check setup codex --project . --no-rules，然后重启对应客户端。其他客户端可替换 codex。"
 fi
 
 if [ "$AUTO_UI" = "1" ]; then

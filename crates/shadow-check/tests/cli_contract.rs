@@ -28,6 +28,31 @@ fn version_help_offline_and_removed_commands_work_without_a_daemon() {
             .output()
             .unwrap()
     };
+    for command in [vec!["worktrees"], vec!["snapshot", "list"]] {
+        let result = run(&command);
+        assert!(!result.status.success());
+        assert!(!result.stderr.is_empty());
+        assert!(result.stdout.is_empty());
+    }
+    let blocked = root.join("not-a-directory");
+    fs::write(&blocked, b"unchanged").unwrap();
+    let selected = blocked.join("cache");
+    let result = run(&["doctor", "--cache-dir", selected.to_str().unwrap(), "--json"]);
+    let report = parse_json(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
+    assert_eq!(report.get("cacheWritable").unwrap().as_bool(), Some(false));
+    assert_eq!(report.get("cacheDir").unwrap().as_str(), selected.to_str());
+    let result = run(&["doctor", "--json"]);
+    let report = parse_json(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
+    assert_eq!(report.get("cacheWritable").unwrap().as_bool(), Some(true));
+    let result = Command::new(env!("CARGO_BIN_EXE_shadow-check")).args(["ports", "list", "--json"])
+        .env("PATH", &blocked).output().unwrap();
+    // Windows may find netstat in the Windows system directory independently of PATH.
+    if !cfg!(windows) {
+        assert!(!result.status.success());
+        let error = parse_json(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
+        assert_eq!(error.get("ok").unwrap().as_bool(), Some(false));
+        assert!(error.get("error").unwrap().as_str().unwrap().contains("lsof"));
+    }
     for spelling in ["version", "-V", "--version"] {
         let result = run(&[spelling]);
         assert!(result.status.success());
