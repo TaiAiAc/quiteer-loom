@@ -10,9 +10,23 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
-import { readLanhuSnapshot, requestsLanhuPull } from './lanhu-policy.js';
+import {
+  getLanhuCatalogState,
+  pullLanhuSelectedPages,
+  readLanhuCachedPage,
+  readLanhuSnapshot,
+  requestsLanhuPull,
+  syncLanhuCatalog,
+  updateLanhuSelection,
+} from './lanhu-policy.js';
 import { documentUrl, relevance } from './document-reader.js';
-import { documentSession, readSourceDocument, type LoginAction } from './document-session.js';
+import {
+  documentSession,
+  fetchLanhuPagesFromSource,
+  readSourceDocument,
+  syncLanhuCatalogFromSource,
+  type LoginAction,
+} from './document-session.js';
 
 const execFileAsync = promisify(execFile);
 export const SOURCE_PLUGIN_TIMEOUT_MS = 300_000;
@@ -45,6 +59,58 @@ export async function manageDocumentLogin(workspace: ShadowWorkspace, alias: str
   const source = listConfiguredSources(workspace).find(s => s.alias === alias);
   if (!source || !isDocumentSource(source)) throw new Error('请选择当前项目已登记的文档来源。');
   return { compactText: await documentSession(workspace, source.url, action, source.kind === 'lanhu') };
+}
+
+export async function manageLanhuCatalog(
+  workspace: ShadowWorkspace,
+  params: {
+    alias: string;
+    action: 'get' | 'sync' | 'select' | 'pull' | 'page';
+    selectedUrls?: string[];
+    pageUrl?: string;
+  },
+) {
+  const source = listConfiguredSources(workspace).find(s => s.alias === params.alias);
+  if (!source || source.kind !== 'lanhu') throw new Error('请选择当前项目已登记的蓝湖来源。');
+  if (params.action === 'get') {
+    const state = getLanhuCatalogState(workspace.paths.rootDir, source.url);
+    return { ...state, compactText: state.catalog ? `已同步 ${state.catalog.pages.length} 个目录页。` : '尚未同步蓝湖目录。' };
+  }
+  if (params.action === 'sync') {
+    const saved = await syncLanhuCatalog(workspace.paths.rootDir, source.url, () => syncLanhuCatalogFromSource(workspace, source.url));
+    return { ...saved, compactText: `已同步蓝湖目录，共 ${saved.catalog.pages.length} 个页面。` };
+  }
+  if (params.action === 'select') {
+    const saved = updateLanhuSelection(workspace.paths.rootDir, source.url, params.selectedUrls ?? []);
+    return { ...saved, compactText: `已保存勾选 ${saved.catalog.selectedUrls.length} 个页面。` };
+  }
+  if (params.action === 'page') {
+    if (!params.pageUrl) throw new Error('请指定要查看的蓝湖页面地址。');
+    const page = readLanhuCachedPage(workspace.paths.rootDir, source.url, params.pageUrl);
+    return { page, compactText: page ? page.body : '该页面尚未拉取到本地。' };
+  }
+  if (params.action === 'pull') {
+    const result = await pullLanhuSelectedPages(
+      workspace.paths.rootDir,
+      source.url,
+      params.selectedUrls ?? [],
+      async (targets, started, onPage) => {
+        const fetched = await fetchLanhuPagesFromSource(
+          workspace,
+          source.url,
+          targets,
+          started,
+          item => onPage({ ...item, at: Date.now() }),
+        );
+        return fetched.map(item => ({ ...item, at: Date.now() }));
+      },
+    );
+    return {
+      ...result,
+      compactText: result.message || `已拉取并保存 ${result.pulledCount} 个页面。`,
+    };
+  }
+  throw new Error('未知的蓝湖目录操作。');
 }
 
 export function resolveSource(sources: ConfiguredDataSource[], query: string): ConfiguredDataSource {
@@ -219,7 +285,7 @@ export async function pullConfiguredSource(
     const result = await readLanhuSnapshot(workspace.paths.rootDir, matched.url, explicit, async started => {
       if (isDocumentSource(matched)) return readSourceDocument(workspace, matched.url, question || query, true, started);
       return (await pullPlugin(workspace, matched, true, started)).compactText;
-    });
+    }, intent);
     return { source: matched, packet: null, pluginStdout: '', ...result };
   }
   const verified = (body: string) => live ? '[本次读取 ' + new Date().toISOString() + ' · ' + matched.alias + ']\n' + body : body;

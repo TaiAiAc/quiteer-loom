@@ -4,12 +4,31 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import lockfile from 'proper-lockfile';
 import { atomicJson } from '../../runtime/operation-history.mjs';
+import { relevance } from './document-reader.js';
 
 const minute = 60_000;
 const cooldown = 10 * minute;
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 type Snapshot = { at: number; text: string };
 export type LanhuResult = { compactText: string; nextPullAt: number };
+export interface LanhuCatalogPage {
+  title: string;
+  url: string;
+  syncedAt?: number;
+  charCount?: number;
+}
+export interface LanhuCatalogState {
+  url: string;
+  updatedAt: number;
+  pages: LanhuCatalogPage[];
+  selectedUrls: string[];
+}
+export interface LanhuCachedPage {
+  title: string;
+  url: string;
+  body: string;
+  at: number;
+}
 const active = new Map<string, Promise<LanhuResult>>();
 
 export class LanhuRateLimit extends Error {
@@ -68,16 +87,243 @@ export function clearLanhuCooldown(address: string): void {
   fs.rmSync(scope, { force: true });
 }
 
+function sourceSnapshotKey(address: string): string {
+  return hash(new URL(address).href);
+}
+
+function sourceCatalogDir(projectDir: string, address: string): string {
+  return path.join(projectDir, 'lanhu-snapshots', sourceSnapshotKey(address));
+}
+
+function sourceCatalogFile(projectDir: string, address: string): string {
+  return path.join(sourceCatalogDir(projectDir, address), 'catalog.json');
+}
+
+function cachedPageFile(projectDir: string, address: string, pageUrl: string): string {
+  return path.join(sourceCatalogDir(projectDir, address), 'pages', hash(pageUrl) + '.json');
+}
+
+export function readLanhuCachedPage(projectDir: string, address: string, pageUrl: string): LanhuCachedPage | null {
+  return read<LanhuCachedPage>(cachedPageFile(projectDir, address, pageUrl)) ?? null;
+}
+
+function enrichCatalogPages(projectDir: string, address: string, pages: LanhuCatalogPage[]): LanhuCatalogPage[] {
+  return pages.map(page => {
+    const cached = readLanhuCachedPage(projectDir, address, page.url);
+    return cached
+      ? { title: page.title, url: page.url, syncedAt: cached.at, charCount: cached.body.length }
+      : { title: page.title, url: page.url };
+  });
+}
+
+export function getLanhuCatalogState(projectDir: string, address: string): { catalog: LanhuCatalogState | null; nextPullAt: number } {
+  const { service, scope } = lanhuLimitFiles(address);
+  const nextPullAt = Math.max(deadline(scope), deadline(service));
+  const saved = read<LanhuCatalogState>(sourceCatalogFile(projectDir, address));
+  if (!saved) return { catalog: null, nextPullAt };
+  return {
+    catalog: {
+      ...saved,
+      pages: enrichCatalogPages(projectDir, address, Array.isArray(saved.pages) ? saved.pages : []),
+      selectedUrls: Array.isArray(saved.selectedUrls) ? saved.selectedUrls : [],
+    },
+    nextPullAt,
+  };
+}
+
+export function saveLanhuCatalog(
+  projectDir: string,
+  address: string,
+  rawPages: Array<{ title: string; url: string }>,
+  selectedUrls?: string[],
+): { catalog: LanhuCatalogState; nextPullAt: number } {
+  const file = sourceCatalogFile(projectDir, address);
+  const existing = read<LanhuCatalogState>(file);
+  const validUrls = new Set(rawPages.map(p => p.url));
+  const keptSelected = (selectedUrls ?? existing?.selectedUrls ?? []).filter(url => validUrls.has(url));
+  const catalog: LanhuCatalogState = {
+    url: new URL(address).href,
+    updatedAt: Date.now(),
+    pages: enrichCatalogPages(projectDir, address, rawPages),
+    selectedUrls: keptSelected,
+  };
+  atomicJson(file, catalog);
+  const { service, scope } = lanhuLimitFiles(address);
+  return { catalog, nextPullAt: Math.max(deadline(scope), deadline(service)) };
+}
+
+export async function syncLanhuCatalog(projectDir: string, address: string, fetchPages: () => Promise<LanhuCatalogPage[]>) {
+  const { shared, service, scope } = lanhuLimitFiles(address);
+  const directoryLimit = scope + '.catalog';
+  fs.mkdirSync(shared, { recursive: true, mode: 0o700 });
+  const release = await lockfile.lock(shared, { stale: 60_000 }).catch(err => {
+    if ((err as NodeJS.ErrnoException).code === 'ELOCKED') throw new Error('本机已有蓝湖请求正在进行，请稍后同步目录。');
+    throw err;
+  });
+  try {
+    const until = Math.max(deadline(directoryLimit), deadline(service));
+    if (until > Date.now()) throw new Error('蓝湖目录冷却中，可再次同步的时间为 ' + new Date(until).toISOString());
+    atomicJson(directoryLimit, { until: Date.now() + cooldown });
+    const pages = await fetchPages();
+    return saveLanhuCatalog(projectDir, address, pages);
+  } catch (err) {
+    if (err instanceof LanhuRateLimit) {
+      const until = Math.max(deadline(service), Date.now() + cooldown, err.until);
+      atomicJson(service, { until });
+      throw new Error('蓝湖返回 429，可再次同步的时间为 ' + new Date(until).toISOString());
+    }
+    if (err instanceof LanhuAuthError) fs.rmSync(directoryLimit, { force: true });
+    throw err;
+  } finally {
+    await release();
+  }
+}
+
+export function updateLanhuSelection(projectDir: string, address: string, selectedUrls: string[]): { catalog: LanhuCatalogState; nextPullAt: number } {
+  const file = sourceCatalogFile(projectDir, address);
+  const existing = read<LanhuCatalogState>(file);
+  if (!existing) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
+  const validUrls = new Set(existing.pages.map(p => p.url));
+  const next: LanhuCatalogState = {
+    ...existing,
+    pages: enrichCatalogPages(projectDir, address, existing.pages),
+    selectedUrls: [...new Set(selectedUrls.filter(url => validUrls.has(url)))],
+  };
+  atomicJson(file, next);
+  const { service, scope } = lanhuLimitFiles(address);
+  return { catalog: next, nextPullAt: Math.max(deadline(scope), deadline(service)) };
+}
+
+function listAllCachedPages(projectDir: string, address: string): LanhuCachedPage[] {
+  const catalog = read<LanhuCatalogState>(sourceCatalogFile(projectDir, address));
+  return (catalog?.pages ?? []).flatMap(entry => {
+    const page = readLanhuCachedPage(projectDir, address, entry.url);
+    return page?.body.trim() ? [page] : [];
+  });
+}
+
+export function searchLanhuCachedPages(projectDir: string, address: string, question: string, newerThan = 0): string | null {
+  const pages = listAllCachedPages(projectDir, address).filter(page => page.at >= newerThan);
+  if (!pages.length) return null;
+  const q = question.trim();
+  const qLower = q.toLowerCase();
+  const ranked = pages.map(page => {
+    const leaf = page.title.split(' / ').at(-1)?.trim().toLowerCase() || '';
+    let score = 0;
+    if (qLower) {
+      if (leaf && qLower.includes(leaf)) score += 20;
+      if (qLower.includes(page.title.toLowerCase())) score += 30;
+      score += relevance(q, `${page.title}\n${page.body.slice(0, 1200)}`);
+    }
+    return { page, score };
+  }).sort((a, b) => b.score - a.score || b.page.at - a.page.at);
+
+  const chosen = qLower
+    ? (ranked.some(item => item.score > 0) ? ranked.filter(item => item.score > 0).slice(0, 3) : ranked.slice(0, 2))
+    : ranked.slice(0, 3);
+  const chunks: string[] = [];
+  let budget = 24000;
+  for (const { page } of chosen) {
+    const header = `## ${page.title}\n来源：${page.url}\n同步时间：${new Date(page.at).toISOString()}\n`;
+    const body = page.body.slice(0, Math.max(500, budget - header.length));
+    chunks.push(header + body);
+    budget -= header.length + body.length;
+    if (budget <= 500) break;
+  }
+  const catalogList = pages.slice(0, 50).map(p => `- ${p.title}`).join('\n');
+  return [
+    `[蓝湖本地分页缓存 · 已同步 ${pages.length} 页]`,
+    chunks.join('\n\n---\n\n'),
+    `已同步页面列表\n${catalogList}`,
+  ].join('\n\n');
+}
+
+export const MAX_LANHU_BATCH_PAGES = 30;
+
+export async function pullLanhuSelectedPages(
+  projectDir: string,
+  address: string,
+  selectedUrls: string[],
+  fetchBatch: (
+    targets: Array<{ title: string; url: string }>,
+    started: () => void,
+    onPage: (page: LanhuCachedPage) => void,
+  ) => Promise<LanhuCachedPage[]>,
+): Promise<{ catalog: LanhuCatalogState; pulledCount: number; nextPullAt: number; message?: string }> {
+  const { catalog: existing } = getLanhuCatalogState(projectDir, address);
+  if (!existing || !existing.pages.length) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
+  const wantedSet = new Set(selectedUrls);
+  const targets = existing.pages
+    .filter(p => wantedSet.has(p.url))
+    .map(p => ({ title: p.title, url: p.url }));
+  if (!targets.length) throw new Error('请至少勾选一个要拉取的原型页面。');
+  if (targets.length > MAX_LANHU_BATCH_PAGES) {
+    throw new Error(`为避免触发蓝湖风控，单次最多批量拉取 ${MAX_LANHU_BATCH_PAGES} 个页面，请按模块分批勾选。`);
+  }
+
+  const { shared, service, scope } = lanhuLimitFiles(address);
+  const next = () => Math.max(deadline(scope), deadline(service));
+  fs.mkdirSync(shared, { recursive: true, mode: 0o700 });
+  let release: () => Promise<void>;
+  try { release = await lockfile.lock(shared, { stale: 60_000 }); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ELOCKED') throw err;
+    return { catalog: existing, pulledCount: 0, nextPullAt: next(), message: '本机已有蓝湖拉取正在进行，请稍后重试。' };
+  }
+  let marked = false;
+  const persistedUrls = new Set<string>();
+  const persistPage = (page: LanhuCachedPage) => {
+    if (!page.body.trim()) return;
+    const at = page.at || Date.now();
+    atomicJson(cachedPageFile(projectDir, address, page.url), { ...page, at });
+    persistedUrls.add(page.url);
+  };
+  try {
+    const until = next();
+    if (until > Date.now()) {
+      return { catalog: existing, pulledCount: 0, nextPullAt: until, message: '蓝湖冷却中，可再次拉取的时间为 ' + new Date(until).toISOString() };
+    }
+    const fetched = await fetchBatch(targets, () => {
+      marked = true;
+      atomicJson(scope, { until: Date.now() + cooldown });
+    }, persistPage);
+    for (const page of fetched) {
+      if (!persistedUrls.has(page.url)) persistPage(page);
+    }
+    if (!persistedUrls.size) throw new Error('所选页面未提取到正文，已有快照已保留。');
+    const updated = saveLanhuCatalog(projectDir, address, existing.pages, targets.map(t => t.url));
+    const missed = targets.length - persistedUrls.size;
+    return { catalog: updated.catalog, pulledCount: persistedUrls.size, nextPullAt: next(),
+      message: missed ? `已保存 ${persistedUrls.size} 页，另有 ${missed} 页未提取到正文。` : undefined };
+  } catch (err) {
+    if (persistedUrls.size > 0) {
+      saveLanhuCatalog(projectDir, address, existing.pages, targets.map(t => t.url));
+    }
+    if (err instanceof LanhuRateLimit) {
+      const until = Math.max(next(), err.until);
+      atomicJson(service, { until });
+      const partialNote = persistedUrls.size > 0 ? ` 已保存前 ${persistedUrls.size} 页。` : '';
+      throw new Error('蓝湖返回 429，可再次手动拉取的时间为 ' + new Date(until).toISOString() + '。' + partialNote);
+    }
+    if (err instanceof LanhuAuthError && marked && !persistedUrls.size) fs.rmSync(scope, { force: true });
+    throw err;
+  } finally {
+    await release();
+  }
+}
+
 export async function readLanhuSnapshot(projectDir: string, address: string, refresh: boolean,
-  fetchPage: (started: () => void) => Promise<string>): Promise<LanhuResult> {
+  fetchPage: (started: () => void) => Promise<string>, question = ''): Promise<LanhuResult> {
   const key = hash(new URL(address).href);
   const file = path.join(projectDir, 'lanhu-snapshots', key + '.json');
   const { shared, service, scope } = lanhuLimitFiles(address);
   const next = () => Math.max(deadline(scope), deadline(service));
   function local(nextPullAt: number, message = ''): LanhuResult {
     const snapshot = read<Snapshot>(file);
+    const paged = searchLanhuCachedPages(projectDir, address, question, snapshot?.at);
+    if (paged) return { compactText: [message, paged].filter(Boolean).join('\n'), nextPullAt };
     const content = snapshot ? '[蓝湖本地快照 · 上次拉取 ' + new Date(snapshot.at).toISOString() + ']\n' + snapshot.text :
-      '尚无这条蓝湖链接的本地快照。请明确说「拉取蓝湖原型」或点击「拉取最新」。';
+      '尚无这条蓝湖链接的本地快照。请先在桌面端勾选目录并拉取，或明确说「拉取蓝湖原型」。';
     return { compactText: [message, content].filter(Boolean).join('\n'), nextPullAt };
   }
   if (!refresh) return local(next());

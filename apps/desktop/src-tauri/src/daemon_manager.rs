@@ -126,7 +126,7 @@ fn daemon_health_compatible(raw: &str) -> bool {
         return false;
     };
     let has = |name: &str| methods.iter().any(|item| item.as_str() == Some(name));
-    has("read_lanhu_snapshot") && has("document_login")
+    has("read_lanhu_snapshot") && has("document_login") && has("lanhu_catalog")
 }
 
 fn is_daemon_alive(socket_path: &str) -> bool {
@@ -477,8 +477,11 @@ mod tests {
         assert!(!daemon_health_compatible(
             r#"{"ok":true,"result":{"ipcMethods":["health","read_lanhu_snapshot"]}}"#
         ));
-        assert!(daemon_health_compatible(
+        assert!(!daemon_health_compatible(
             r#"{"ok":true,"result":{"ipcMethods":["health","document_login","read_lanhu_snapshot"]}}"#
+        ));
+        assert!(daemon_health_compatible(
+            r#"{"ok":true,"result":{"ipcMethods":["health","document_login","read_lanhu_snapshot","lanhu_catalog"]}}"#
         ));
     }
 }

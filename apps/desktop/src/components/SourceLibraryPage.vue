@@ -208,7 +208,8 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
     </SCard>
 
     <DocumentSourceDialog v-if="documentInspector && workspace" :key="workspace.path + documentInspector.alias"
-      :project-root="workspace.path" :source="documentInspector" @close="documentInspector = null"
+      :project-root="workspace.path" :source="documentInspector"
+      @close="documentInspector = null"
       @request-confirm="emit('requestConfirm', $event)" />
 
     <SDialog :open="sourceFormOpen" class="source-popup" :ui="{ content: 'field-focus-gutter' }"

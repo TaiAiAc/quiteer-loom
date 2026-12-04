@@ -536,6 +536,40 @@ async fn workspace_document_login(
 }
 
 #[tauri::command]
+async fn manage_lanhu_catalog(
+    state: State<'_, ManagedDaemons>,
+    project_root: String,
+    alias: String,
+    action: String,
+    selected_urls: Option<Vec<String>>,
+    page_url: Option<String>,
+) -> Result<String, String> {
+    let daemons = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_daemon_started(&daemons, &project_root, false)?;
+        let ep = resolve_workspace_endpoint(&project_root, None);
+        let urls_json = serde_json::to_string(&selected_urls.unwrap_or_default())
+            .map_err(|e| format!("序列化勾选列表失败: {}", e))?;
+        let page_json = match page_url {
+            Some(url) => escape_json_string(&url),
+            None => "null".to_string(),
+        };
+        let req = format!(
+            r#"{{"id":{},"method":"lanhu_catalog","params":{{"alias":{},"action":{},"selectedUrls":{},"pageUrl":{}}}}}"#,
+            escape_json_string(&next_id("lanhu-catalog")),
+            escape_json_string(&alias),
+            escape_json_string(&action),
+            urls_json,
+            page_json
+        );
+        let timeout = if action == "pull" { 1_800_000 } else { 305_000 };
+        shadow_core::ipc::send_ndjson_request_with_timeout(&ep.socket_path, &req, timeout)
+    })
+    .await
+    .map_err(|e| format!("IPC 异步任务失败: {}", e))?
+}
+
+#[tauri::command]
 async fn save_workspace_source(
     state: State<'_, ManagedDaemons>,
     project_root: String,
@@ -891,6 +925,7 @@ pub fn run() {
             query_sources,
             pull_workspace_source,
             workspace_document_login,
+            manage_lanhu_catalog,
             save_workspace_source,
             remove_workspace_source,
             query_todos,

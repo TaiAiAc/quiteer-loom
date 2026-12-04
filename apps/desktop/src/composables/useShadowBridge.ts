@@ -835,6 +835,53 @@ export async function pullWorkspaceSource(projectRoot: string, alias: string): P
   }
 }
 
+export interface LanhuCatalogPage {
+  title: string;
+  url: string;
+  syncedAt?: number;
+  charCount?: number;
+}
+
+export interface LanhuCatalogState {
+  url: string;
+  updatedAt: number;
+  pages: LanhuCatalogPage[];
+  selectedUrls: string[];
+}
+
+export interface LanhuCachedPage {
+  title: string;
+  url: string;
+  body: string;
+  at: number;
+}
+
+export async function manageLanhuCatalog(
+  projectRoot: string,
+  alias: string,
+  action: 'get' | 'sync' | 'select' | 'pull' | 'page',
+  opts?: { selectedUrls?: string[]; pageUrl?: string },
+): Promise<{
+  catalog?: LanhuCatalogState | null;
+  page?: LanhuCachedPage | null;
+  pulledCount?: number;
+  nextPullAt?: number;
+  compactText: string;
+}> {
+  const raw = await tauriInvoke<string>('manage_lanhu_catalog', {
+    projectRoot,
+    alias,
+    action,
+    selectedUrls: opts?.selectedUrls ?? null,
+    pageUrl: opts?.pageUrl ?? null,
+  });
+  const response = JSON.parse(raw);
+  if (response.error || !response.result) {
+    throw new Error(response.error?.message ?? '蓝湖目录操作失败');
+  }
+  return response.result;
+}
+
 export async function inspectWorkspaceDocument(projectRoot: string, alias: string, action: 'read' | 'refresh' | 'start' | 'finish' | 'status' | 'forget'): Promise<{compactText: string; nextPullAt?: number}> {
   const response = JSON.parse(action === 'read' || action === 'refresh'
     ? await tauriInvoke<string>('pull_workspace_source', { projectRoot, alias, refresh: action === 'refresh' })

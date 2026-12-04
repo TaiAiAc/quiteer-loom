@@ -6,7 +6,7 @@ import { atomicJson } from '../../runtime/operation-history.mjs';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { BrowserDocumentRequired, documentUrl, fetchStaticDocument, loginRequired, maxDocumentBytes, readDocument } from './document-reader.js';
 
-import { hostedLanhu, lanhuOriginAllowed, readLanhu } from './lanhu-reader.js';
+import { hostedLanhu, lanhuOriginAllowed, readLanhu, readLanhuCatalog, readLanhuPagesBatch } from './lanhu-reader.js';
 import { clearLanhuCooldown } from './lanhu-policy.js';
 
 type State = Awaited<ReturnType<BrowserContext['storageState']>>;
@@ -101,6 +101,38 @@ export async function readSourceDocument(workspace: ShadowWorkspace, address: st
   }
 }
 
+export async function syncLanhuCatalogFromSource(workspace: ShadowWorkspace, address: string): Promise<Array<{ title: string; url: string }>> {
+  const url = documentUrl(address);
+  const file = sessionFile(workspace, url, true);
+  const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : undefined;
+  const browser = await launch(true);
+  try {
+    const context = await browser.newContext({ storageState: state, serviceWorkers: 'block', extraHTTPHeaders: { 'Cache-Control': 'no-cache' }, acceptDownloads: false });
+    return await readLanhuCatalog(context, url);
+  } finally {
+    await browser.close();
+  }
+}
+
+export async function fetchLanhuPagesFromSource(
+  workspace: ShadowWorkspace,
+  address: string,
+  targets: Array<{ title: string; url: string }>,
+  started?: () => void,
+  onPage?: (page: { title: string; url: string; body: string }) => void,
+): Promise<Array<{ title: string; url: string; body: string }>> {
+  const url = documentUrl(address);
+  const file = sessionFile(workspace, url, true);
+  const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : undefined;
+  const browser = await launch(true);
+  try {
+    const context = await browser.newContext({ storageState: state, serviceWorkers: 'block', extraHTTPHeaders: { 'Cache-Control': 'no-cache' }, acceptDownloads: false });
+    return await readLanhuPagesBatch(context, url, targets, { started, onPage });
+  } finally {
+    await browser.close();
+  }
+}
+
 export type LoginAction = 'start' | 'finish' | 'forget' | 'status';
 export async function documentSession(workspace: ShadowWorkspace, address: string, action: LoginAction, prototype = false): Promise<string> {
   const url = documentUrl(address);
@@ -146,7 +178,7 @@ export async function documentSession(workspace: ShadowWorkspace, address: strin
   atomicJson(file, state);
   if (prototype) clearLanhuCooldown(url.href);
   await browser.close();
-  return prototype ? '登录已保存；点击「拉取最新」读取原型。' : '登录已保存，已成功试读文档';
+  return prototype ? '登录已保存；点击「同步目录」后选择要拉取的页面。' : '登录已保存，已成功试读文档';
 }
 
 export async function closeDocumentLogins(workspace: ShadowWorkspace): Promise<void> {

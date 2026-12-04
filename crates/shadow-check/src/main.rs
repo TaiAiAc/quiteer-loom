@@ -1291,6 +1291,26 @@ fn main() -> ExitCode {
             );
             return run_compact_response(send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 60_000), opts.json_output, true);
         }
+        if first == Some("catalog") {
+            let [_, alias, action, rest @ ..] = opts.files.as_slice() else {
+                eprintln!("Usage: shadow-check sources catalog <alias> <get|sync|select|pull|page> [urls...]");
+                return ExitCode::from(1);
+            };
+            let urls_json = format!(
+                "[{}]",
+                rest.iter().map(|u| escape_json_string(u)).collect::<Vec<_>>().join(",")
+            );
+            let page_url = rest.first().map(|url| escape_json_string(url)).unwrap_or_else(|| "null".into());
+            let timeout = if action == "pull" { 1_800_000 } else { 305_000 };
+            let req = format!(
+                r#"{{"id":{},"method":"lanhu_catalog","params":{{"alias":{},"action":{},"selectedUrls":{},"pageUrl":{}}}}}"#,
+                escape_json_string(&make_request_id("lanhu-catalog")),
+                escape_json_string(alias),
+                escape_json_string(action),
+                urls_json, page_url
+            );
+            return run_compact_response(send_ndjson_request_with_timeout(&endpoint.socket_path, &req, timeout), opts.json_output, true);
+        }
         if first == Some("rm") || first == Some("delete") {
             let Some(alias) = opts.files.get(1) else {
                 eprintln!("Usage: shadow-check sources rm <alias>");
