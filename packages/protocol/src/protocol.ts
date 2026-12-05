@@ -140,6 +140,7 @@ export interface EngineHealthMap {
 
 export interface DaemonHealthResult {
   ipcMethods?: IpcMethod[];
+  lanhuCatalogActions?: string[];
   runtimePath?: string;
   pid: number;
   projectRoot: string;
