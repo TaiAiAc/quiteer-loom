@@ -17,8 +17,13 @@ async function load(targetPage = page.value) {
   loading.value = true;
   error.value = '';
   try {
-    const result = await operationHistory<{ items: OperationEntry[]; total: number; page: number }>({ action: 'list', ...filters.value, page: targetPage });
-    if (serial === generation) { rows.value = result.items; total.value = result.total; page.value = result.page; }
+    const result = await operationHistory<{ items: OperationEntry[]; total: number; page: number; unreadable?: string[] }>({ action: 'list', ...filters.value, page: targetPage });
+    if (serial === generation) {
+      rows.value = result.items;
+      total.value = result.total;
+      page.value = result.page;
+      if (result.unreadable?.length) error.value = '历史不完整，无法读取：' + result.unreadable.join('、');
+    }
   } catch (err) { if (serial === generation) error.value = String(err); }
   finally { if (serial === generation) loading.value = false; }
 }

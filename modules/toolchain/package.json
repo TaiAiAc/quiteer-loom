@@ -19,6 +19,7 @@
     "@modelcontextprotocol/sdk": "^1.12.0",
     "@oxlint/migrate": "^1.0.0",
     "@shadow/protocol": "0.3.6",
+    "@vue/compiler-sfc": "^3.5.46",
     "chokidar": "^4.0.3",
     "jsonc-parser": "3.3.1",
     "linkedom": "^0.18.15",
@@ -27,13 +28,13 @@
     "proper-lockfile": "^4.1.2",
     "skills": "1.5.18",
     "smol-toml": "1.6.0",
+    "typescript": "^5.8.0",
     "yaml": "^2.9.1",
     "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/proper-lockfile": "^4.1.4",
-    "tsx": "^4.19.2",
-    "typescript": "^5.8.0"
+    "tsx": "^4.19.2"
   }
 }

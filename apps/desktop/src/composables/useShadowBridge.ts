@@ -1294,14 +1294,13 @@ export async function unlockFileLock(projectRoot: string, file?: string, all = f
   }
 }
 
-export async function queryBranchOverlaps(projectRoot: string): Promise<BranchOverlapEntry[]> {
-  if (isTauriRuntime()) {
-    try {
-      const parsed = JSON.parse(await tauriInvoke<string>('query_branch_overlaps', { projectRoot }));
-      return parsed?.result?.overlappingFiles ?? [];
-    } catch {
-      return [];
-    }
+export async function queryBranchOverlaps(projectRoot: string): Promise<{ files: BranchOverlapEntry[]; warnings: string[] }> {
+  if (!projectRoot || !isTauriRuntime()) return { files: [], warnings: [] };
+  try {
+    const reply = JSON.parse(await tauriInvoke<string>('query_branch_overlaps', { projectRoot }));
+    if (!Array.isArray(reply?.result?.overlappingFiles)) throw new Error(reply?.error?.message || '未收到扫描结果');
+    return { files: reply.result.overlappingFiles, warnings: reply.result.warnings ?? [] };
+  } catch (error) {
+    return { files: [], warnings: ['无法扫描工作树：' + String(error)] };
   }
-  return [];
 }

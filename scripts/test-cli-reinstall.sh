@@ -16,6 +16,13 @@ chmod +x "$root/download/curl"
 export HOME="$root/home" SHADOW_INSTALL_DIR="$root/install dir" LOOM_TEST_ARCHIVE="$archive"
 export PATH="$root/download:$PATH" XDG_CACHE_HOME="$HOME/cache" XDG_CONFIG_HOME="$HOME/config"
 cd "$root/project"
+mkdir -p "$SHADOW_INSTALL_DIR/shadow-check"
+touch "$SHADOW_INSTALL_DIR/shadow-check/sentinel"
+if sh "$installer" > "$root/blocked.log" 2>&1; then exit 1; fi
+grep -F "$SHADOW_INSTALL_DIR/shadow-check" "$root/blocked.log"
+test "$(ls -A "$SHADOW_INSTALL_DIR/shadow-check")" = sentinel
+rm "$SHADOW_INSTALL_DIR/shadow-check/sentinel"
+rmdir "$SHADOW_INSTALL_DIR/shadow-check"
 sh "$installer"
 cli="$SHADOW_INSTALL_DIR/shadow-check"
 set -- "$SHADOW_INSTALL_DIR"/quiteer-loom-runtime/*/toolchain

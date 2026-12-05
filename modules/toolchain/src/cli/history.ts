@@ -14,27 +14,43 @@ interface Request {
   before?: WorkspaceItem[]; after?: WorkspaceItem[];
   settings?: Record<string, string>;
 }
-function hydratedRegistry(data: WorkspaceItem[]) {
-  return data.map(ws => {
+function hydratedRegistry(data: WorkspaceItem[], commitLegacy?: () => void) {
+  const migrations: WorkspaceItem[] = [];
+  const result = data.map(ws => {
     const ctx = projectContext(ws.path);
     if (fs.existsSync(path.join(new ShadowWorkspace(ws.path).paths.rootDir, 'sources.json'))) {
       return { ...ws, sources: readDocument(ctx, 'sources') as unknown[] };
     }
-    if (ws.sources?.length) saveDocument(ctx, 'sources', [], ws.sources, '迁移旧版工作区链接');
+    if (ws.sources?.length) migrations.push(ws);
     return ws;
   });
+  const committed: string[] = [];
+  try {
+    if (commitLegacy) { commitLegacy(); committed.push('工作区登记'); }
+    for (const ws of migrations) {
+      saveDocument(projectContext(ws.path), 'sources', [], ws.sources!, '迁移旧版工作区链接');
+      committed.push(ws.path);
+    }
+  } catch (error) {
+    if (committed.length) throw new Error('已迁移 ' + committed.join('、') + '。后续步骤失败：' + String(error), { cause: error });
+    throw error;
+  }
+  return result;
 }
 export async function historyRequest(request: Request) {
   const ctx = projectContext();
   const id = request.id || '';
   const filter = { project: request.project ? projectContext(request.project).project : '', search: request.search, status: request.status };
+  const unreadable: string[] = [];
+  const coverage = () => unreadable.length ? { incomplete: true, unreadable } : {};
+  const exportRows = (items: ReturnType<typeof listHistory>) => unreadable.length ? { items, ...coverage() } : items;
   switch (request.action) {
     case 'list': {
-      const all = listHistory(ctx, filter);
+      const all = listHistory(ctx, filter, unreadable);
       const page = Math.min(Math.max(0, Math.floor(request.page || 0)), Math.max(0, Math.ceil(all.length / 30) - 1));
-      return { items: all.slice(page * 30, page * 30 + 30), total: all.length, page };
+      return { items: all.slice(page * 30, page * 30 + 30), total: all.length, page, ...coverage() };
     }
-    case 'export': return listHistory(ctx, filter);
+    case 'export': return exportRows(listHistory(ctx, filter, unreadable));
     case 'export-file': {
       const file = request.destination ? path.resolve(request.destination)
         : path.join(os.homedir(), '.config', 'quiteer-loom', 'exports', '操作记录-' + randomUUID() + '.json');
@@ -48,16 +64,16 @@ export async function historyRequest(request: Request) {
           throw new Error('请选择宿主项目以外的导出位置。');
         }
       }
-      const data = listHistory(ctx, filter);
+      const data = listHistory(ctx, filter, unreadable);
       return traceOperation(ctx, '导出操作记录', '', () => {
         if (request.destination) {
           const temp = path.join(path.dirname(file), '.' + randomUUID() + '.json');
           try {
-            atomicJson(temp, data);
+            atomicJson(temp, exportRows(data));
             fs.linkSync(temp, file); // Publish complete data without overwriting an existing file.
           } finally { fs.rmSync(temp, { force: true }); }
-        } else { atomicJson(file, data); }
-        return { path: file, count: data.length };
+        } else { atomicJson(file, exportRows(data)); }
+        return { path: file, count: data.length, ...coverage() };
       });
     }
     case 'preview':
@@ -155,11 +171,11 @@ async function readCliRegistry() {
         const rows = db.prepare('SELECT id, name, primary_path, folders_json, sources_json FROM workspaces ORDER BY sort_order').all();
         const legacy = rows.map(row => ({ id: String(row.id), name: String(row.name), path: String(row.primary_path),
           folders: JSON.parse(String(row.folders_json)), sources: JSON.parse(String(row.sources_json)) }));
-        if (legacy.length) saveDocument(ctx, 'workspaces', [], legacy, '迁移旧版工作区');
+        if (legacy.length) return { data: legacy as WorkspaceItem[], commitLegacy: () => saveDocument(ctx, 'workspaces', [], legacy, '迁移旧版工作区') };
       }
     } finally { db.close(); }
   }
-  return readDocument(ctx, 'workspaces') as WorkspaceItem[];
+  return { data: readDocument(ctx, 'workspaces') as WorkspaceItem[], commitLegacy: undefined };
 }
 
 export async function cliWorkspaces(args: string[]) {
@@ -168,26 +184,36 @@ export async function cliWorkspaces(args: string[]) {
   if (action === 'add' && (!target || !fs.statSync(target, { throwIfNoEntry: false })?.isDirectory())) {
     throw new Error('工作区目录无效：' + (target || ''));
   }
-  const data = await readCliRegistry();
-  if (action === 'list') return console.log(JSON.stringify(hydratedRegistry(data)));
+  const { data, commitLegacy } = await readCliRegistry();
+  if (action === 'list') return console.log(JSON.stringify(hydratedRegistry(data, commitLegacy)));
   if (!target) throw new Error('请指定工作区编号或目录。');
   const root = projectContext(target).project;
   const matches = data.filter(item => item.id === target);
   const byPath = data.find(item => path.relative(item.path, root) === '');
   if (!byPath && matches.length > 1) throw new Error('多个工作区具有相同编号，请使用完整目录路径。');
   const existing = byPath ?? matches[0];
+  if (action !== 'add' && !existing) throw new Error('工作区不存在。');
+  let after = data;
+  let operation = '';
   if (action === 'add') {
     if (!existing) {
       const ws = { id: 'ws-' + randomUUID(), name: name || path.basename(root), path: root, folders: [root], sources: [] };
-      saveDocument(ctx, 'workspaces', data, [ws, ...data], '新增工作区', ws.id);
+      after = [ws, ...data];
+      operation = '新增工作区';
     }
-  } else {
-    if (!existing) throw new Error('工作区不存在。');
-    if (action === 'rename' && name?.trim()) {
-      saveDocument(ctx, 'workspaces', data, data.map(item => item === existing ? { ...item, name: name.trim() } : item), '修改工作区名称', existing.id);
-    } else if (action === 'remove' && args.includes('--yes')) {
-      saveDocument(ctx, 'workspaces', data, data.filter(item => item !== existing), '移除工作区', existing.id);
-    } else throw new Error('用法 shadow-check workspaces rename <工作区> <名称> 或 remove <工作区> --yes');
+  } else if (action === 'rename' && name?.trim()) {
+    after = data.map(item => item === existing ? { ...item, name: name.trim() } : item);
+    operation = '修改工作区名称';
+  } else if (action === 'remove' && args.includes('--yes')) {
+    after = data.filter(item => item !== existing);
+    operation = '移除工作区';
+  } else throw new Error('用法 shadow-check workspaces rename <工作区> <名称> 或 remove <工作区> --yes');
+  commitLegacy?.();
+  try {
+    if (operation) saveDocument(ctx, 'workspaces', data, after, operation, existing?.id ?? after[0].id);
+  } catch (error) {
+    if (commitLegacy) throw new Error('已迁移旧版工作区登记。后续步骤失败：' + String(error), { cause: error });
+    throw error;
   }
   console.log('OK: ' + action + ' ' + (existing?.path || root));
 }

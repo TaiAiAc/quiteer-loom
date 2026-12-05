@@ -33,6 +33,8 @@ export interface WorktreeSummary {
 }
 
 export interface BranchOverlapReport {
+  incomplete: boolean;
+  warnings: string[];
   worktrees: WorktreeSummary[];
   overlappingFiles: Array<{ file: string; branches: string[] }>;
   compactText: string;
@@ -214,21 +216,10 @@ export function formatLocksCompact(locks: FileLeaseLock[]): string {
   return lines.join('\n');
 }
 
-function safeGitRaw(cwd: string, args: string[]): string {
-  try {
-    return execFileSync('git', args, {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 4000,
-    });
-  } catch {
-    return '';
-  }
-}
-
-function safeGit(cwd: string, args: string[]): string {
-  return safeGitRaw(cwd, args).trim();
+function gitOutput(cwd: string, args: string[]): string {
+  return execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000,
+  });
 }
 
 /**
@@ -262,35 +253,31 @@ export function parsePorcelainV1Z(rawOutput: string): string[] {
  * 多分支 / Worktree 重叠文件红灯扫描（纯只读 git 命令，零侵入宿主仓库）
  */
 export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport {
-  const rawWt = safeGit(projectRoot, ['worktree', 'list', '--porcelain']);
+  const rawWt = gitOutput(projectRoot, ['worktree', 'list', '--porcelain', '-z']);
   const worktrees: WorktreeSummary[] = [];
-
-  if (rawWt) {
-    const baseBranch = safeGit(projectRoot, ['rev-parse', '--verify', 'main'])
-      ? 'main'
-      : safeGit(projectRoot, ['rev-parse', '--verify', 'master'])
-        ? 'master'
-        : '';
-
-    const blocks = rawWt.split(/\n\n+/);
-    for (const block of blocks) {
-      const pathMatch = block.match(/^worktree\s+(.+)$/m);
-      if (!pathMatch) continue;
-      const wtPath = pathMatch[1].trim();
-      const branchMatch = block.match(/^branch\s+refs\/heads\/(.+)$/m);
-      const branch = branchMatch ? branchMatch[1].trim() : 'detached';
-
-      const statusRaw = safeGitRaw(wtPath, ['status', '--porcelain=v1', '-z']);
-      const files = new Set<string>(parsePorcelainV1Z(statusRaw));
-
-      if (baseBranch && branch !== baseBranch) {
-        const diffRaw = safeGitRaw(wtPath, ['diff', '--name-only', '-z', `${baseBranch}...HEAD`]);
-        for (const f of diffRaw.split('\0')) {
-          if (f) files.add(f.replace(/\\/g, '/'));
-        }
+  const warnings: string[] = [];
+  const refs = gitOutput(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads/main', 'refs/heads/master']).split('\n');
+  const base = ['refs/heads/main', 'refs/heads/master'].find(ref => refs.includes(ref));
+  for (const block of rawWt.split('\0\0')) {
+    if (!block) continue;
+    const fields = block.split('\0');
+    if (fields.includes('bare')) continue;
+    const wtPath = fields.find(field => field.startsWith('worktree '))?.slice(9);
+    if (!wtPath) throw new Error('无法解析 Git 工作树目录。');
+    const branchRef = fields.find(field => field.startsWith('branch '))?.slice(7);
+    const branch = branchRef?.replace(/^refs\/heads\//, '') ?? 'detached';
+    const files = new Set<string>();
+    try {
+      const status = gitOutput(wtPath, ['status', '--porcelain=v1', '--untracked-files=all', '-z']);
+      for (const file of parsePorcelainV1Z(status)) files.add(file);
+      if (base && branchRef !== base) {
+        const difference = gitOutput(wtPath, ['diff', '--name-only', '-z', base + '...HEAD']);
+        for (const file of difference.split('\0')) if (file) files.add(file);
       }
-      worktrees.push({ path: wtPath, branch, changedFiles: Array.from(files).sort() });
+    } catch {
+      warnings.push('工作树未能完整扫描：' + wtPath);
     }
+    worktrees.push({ path: wtPath, branch, changedFiles: Array.from(files).sort() });
   }
 
   const branchCounts = new Map<string, number>();
@@ -317,5 +304,6 @@ export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport
   for (const ov of overlappingFiles) {
     lines.push(`- ⚠ OVERLAP ${ov.file} touched by [${ov.branches.join(', ')}]`);
   }
-  return { worktrees, overlappingFiles, compactText: lines.join('\n') };
+  lines.push(...warnings);
+  return { worktrees, overlappingFiles, warnings, incomplete: warnings.length > 0, compactText: lines.join('\n') };
 }

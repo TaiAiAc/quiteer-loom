@@ -121,6 +121,23 @@ test('Bug 2: worktree overlap radar preserves leading porcelain space across sta
   assert.equal(report.overlappingFiles.length, 1);
   assert.equal(report.overlappingFiles[0].file, 'alpha.ts');
   assert.deepEqual(report.overlappingFiles[0].branches, ['feat-b', 'main']);
+  for (const wt of [root, wt2]) fs.mkdirSync(path.join(wt, 'new'));
+  fs.writeFileSync(path.join(root, 'new', 'job.ts'), 'main');
+  fs.writeFileSync(path.join(wt2, 'new', 'job.ts'), 'branch');
+  git(root, ['add', 'new/job.ts']);
+  assert.ok(scanBranchFileOverlaps(root).overlappingFiles.some(row => row.file === 'new/job.ts'));
+  fs.renameSync(path.join(wt2, 'new', 'job.ts'), path.join(wt2, 'new', 'other.ts'));
+  assert.deepEqual(scanBranchFileOverlaps(root).overlappingFiles, report.overlappingFiles);
+  git(root, ['worktree', 'lock', wt2]);
+  fs.renameSync(wt2, wt2 + '-offline');
+  try {
+    const partial = scanBranchFileOverlaps(root);
+    assert.equal(partial.incomplete, true);
+    assert.ok(partial.compactText.includes(wt2.split(path.sep).join('/')));
+  } finally {
+    fs.renameSync(wt2 + '-offline', wt2);
+    git(root, ['worktree', 'unlock', wt2]);
+  }
   git(root, ['checkout', '--detach', '--quiet']);
   git(wt2, ['checkout', '--detach', '--quiet']);
   assert.deepEqual(scanBranchFileOverlaps(root).overlappingFiles, [{
@@ -289,4 +306,29 @@ test('watch filter keeps tracked source in build, target and coverage while prun
   for (const name of ['build', 'coverage', 'target']) assert.equal(ignored('packages/web/src/' + name + '/test.ts'), false);
   assert.equal(ignored('packages/web/target/generated.ts'), true);
   assert.equal(ignored('packages/web/node_modules/vendor/file.ts'), true);
+});
+
+test('impact resolves each real TS or Vue import to one target in its project', t => {
+  const root = makeTempDir('loom-impact-mixed-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const write = (name: string, body: string) => {
+    const file = path.join(root, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  };
+  for (const app of ['a', 'b']) {
+    write(app + '/tsconfig.json', JSON.stringify({ compilerOptions: { module: 'NodeNext',
+      paths: { '@/*': ['./first/*', './second/*'], '@/exact': ['./exact'] } } }));
+    for (const name of ['first/common', 'second/common', 'second/fallback', 'first/exact', 'exact']) write(app + '/' + name + '.ts', 'export const x=1');
+    write(app + '/Page.vue', '<template>import "@/common"</template><script setup lang="ts">import {x} from "@/common"; import("@/fallback"); import "@/exact";</script>');
+    write(app + '/index.cts', 'export {x} from "./value.cjs"; import "./Page.vue";');
+    write(app + '/value.cts', 'export const x=1;');
+    write(app + '/sample.ts', '// import "@/common";\nexport const example = \'import "@/exact";\';');
+  }
+  const users = (file: string) => analyzeFileImpact(root, file).importers;
+  for (const app of ['a', 'b']) {
+    for (const file of ['first/common', 'second/fallback', 'exact']) assert.deepEqual(users(app + '/' + file + '.ts'), [app + '/Page.vue']);
+    for (const file of ['second/common', 'first/exact']) assert.deepEqual(users(app + '/' + file + '.ts'), []);
+    for (const file of ['value.cts', 'Page.vue']) assert.deepEqual(users(app + '/' + file), [app + '/index.cts']);
+  }
 });

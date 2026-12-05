@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 import { cliWorkspaces, historyRequest, runHistoryCli } from '../src/cli/history.js';
 import { listHistory, projectContext, traceOperation } from '../runtime/operation-history.mjs';
 
@@ -75,6 +76,8 @@ test('a first CLI edit migrates SQLite-only workspaces and an intentionally empt
   db.close();
   await assert.rejects(cliWorkspaces(['add', path.join(home, 'missing')]), /目录无效/);
   await assert.rejects(cliWorkspaces(['add', path.join(config, 'quiteer.db')]), /目录无效/);
+  await assert.rejects(cliWorkspaces(['remove', 'missing', '--yes']), /不存在/);
+  assert.equal(fs.existsSync(path.join(config, 'workspaces.json')), false);
   await cliWorkspaces(['rename', 'legacy', '新名称']);
   assert.equal((await historyRequest({ action: 'registry-read' }))[0].name, '新名称');
   await assert.rejects(cliWorkspaces(['remove', 'legacy']), /--yes/);
@@ -103,4 +106,43 @@ test('an explicitly invalid project scope cannot start an export', async () => {
   for (const flags of [['--project'], ['--project', ' '], ['--project='], ['--project', '--json']]) {
     await assert.rejects(runHistoryCli(['export-file', ...flags]), /--project/);
   }
+});
+
+test('a truncated history record preserves healthy filtered results and marks exported coverage', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-partial-history-'));
+  t.after(() => fs.rmSync(home, {recursive:true, force:true}));
+  t.mock.method(os, 'homedir', () => home);
+  const project = path.join(home, 'A');
+  fs.mkdirSync(project);
+  const ctx = projectContext(project);
+  await traceOperation(ctx, '测试', 'A', () => true);
+  const broken = path.join(home, '.config', 'quiteer-loom', 'operation-history', 'broken.json');
+  fs.writeFileSync(broken, '{');
+  for (const action of ['list', 'export', 'export-file']) {
+    const reply = await historyRequest({ action, project });
+    const data = action === 'export-file' ? JSON.parse(fs.readFileSync(reply.path, 'utf8')) : reply;
+    assert.equal(data.incomplete, true);
+    assert.deepEqual(data.unreadable, ['broken.json']);
+    assert.deepEqual(data.items.map((row: {target:string}) => row.target), ['A']);
+  }
+  assert.equal(fs.readFileSync(broken, 'utf8'), '{');
+});
+
+test('listing legacy workspace links checks every source file before any migration', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-migrate-links-'));
+  t.after(() => fs.rmSync(home, {recursive:true, force:true}));
+  t.mock.method(os, 'homedir', () => home);
+  const registry = path.join(home, '.config', 'quiteer-loom', 'workspaces.json');
+  fs.mkdirSync(path.dirname(registry), {recursive:true});
+  const entries = ['a', 'b'].map(id => ({id, name:id, path:path.join(home,id), sources:[{alias:id}]}));
+  fs.writeFileSync(registry, JSON.stringify(entries));
+  const [first, second] = entries.map(ws => path.join(new ShadowWorkspace(ws.path).paths.rootDir, 'sources.json'));
+  fs.mkdirSync(path.dirname(second), {recursive:true});
+  fs.writeFileSync(second, '{');
+  await assert.rejects(cliWorkspaces(['list']), /读取/);
+  assert.equal(fs.existsSync(first), false);
+  assert.equal(fs.readFileSync(second, 'utf8'), '{');
+  fs.writeFileSync(second, '[]');
+  await cliWorkspaces(['list']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(first, 'utf8')), entries[0].sources);
 });
