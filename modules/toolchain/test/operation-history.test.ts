@@ -52,6 +52,8 @@ test('stale writes merge independent rows and reject collisions; a changed resto
   assert.throws(() => saveDocument(ctx,'sources',[a],[],'delete A'), /刷新/);
   assert.throws(() => restoreHistory(ctx, rev, true, preview.token), /预览后/);
   const now = previewRestore(ctx, rev);
+  const other = listHistory(ctx).find(entry => entry.action === 'edit A')!;
+  assert.notEqual(now.token, previewRestore(ctx, other.id).token);
   assert.equal(now.conflicts, 1);
   restoreHistory(ctx, rev, true, now.token);
   assert.deepEqual(readDocument(ctx,'sources'), [b]);

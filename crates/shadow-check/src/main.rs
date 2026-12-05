@@ -1,4 +1,5 @@
 mod admin_ops;
+mod config_merge;
 mod repo_map;
 
 use shadow_core::ipc::{send_ndjson_request, send_ndjson_request_with_timeout};
@@ -1064,7 +1065,7 @@ fn main() -> ExitCode {
     }
     if opts.subcommand == Subcommand::Rules {
         let action = opts.files.first().map(String::as_str).unwrap_or("");
-        let run = || admin_ops::run_rules(&opts.files, opts.json_output);
+        let run = || admin_ops::run_rules(&opts.project_root, &opts.files, opts.json_output);
         let result = if action == "sync" {
             shadow_core::history::tracked("cli", "同步项目规则", &opts.project_root, "", run)
         } else { run() };

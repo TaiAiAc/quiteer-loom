@@ -12,6 +12,8 @@ import { resolvePluginDir } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
 import { configureDeepSeek } from './deepseek-setup.js';
+import { parse as parseToml } from 'smol-toml';
+import { editConfig } from './harness-config.js';
 import { externalMcpServers } from './external-mcp.js';
 import { cliWorkspaces, runHistoryCli } from './history.js';
 
@@ -178,21 +180,32 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
     } else if (agent === 'codex') {
       const p1 = path.join(codexHome, 'config.toml');
       const p2 = path.join(codexHome, 'hooks.json');
-      const argsList = [...mcpPrefix, '--project', projectRoot, '--agent', 'codex', ...(disableFlag ? [disableFlag] : [])]
-        .map((a) => JSON.stringify(a))
-        .join(', ');
-      const external = Object.entries(externalMcpServers()).map(([name, server]) =>
-        `[mcp_servers.${name}]\ncommand = ${JSON.stringify(server.command)}\nargs = ${JSON.stringify(server.args)}\n`);
-      const toml = [`[mcp_servers.shadow-toolchain]\ncommand = ${JSON.stringify(mcpCommand)}\nargs = [${argsList}]\n`, ...external].join('\n');
-      writeWithBackup(p1, toml);
-      writeWithBackup(
-        p2,
-        JSON.stringify(
-          buildHooksObj('codex', 'shell|exec_command|apply_patch|Bash|Edit|Write|MultiEdit', 'apply_patch|Edit|Write|MultiEdit'),
-          null,
-          2,
-        ),
-      );
+      const beforeToml = fs.existsSync(p1) ? fs.readFileSync(p1, 'utf8') : null;
+      const beforeHooks = fs.existsSync(p2) ? fs.readFileSync(p2, 'utf8') : null;
+      let toml = beforeToml ?? '';
+      const existing = parseToml(toml).mcp_servers;
+      if (existing !== undefined && (!existing || typeof existing !== 'object' || Array.isArray(existing))) {
+        throw new Error('Codex mcp_servers 应为表。');
+      }
+      for (const [name, server] of Object.entries(buildMcpObj('codex').mcpServers)) {
+        if (existing && Object.hasOwn(existing, name)) {
+          if (name === 'shadow-toolchain') {
+            const installed = (existing as Record<string, { command?: string; args?: string[] }>)[name];
+            if (installed?.command !== server.command || JSON.stringify(installed?.args) !== JSON.stringify(server.args)) {
+              throw new Error('请使用 shadow-check setup codex 更新已有的 Loom MCP 配置。');
+            }
+          }
+          continue;
+        }
+        toml += `\n[mcp_servers.${name}]\ncommand = ${JSON.stringify(server.command)}\nargs = ${JSON.stringify(server.args)}\n`;
+      }
+      parseToml(toml);
+      const groups = buildHooksObj('codex', 'shell|exec_command|apply_patch|Bash|Edit|Write|MultiEdit', 'apply_patch|Edit|Write|MultiEdit').hooks;
+      const desired = Object.fromEntries(Object.entries(groups).map(([event, entries]) => [event, entries[0]]));
+      const hooks = editConfig('hooks', beforeHooks ?? '', desired, desired);
+      if (hooks.conflicts.length) throw new Error('已有其他 Loom Hook：' + hooks.conflicts.join(', '));
+      if (toml !== beforeToml) writeWithBackup(p1, toml, beforeToml);
+      if (hooks.text !== beforeHooks) writeWithBackup(p2, hooks.text, beforeHooks);
       written.push(p1, p2);
     } else if (agent === 'cursor') {
       const p1 = path.join(home, '.cursor', 'mcp.json');

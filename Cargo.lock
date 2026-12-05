@@ -3445,7 +3445,10 @@ dependencies = [
 name = "shadow-check"
 version = "0.3.5"
 dependencies = [
+ "serde_json",
  "shadow-core",
+ "tempfile",
+ "toml_edit",
 ]
 
 [[package]]
@@ -4289,6 +4292,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

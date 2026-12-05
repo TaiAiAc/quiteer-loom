@@ -124,7 +124,7 @@ test('Bug 2: worktree overlap radar preserves leading porcelain space across sta
   git(root, ['checkout', '--detach', '--quiet']);
   git(wt2, ['checkout', '--detach', '--quiet']);
   assert.deepEqual(scanBranchFileOverlaps(root).overlappingFiles, [{
-    file: 'alpha.ts', branches: [root, wt2].map(wt => 'detached (' + wt + ')').sort(),
+    file: 'alpha.ts', branches: [root, wt2].map(wt => 'detached (' + wt.split(path.sep).join('/') + ')').sort(),
   }]);
 });
 
