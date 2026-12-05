@@ -341,6 +341,22 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
 
     let mut written_files: Vec<String> = Vec::new();
 
+    let mut rule_files = Vec::new();
+    if sync_rules {
+        for agent in &agents {
+            let r = match *agent {
+                "codex" => "~/.codex/AGENTS.md",
+                "claude-code" => "~/.claude/CLAUDE.md",
+                "antigravity" => "~/.gemini/config/rules/quiteer-loom.md",
+                _ => continue,
+            };
+            let rp = expand_tilde(r);
+            written_files.push(rp.to_string_lossy().to_string());
+            rule_files.push(rp);
+        }
+    }
+
+    let mut plans = plan_rule_files(project_root, &rule_files)?;
     let mut dsh_launch = None;
     for agent in &agents {
         match *agent {
@@ -402,11 +418,10 @@ args = [{}"--project", {}, "--agent", "codex"{}]
                         "apply_patch|Edit|Write|MultiEdit",
                         "shell|exec_command|apply_patch|Bash|Edit|Write|MultiEdit",
                     );
-                let plans = [
+                plans.extend([
                     crate::config_merge::plan(&toml_p, |old| crate::config_merge::codex_toml(old, &toml_content))?,
                     crate::config_merge::plan(&hooks_p, |old| crate::config_merge::codex_hooks(old, &hooks_content))?,
-                ];
-                crate::config_merge::publish(&plans)?;
+                ]);
                 written_files.push(toml_p.to_string_lossy().to_string());
                 written_files.push(hooks_p.to_string_lossy().to_string());
             }
@@ -422,21 +437,7 @@ args = [{}"--project", {}, "--agent", "codex"{}]
         }
     }
 
-    if sync_rules && agents.iter().any(|a| *a != "deepseek") {
-        let mut rule_files = Vec::new();
-        for agent in &agents {
-            let r = match *agent {
-                "codex" => "~/.codex/AGENTS.md",
-                "claude-code" => "~/.claude/CLAUDE.md",
-                "antigravity" => "~/.gemini/config/rules/quiteer-loom.md",
-                _ => continue,
-            };
-            let rp = expand_tilde(r);
-            written_files.push(rp.to_string_lossy().to_string());
-            rule_files.push(rp);
-        }
-        sync_rule_files(project_root, &rule_files)?;
-    }
+    crate::config_merge::publish(&plans)?;
 
     if json_output {
         let arr: Vec<String> = written_files.iter().map(|s| escape_json_string(s)).collect();
@@ -453,7 +454,7 @@ args = [{}"--project", {}, "--agent", "codex"{}]
 }
 
 /// 2. `shadow-check rules [show|sync]` — 查看或一键同步多端全局规则
-fn sync_rule_files(project: &str, files: &[PathBuf]) -> Result<(), String> {
+fn plan_rule_files(project: &str, files: &[PathBuf]) -> Result<Vec<crate::config_merge::Plan>, String> {
     let host = fs::canonicalize(project).map_err(|e| e.to_string())?;
     let mut plans = Vec::new();
     for file in files {
@@ -464,14 +465,14 @@ fn sync_rule_files(project: &str, files: &[PathBuf]) -> Result<(), String> {
         }
         plans.push(crate::config_merge::plan(&dest, |old| crate::config_merge::rules(old, GOLDEN_RULES_MD))?);
     }
-    crate::config_merge::publish(&plans)
+    Ok(plans)
 }
 
 pub fn run_rules(project: &str, args: &[String], json_output: bool) -> Result<(), String> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("show");
     let targets = ["~/.codex/AGENTS.md", "~/.gemini/config/rules/quiteer-loom.md", "~/.claude/CLAUDE.md"];
     if sub == "sync" {
-        sync_rule_files(project, &targets.map(expand_tilde))?;
+        crate::config_merge::publish(&plan_rule_files(project, &targets.map(expand_tilde))?)?;
         if json_output {
             println!(r#"{{"ok":true,"synced":3}}"#);
         } else {
@@ -829,6 +830,17 @@ mod tests {
         assert!(run_setup("./missing", &["codex".into()], true, None).is_err());
         assert_eq!(active_config, fs::read(alternate.join("config.toml")).unwrap());
         assert_eq!(config, fs::read_to_string(root.join(".codex/config.toml")).unwrap());
+        let hooks = fs::read(alternate.join("hooks.json")).unwrap();
+        fs::write(alternate.join("AGENTS.md"), "<!-- quiteer-loom:begin -->").unwrap();
+        let other = root.join("other");
+        fs::create_dir(&other).unwrap();
+        assert!(run_setup(other.to_str().unwrap(), &["codex".into()], true, None).is_err());
+        assert_eq!(fs::read(alternate.join("config.toml")).unwrap(), active_config);
+        assert_eq!(fs::read(alternate.join("hooks.json")).unwrap(), hooks);
+        let http = "[mcp_servers.shadow-toolchain]\nurl='https://example.invalid/loom'\n";
+        fs::write(alternate.join("config.toml"), http).unwrap();
+        assert!(run_setup(other.to_str().unwrap(), &["codex".into(), "--no-rules".into()], true, None).is_err());
+        assert_eq!(fs::read_to_string(alternate.join("config.toml")).unwrap(), http);
         env::remove_var("CODEX_HOME");
 
         let settings = root.join(".claude/settings.json");
