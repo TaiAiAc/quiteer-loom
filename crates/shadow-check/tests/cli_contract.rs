@@ -105,11 +105,15 @@ fn version_help_offline_and_removed_commands_work_without_a_daemon() {
     let hook = run(&["source.ts", "--fresh"]);
     assert!(hook.status.success());
     assert!(String::from_utf8_lossy(&hook.stderr).contains("skipped diagnostics"));
-    for cmd in ["overlaps", "status"] {
-        let result = run(&[cmd, "--json"]);
+    let text = run(&["impact", "source.ts"]);
+    assert_eq!(text.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&text.stderr).contains("无法查询文件影响范围"));
+    for args in [&["overlaps", "--json"][..], &["status", "--json"], &["impact", "source.ts", "--json"]] {
+        let result = run(args);
         assert!(!result.status.success());
         let payload = parse_json(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
         assert_eq!(payload.get("ok").unwrap().as_bool(), Some(false));
+        assert_eq!(payload.get("error").unwrap().get("code").unwrap().as_str(), Some("OFFLINE"));
     }
     assert_eq!(
         fs::read_to_string(host.join("source.ts")).unwrap(),
