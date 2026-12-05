@@ -264,49 +264,66 @@ export function searchLanhuCachedPages(projectDir: string, address: string, ques
   ].join('\n\n');
 }
 
-export async function pullLanhuSelectedPages(
-  projectDir: string,
-  address: string,
-  selectedUrls: string[],
-  fetchBatch: (
-    targets: Array<{ title: string; url: string }>,
-    started: () => void,
-    onPage: (page: LanhuCachedPage) => void,
-    shouldAbort: () => boolean,
-  ) => Promise<LanhuCachedPage[]>,
-  options: { skipCached?: boolean; queueState?: LanhuQueueState } = {},
-): Promise<{ catalog: LanhuCatalogState; pulledCount: number; skippedCount: number; nextPullAt: number; message?: string }> {
-  const { catalog: existing } = getLanhuCatalogState(projectDir, address);
-  if (!existing || !existing.pages.length) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
-  const wantedSet = new Set(selectedUrls);
-  const allTargets = existing.pages
-    .filter(p => wantedSet.has(p.url))
-    .map(p => ({ title: p.title, url: p.url }));
-  if (!allTargets.length) throw new Error('请至少勾选一个要拉取的原型页面。');
+type LanhuBatchFetcher = (
+  targets: Array<{ title: string; url: string }>,
+  started: () => void,
+  onPage: (page: LanhuCachedPage) => void,
+  shouldAbort: () => boolean,
+) => Promise<LanhuCachedPage[]>;
 
-  const targets = options.skipCached === false
-    ? allTargets
-    : allTargets.filter(t => !readLanhuCachedPage(projectDir, address, t.url)?.body?.trim());
+type LanhuPullResult = {
+  catalog: LanhuCatalogState;
+  pulledCount: number;
+  skippedCount: number;
+  nextPullAt: number;
+  message?: string;
+};
 
-  const skippedCount = allTargets.length - targets.length;
-  if (!targets.length) {
-    const saved = updateLanhuSelection(projectDir, address, allTargets.map(page => page.url));
-    return { ...saved, pulledCount: 0, skippedCount, message: `所选 ${skippedCount} 页均有缓存，已跳过拉取。` };
-  }
-  if (options.queueState) {
-    options.queueState.total = targets.length;
-    options.queueState.skipped = skippedCount;
-  }
+function selectedPages(catalog: LanhuCatalogState, selectedUrls: string[]) {
+  if (!catalog.pages.length) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
+  const wanted = new Set(selectedUrls);
+  const selected = catalog.pages.filter(page => wanted.has(page.url));
+  if (!selected.length) throw new Error('请至少勾选一个要拉取的原型页面。');
+  return selected;
+}
 
+function startLanhuPull(
+  projectDir: string, address: string, catalog: LanhuCatalogState,
+  selected: LanhuCatalogPage[], targets: LanhuCatalogPage[], fetchBatch: LanhuBatchFetcher,
+  queue?: LanhuQueueState,
+) {
   const { shared, service, scope } = lanhuLimitFiles(address);
-  const next = () => Math.max(deadline(scope), deadline(service));
   fs.mkdirSync(shared, { recursive: true, mode: 0o700 });
-  let release: () => Promise<void>;
-  try { release = await lockfile.lock(shared, { stale: 60_000 }); }
+  let release: () => void;
+  try { release = lockfile.lockSync(shared, { stale: 60_000 }); }
   catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ELOCKED') throw err;
-    return { catalog: existing, pulledCount: 0, skippedCount, nextPullAt: next(), message: '本机已有蓝湖拉取正在进行，请稍后重试。' };
+    return { nextPullAt: Math.max(deadline(scope), deadline(service)), message: '本机已有蓝湖拉取正在进行，请稍后重试。' };
   }
+  let nextPullAt: number;
+  try {
+    nextPullAt = Math.max(deadline(scope), deadline(service));
+    if (nextPullAt <= Date.now()) {
+      const saved = queue ? updateLanhuSelection(projectDir, address, selected.map(p => p.url)).catalog : catalog;
+      const completion = fetchSelectedPages(projectDir, address, saved, selected, targets, fetchBatch, queue).finally(release);
+      return { catalog: saved, completion, nextPullAt };
+    }
+  } catch (err) {
+    release();
+    throw err;
+  }
+  release();
+  return { nextPullAt, message: '蓝湖冷却中，可再次拉取的时间为 ' + new Date(nextPullAt).toISOString() };
+}
+
+async function fetchSelectedPages(
+  projectDir: string, address: string, existing: LanhuCatalogState,
+  allTargets: LanhuCatalogPage[], targets: LanhuCatalogPage[], fetchBatch: LanhuBatchFetcher,
+  queue?: LanhuQueueState,
+): Promise<LanhuPullResult> {
+  const { service, scope } = lanhuLimitFiles(address);
+  const next = () => Math.max(deadline(scope), deadline(service));
+  const skippedCount = allTargets.length - targets.length;
   let marked = false;
   const persistedUrls = new Set<string>();
   const persistPage = (page: LanhuCachedPage) => {
@@ -314,9 +331,9 @@ export async function pullLanhuSelectedPages(
     const at = page.at || Date.now();
     atomicJson(cachedPageFile(projectDir, address, page.url), { ...page, at });
     persistedUrls.add(page.url);
-    if (options.queueState) {
-      options.queueState.completed = persistedUrls.size;
-      options.queueState.currentTitle = page.title;
+    if (queue) {
+      queue.completed = persistedUrls.size;
+      queue.currentTitle = page.title;
     }
   };
   // Historically a successful pull also saves the requested selection. Commit it only if
@@ -337,14 +354,10 @@ export async function pullLanhuSelectedPages(
     }
   };
   try {
-    const until = next();
-    if (until > Date.now()) {
-      return { catalog: existing, pulledCount: 0, skippedCount, nextPullAt: until, message: '蓝湖冷却中，可再次拉取的时间为 ' + new Date(until).toISOString() };
-    }
     const fetched = await fetchBatch(targets, () => {
       marked = true;
       atomicJson(scope, { until: Date.now() + cooldown });
-    }, persistPage, () => Boolean(options.queueState?.cancelled));
+    }, persistPage, () => Boolean(queue?.cancelled));
     for (const page of fetched) {
       if (!persistedUrls.has(page.url)) persistPage(page);
     }
@@ -373,74 +386,62 @@ export async function pullLanhuSelectedPages(
     if (persistedUrls.size) finishSelection();
     if (err instanceof LanhuAuthError && marked && !persistedUrls.size) fs.rmSync(scope, { force: true });
     throw err;
-  } finally {
-    await release();
   }
 }
 
+export async function pullLanhuSelectedPages(
+  projectDir: string, address: string, selectedUrls: string[], fetchBatch: LanhuBatchFetcher,
+  options: { skipCached?: boolean } = {},
+): Promise<LanhuPullResult> {
+  const { catalog } = getLanhuCatalogState(projectDir, address);
+  if (!catalog) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
+  const selected = selectedPages(catalog, selectedUrls);
+  const targets = options.skipCached === false ? selected : selected.filter(page => page.syncedAt === undefined);
+  const skippedCount = selected.length - targets.length;
+  if (!targets.length) {
+    const saved = updateLanhuSelection(projectDir, address, selected.map(page => page.url));
+    return { ...saved, pulledCount: 0, skippedCount, message: `所选 ${skippedCount} 页均有缓存，已跳过拉取。` };
+  }
+  const result = startLanhuPull(projectDir, address, catalog, selected, targets, fetchBatch);
+  return result.completion ?? { catalog, nextPullAt: result.nextPullAt, pulledCount: 0, skippedCount, message: result.message };
+}
+
 export function enqueueLanhuSelectedPages(
-  projectDir: string,
-  address: string,
-  selectedUrls: string[],
-  fetchBatch: (
-    targets: Array<{ title: string; url: string }>,
-    started: () => void,
-    onPage: (page: LanhuCachedPage) => void,
-    shouldAbort: () => boolean,
-  ) => Promise<LanhuCachedPage[]>,
+  projectDir: string, address: string, selectedUrls: string[], fetchBatch: LanhuBatchFetcher,
 ): { catalog: LanhuCatalogState; queue: LanhuQueueState; nextPullAt: number; message?: string } {
   const key = sourceCatalogDir(projectDir, address);
   const current = getLanhuCatalogState(projectDir, address);
-  if (!current.catalog || !current.catalog.pages.length) {
-    throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
-  }
+  if (!current.catalog) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
   if (current.queue?.running) {
     return {
-      catalog: current.catalog,
-      queue: current.queue,
-      nextPullAt: current.nextPullAt,
+      catalog: current.catalog, queue: current.queue, nextPullAt: current.nextPullAt,
       message: `拉取队列正在执行中（${current.queue.completed} / ${current.queue.total}）。`,
     };
   }
-  const wantedSet = new Set(selectedUrls);
-  const allTargets = current.catalog.pages.filter(p => wantedSet.has(p.url));
-  if (!allTargets.length) throw new Error('请至少勾选一个要拉取的原型页面。');
-  const savedSel = updateLanhuSelection(projectDir, address, allTargets.map(p => p.url));
-
+  const selected = selectedPages(current.catalog, selectedUrls);
+  const targets = selected.filter(page => page.syncedAt === undefined);
   const queue: LanhuQueueState = {
-    running: true,
-    cancelled: false,
-    total: allTargets.length,
-    completed: 0,
-    skipped: 0,
-    startedAt: Date.now(),
+    running: targets.length > 0, cancelled: false, total: targets.length,
+    completed: 0, skipped: selected.length - targets.length, startedAt: Date.now(),
   };
-  activeQueues.set(key, queue);
-
-  if (allTargets.every(page => page.syncedAt !== undefined)) {
-    queue.running = false;
-    queue.total = 0;
-    queue.skipped = allTargets.length;
-    return { ...savedSel, queue, message: `所选 ${queue.skipped} 页均有缓存，已跳过拉取。` };
+  if (!targets.length) {
+    const saved = updateLanhuSelection(projectDir, address, selected.map(page => page.url));
+    activeQueues.set(key, queue);
+    return { ...saved, queue, message: `所选 ${queue.skipped} 页均有缓存，已跳过拉取。` };
   }
 
-  void pullLanhuSelectedPages(projectDir, address, selectedUrls, fetchBatch, { queueState: queue })
-    .then(res => {
-      if (res.message) queue.lastError = res.message;
-    })
-    .catch(err => {
-      queue.lastError = err instanceof Error ? err.message : String(err);
-    })
-    .finally(() => {
-      queue.running = false;
-      queue.currentTitle = undefined;
-    });
-
-  return {
-    catalog: savedSel.catalog,
-    queue,
-    nextPullAt: savedSel.nextPullAt,
-  };
+  const result = startLanhuPull(projectDir, address, current.catalog, selected, targets, fetchBatch, queue);
+  if (!result.completion) throw new Error('本次未入队。' + result.message);
+  activeQueues.set(key, queue);
+  void result.completion.then(res => {
+    if (res.message) queue.lastError = res.message;
+  }).catch(err => {
+    queue.lastError = err instanceof Error ? err.message : String(err);
+  }).finally(() => {
+    queue.running = false;
+    queue.currentTitle = undefined;
+  });
+  return { catalog: result.catalog, queue, nextPullAt: result.nextPullAt };
 }
 
 export function cancelLanhuQueue(projectDir: string, address: string): { catalog: LanhuCatalogState | null; queue: LanhuQueueState | null; nextPullAt: number } {

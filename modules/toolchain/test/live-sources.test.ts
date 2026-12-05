@@ -714,6 +714,9 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
   assert.doesNotMatch((await readLanhuSnapshot(projectDir, url, false, async () => '')).compactText, /@所有人/);
 
   clearLanhuCooldown(url);
+  assert.throws(() => enqueueLanhuSelectedPages(projectDir, url, [many[2].url], noFetch), /未入队.*冷却/);
+  const afterCooldown = getLanhuCatalogState(projectDir, url).nextPullAt + 1;
+  t.mock.method(Date, 'now', () => afterCooldown);
   let releaseBatch!: () => void;
   const gate = new Promise<void>(resolve => { releaseBatch = resolve; });
   const enq = enqueueLanhuSelectedPages(projectDir, url, many.slice(2, 4).map(p => p.url), async (_targets, started, _onPage, shouldAbort) => {
@@ -728,6 +731,49 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
   releaseBatch();
   await delay(30);
   assert.equal(getLanhuCatalogState(projectDir, url).queue!.running, false);
+});
+
+test('a competing project is rejected before enqueue and can retry after the shared pull slot is released', async t => {
+  const { enqueueLanhuSelectedPages, getLanhuCatalogState, pullLanhuSelectedPages, saveLanhuCatalog } = await import('../src/tools/lanhu-policy.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lanhu-slot-'));
+  t.mock.method(os, 'homedir', () => home);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const a = path.join(home, 'a'), b = path.join(home, 'b');
+  const address = 'https://example.invalid/catalog';
+  const [first, second] = ['first', 'second'].map(title => ({ title, url: address + '/' + title }));
+  saveLanhuCatalog(a, address, [first]);
+  saveLanhuCatalog(b, address, [first, second]);
+  await pullLanhuSelectedPages(b, address, [first.url], async () => [{ ...first, at: 1, body: 'cached' }]);
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const active = enqueueLanhuSelectedPages(a, address, [first.url], async () => {
+    await gate;
+    return [{ ...first, at: 1, body: 'done' }];
+  });
+  const fetchB = t.mock.fn(async () => [{ ...second, at: 1, body: 'second' }]);
+  try {
+    assert.throws(() => enqueueLanhuSelectedPages(b, address, [second.url], fetchB), /本次未入队.*已有蓝湖拉取/);
+    const rejected = getLanhuCatalogState(b, address);
+    assert.equal(rejected.queue, null);
+    assert.deepEqual(rejected.catalog?.selectedUrls, [first.url]);
+    const cached = enqueueLanhuSelectedPages(b, address, [first.url], fetchB);
+    assert.equal(cached.queue.running, false);
+    assert.equal(cached.queue.skipped, 1);
+    assert.equal(fetchB.mock.callCount(), 0);
+  } finally {
+    finish();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  assert.equal(active.queue.running, false);
+  assert.equal(active.queue.completed, 1);
+  const retried = enqueueLanhuSelectedPages(b, address, [first.url, second.url], fetchB);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(retried.queue.running, false);
+  assert.equal(retried.queue.lastError, undefined);
+  assert.equal(retried.queue.completed, 1);
+  assert.equal(retried.queue.skipped, 1);
+  assert.equal(fetchB.mock.callCount(), 1);
+  assert.deepEqual(getLanhuCatalogState(b, address).catalog?.selectedUrls, [first.url, second.url]);
 });
 
 test('finishing a Lanhu pull never writes an older selection back to the catalog', async t => {
