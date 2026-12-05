@@ -839,6 +839,7 @@ export async function pullWorkspaceSource(projectRoot: string, alias: string): P
 export interface LanhuCatalogPage {
   title: string;
   url: string;
+  playerUrl?: string;
   syncedAt?: number;
   charCount?: number;
 }
@@ -857,13 +858,25 @@ export interface LanhuCachedPage {
   at: number;
 }
 
+export interface LanhuQueueState {
+  running: boolean;
+  cancelled: boolean;
+  total: number;
+  completed: number;
+  skipped: number;
+  currentTitle?: string;
+  lastError?: string;
+  startedAt?: number;
+}
+
 export async function manageLanhuCatalog(
   projectRoot: string,
   alias: string,
-  action: 'get' | 'sync' | 'select' | 'pull' | 'page',
+  action: 'get' | 'sync' | 'select' | 'pull' | 'enqueue' | 'cancel' | 'page',
   opts?: { selectedUrls?: string[]; pageUrl?: string },
 ): Promise<{
   catalog?: LanhuCatalogState | null;
+  queue?: LanhuQueueState | null;
   page?: LanhuCachedPage | null;
   pulledCount?: number;
   nextPullAt?: number;
