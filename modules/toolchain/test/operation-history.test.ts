@@ -18,6 +18,28 @@ function workspace(t: TestContext) {
   fs.mkdirSync(project);
   return { project, cache, ws: new ShadowWorkspace(project, cache), ctx: projectContext(project, cache) };
 }
+test('a failure to finalize the journal reports the committed change and its recovery ID', t => {
+  const { ctx } = workspace(t);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    if (path.basename(path.dirname(to)) === 'operation-history') {
+      const entry = JSON.parse(fs.readFileSync(from, 'utf8'));
+      if (entry.status === 'success') throw new Error('journal write denied');
+    }
+    return rename(from, to);
+  });
+  const source = { alias: 'api', label: 'API' };
+  assert.throws(() => saveDocument(ctx, 'sources', [], [source], '登记资料源'), (err: Error) => {
+    const [record] = listHistory(ctx);
+    assert.match(err.message, /登记资料源.*已写入.*操作日志未完成/);
+    assert.ok(err.message.includes(record.id));
+    assert.match(err.message, /journal write denied/);
+    assert.equal(record.status, 'pending');
+    return true;
+  });
+  assert.deepEqual(readDocument(ctx, 'sources'), [source]);
+});
+
 test('a restarted workspace can recover a deleted legacy todo without reusing IDs or touching unrelated work', t => {
   const { ctx, project, cache, ws } = workspace(t);
   fs.mkdirSync(ws.paths.rootDir, { recursive: true });

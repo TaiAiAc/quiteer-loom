@@ -696,6 +696,21 @@ fn run_confirmed_write(socket_path: &str, req: &str, json_output: bool, operatio
     }
 }
 
+fn run_required_query(socket_path: &str, request: &str, json_output: bool, operation: &str) -> ExitCode {
+    match send_ndjson_request(socket_path, request) {
+        Ok(raw) => run_compact_response(Ok(raw), json_output, true),
+        Err(error) => {
+            let message = format!("{operation}，守护进程未连接：{error}");
+            if json_output {
+                println!(r#"{{"ok":false,"error":{{"code":"OFFLINE","message":{}}}}}"#, escape_json_string(&message));
+            } else {
+                eprintln!("{message}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_compact_response(response: Result<String, String>, json_output: bool, strict: bool) -> ExitCode {
     let raw = match response {
         Ok(r) => r,
@@ -1041,16 +1056,7 @@ fn main() -> ExitCode {
             r#"{{"id":{},"method":"scan_branch_overlaps","params":{{}}}}"#,
             escape_json_string(&make_request_id("overlaps"))
         );
-        return match send_ndjson_request(&ep.socket_path, &req) {
-            Ok(raw) => run_compact_response(Ok(raw), opts.json_output, true),
-            Err(e) => {
-                let message = format!("无法扫描工作树重叠，守护进程未连接：{}", e);
-                if opts.json_output {
-                    println!(r#"{{"ok":false,"error":{{"code":"OFFLINE","message":{}}}}}"#, escape_json_string(&message));
-                } else { eprintln!("{}", message); }
-                ExitCode::from(1)
-            }
-        };
+        return run_required_query(&ep.socket_path, &req, opts.json_output, "无法扫描工作树重叠");
     }
 
     if opts.subcommand == Subcommand::Setup {
@@ -1203,7 +1209,7 @@ fn main() -> ExitCode {
             escape_json_string(file),
             escape_json_string(&opts.caller)
         );
-        return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
+        return run_required_query(&endpoint.socket_path, &req, opts.json_output, "无法查询文件影响范围");
     }
     if opts.subcommand == Subcommand::IpcCheck {
         let req = format!(

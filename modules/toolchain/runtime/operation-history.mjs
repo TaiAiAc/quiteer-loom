@@ -129,7 +129,11 @@ function commit(ctx, kind, action, target, changes, next, parent) {
   atomicJson(filename(ctx, entry.id), entry);
   try { atomicJson(dataFile(ctx, kind), next); }
   catch (error) { finish(ctx, entry, 'failed'); throw error; }
-  finish(ctx, entry, 'success');
+  try { finish(ctx, entry, 'success'); }
+  catch (cause) {
+    throw new Error(`「${action}」已写入，但操作日志未完成（${entry.id}）。请先核对当前数据，再决定是否重试。
+${cause.message}`, { cause });
+  }
   return next;
 }
 export function saveDocument(ctx, kind, before, after, action, target = '') {
