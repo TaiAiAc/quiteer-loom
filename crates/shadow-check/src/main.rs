@@ -1,4 +1,5 @@
 mod admin_ops;
+mod config_merge;
 mod repo_map;
 
 use shadow_core::ipc::{send_ndjson_request, send_ndjson_request_with_timeout};
@@ -1064,7 +1065,7 @@ fn main() -> ExitCode {
     }
     if opts.subcommand == Subcommand::Rules {
         let action = opts.files.first().map(String::as_str).unwrap_or("");
-        let run = || admin_ops::run_rules(&opts.files, opts.json_output);
+        let run = || admin_ops::run_rules(&opts.project_root, &opts.files, opts.json_output);
         let result = if action == "sync" {
             shadow_core::history::tracked("cli", "同步项目规则", &opts.project_root, "", run)
         } else { run() };
@@ -1294,7 +1295,7 @@ fn main() -> ExitCode {
         }
         if first == Some("catalog") {
             let [_, alias, action, rest @ ..] = opts.files.as_slice() else {
-                eprintln!("Usage: shadow-check sources catalog <alias> <get|sync|select|pull|page> [urls...]");
+                eprintln!("Usage: shadow-check sources catalog <alias> <get|sync|select|pull|refresh|page> [urls...]");
                 return ExitCode::from(1);
             };
             let urls_json = format!(
@@ -1302,7 +1303,7 @@ fn main() -> ExitCode {
                 rest.iter().map(|u| escape_json_string(u)).collect::<Vec<_>>().join(",")
             );
             let page_url = rest.first().map(|url| escape_json_string(url)).unwrap_or_else(|| "null".into());
-            let timeout = if action == "pull" { 1_800_000 } else { 305_000 };
+            let timeout = if matches!(action.as_str(), "pull" | "refresh") { 1_800_000 } else { 305_000 };
             let req = format!(
                 r#"{{"id":{},"method":"lanhu_catalog","params":{{"alias":{},"action":{},"selectedUrls":{},"pageUrl":{}}}}}"#,
                 escape_json_string(&make_request_id("lanhu-catalog")),

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { cliWorkspaces, historyRequest } from '../src/cli/history.js';
+import { cliWorkspaces, historyRequest, runHistoryCli } from '../src/cli/history.js';
 import { listHistory, projectContext, traceOperation } from '../runtime/operation-history.mjs';
 
 test('the desktop and CLI history handler restores a Feishu record once and exports only the filtered metadata', async t => {
@@ -97,4 +97,10 @@ test('history supports English action searches and exports to an explicit outsid
   await assert.rejects(historyRequest(request), /EEXIST/);
   await assert.rejects(historyRequest({...request,destination:path.join(project,'export.json')}), /宿主项目/);
   assert.deepEqual(fs.readdirSync(project),[]);
+});
+
+test('an explicitly invalid project scope cannot start an export', async () => {
+  for (const flags of [['--project'], ['--project', ' '], ['--project='], ['--project', '--json']]) {
+    await assert.rejects(runHistoryCli(['export-file', ...flags]), /--project/);
+  }
 });

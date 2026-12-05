@@ -193,7 +193,7 @@ function restoration(ctx, entry) {
         revision: Math.max(change.before?.item.revision ?? 0, change.after.item.revision ?? 0) + 1 } };
     }
   }
-  const token = hash(JSON.stringify(changes.map(c => [c.id, c.before])));
+  const token = hash(JSON.stringify([entry.id, entry.project, entry.kind, changes]));
   const conflicts = original.filter(c => !isDeepStrictEqual(existing.get(c.id)?.item, c.after?.item)).length;
   return { scope, current, changes, token, conflicts };
 }
@@ -272,7 +272,7 @@ function archivePreview(ctx, entry) {
   const dir = archiveDir({ ...ctx, project: entry.project }, entry.archive.taskId);
   const index = readJson(path.join(dir, 'index.json'), null);
   if (!index || !Array.isArray(index.versions)) throw new Error('无法读取当前任务包索引。');
-  return { kind: 'archive', targets: [entry.target], conflicts: 0, token: hash(JSON.stringify(index)),
+  return { kind: 'archive', targets: [entry.target], conflicts: 0, token: hash(JSON.stringify([entry.id, entry.project, entry.archive, index])),
     description: '将在此任务包中新增一个本地版本，包含当时的表格、摘要和附件。' };
 }
 function restoreArchive(ctx, entry, token) {

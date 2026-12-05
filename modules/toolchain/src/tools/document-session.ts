@@ -101,7 +101,7 @@ export async function readSourceDocument(workspace: ShadowWorkspace, address: st
   }
 }
 
-export async function syncLanhuCatalogFromSource(workspace: ShadowWorkspace, address: string): Promise<Array<{ title: string; url: string }>> {
+export async function syncLanhuCatalogFromSource(workspace: ShadowWorkspace, address: string): Promise<Array<{ title: string; url: string; playerUrl?: string }>> {
   const url = documentUrl(address);
   const file = sessionFile(workspace, url, true);
   const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : undefined;
@@ -120,6 +120,7 @@ export async function fetchLanhuPagesFromSource(
   targets: Array<{ title: string; url: string }>,
   started?: () => void,
   onPage?: (page: { title: string; url: string; body: string }) => void,
+  shouldAbort?: () => boolean,
 ): Promise<Array<{ title: string; url: string; body: string }>> {
   const url = documentUrl(address);
   const file = sessionFile(workspace, url, true);
@@ -127,7 +128,7 @@ export async function fetchLanhuPagesFromSource(
   const browser = await launch(true);
   try {
     const context = await browser.newContext({ storageState: state, serviceWorkers: 'block', extraHTTPHeaders: { 'Cache-Control': 'no-cache' }, acceptDownloads: false });
-    return await readLanhuPagesBatch(context, url, targets, { started, onPage });
+    return await readLanhuPagesBatch(context, url, targets, { started, onPage, shouldAbort });
   } finally {
     await browser.close();
   }

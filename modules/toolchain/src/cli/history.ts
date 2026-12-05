@@ -128,8 +128,16 @@ export async function runHistoryCli(args: string[]) {
     console.log(JSON.stringify(await historyRequest(JSON.parse(fs.readFileSync(0, 'utf8')))));
     return;
   }
+  const projects = args.flatMap((value, index) => {
+    if (value === '--project') return [args[index + 1]];
+    if (value.startsWith('--project=')) return [value.slice('--project='.length)];
+    return [];
+  });
+  if (projects.length > 1 || projects.some(value => !value?.trim() || value.startsWith('--'))) {
+    throw new Error('--project 需要一个有效目录参数。');
+  }
   const [action = 'list', id] = args;
-  const result = await historyRequest({ action, id, destination: action === 'export-file' && id && !id.startsWith('--') ? id : undefined, project: arg('--project'), search: arg('--search'), status: arg('--status'),
+  const result = await historyRequest({ action, id, destination: action === 'export-file' && id && !id.startsWith('--') ? id : undefined, project: projects[0], search: arg('--search'), status: arg('--status'),
     page: Number(arg('--page') || 0), token: arg('--token'), confirmed: args.includes('--yes'), key: arg('--key'), value: arg('--value') });
   console.log(JSON.stringify(result, null, 2));
 }

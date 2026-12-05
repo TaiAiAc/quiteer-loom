@@ -87,7 +87,7 @@ body {
   display: none;
 }
 
-.desktop-shell [data-vean-empty-content]:empty {
+[data-vean-empty-root] > [data-vean-empty-content]:empty {
   display: none;
 }
 
@@ -510,15 +510,6 @@ body {
   padding: 0.5rem 0.625rem;
 }
 
-.lanhu-pane-empty {
-  block-size: 100%;
-  min-block-size: 12rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-}
-
 .lanhu-tree-row {
   display: flex;
   align-items: center;
@@ -531,6 +522,11 @@ body {
 
 .lanhu-tree-row:hover {
   background: hsl(var(--accent) / 0.55);
+}
+
+.lanhu-tree-row[data-active='true'] {
+  background: hsl(var(--accent));
+  font-weight: 600;
 }
 
 .lanhu-expand-btn {
@@ -579,38 +575,6 @@ body {
   font-size: 0.75rem;
   color: hsl(var(--muted-foreground));
   flex-shrink: 0;
-}
-
-.lanhu-selected-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  inline-size: 100%;
-  min-inline-size: 0;
-  padding-block: 0.25rem;
-}
-
-.lanhu-selected-meta {
-  display: flex;
-  flex-direction: column;
-  min-inline-size: 0;
-  flex: 1;
-}
-
-.lanhu-selected-name {
-  font-size: 0.875rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lanhu-selected-path {
-  font-size: 0.75rem;
-  color: hsl(var(--muted-foreground));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .lanhu-preview-bar {

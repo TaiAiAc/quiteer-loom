@@ -2854,7 +2854,7 @@ dependencies = [
 
 [[package]]
 name = "quiteer-desktop"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -3443,14 +3443,17 @@ dependencies = [
 
 [[package]]
 name = "shadow-check"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
+ "serde_json",
  "shadow-core",
+ "tempfile",
+ "toml_edit",
 ]
 
 [[package]]
 name = "shadow-core"
-version = "0.3.5"
+version = "0.3.6"
 
 [[package]]
 name = "shlex"
@@ -4289,6 +4292,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

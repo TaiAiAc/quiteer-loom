@@ -28,7 +28,7 @@ function isLanhuLoginUrl(url: URL): boolean {
   return /\/(?:sso|login|signin)(?:\/|$)/i.test(url.pathname) || /^sso\./i.test(url.hostname);
 }
 
-interface Entry { title: string; url: string }
+interface Entry { title: string; url: string; playerUrl?: string }
 interface PrototypeFrame {
   title: string;
   body: string;
@@ -98,16 +98,28 @@ function safePage(url: string, base: string, source: URL): URL | undefined {
   } catch { /* A player can expose non-navigable placeholders. */ }
 }
 
+function buildLanhuPlayerUrl(source: URL, pageId: unknown): string | undefined {
+  if (typeof pageId !== 'string' || !/^[\w-]+$/.test(pageId)) return undefined;
+  const hash = source.hash || '';
+  const qIndex = hash.indexOf('?');
+  if (qIndex < 0) return undefined;
+  const hashPath = hash.slice(0, qIndex);
+  const params = new URLSearchParams(hash.slice(qIndex + 1));
+  if (!params.has('pageId') && !params.has('docId') && !params.has('pid')) return undefined;
+  params.set('pageId', pageId);
+  return `${source.origin}${source.pathname}${source.search}${hashPath}?${params.toString()}`;
+}
+
 export function extractLanhuManifestPages(manifest: unknown, source: URL): Entry[] {
   if (!manifest || typeof manifest !== 'object') return [];
   const record = manifest as {
     sitemap?: { rootNodes?: unknown };
-    pages?: Record<string, { html?: { sign_md5?: unknown } }>;
+    pages?: Record<string, { id?: unknown; pageId?: unknown; html?: { sign_md5?: unknown } }>;
   };
   const top = record.sitemap?.rootNodes;
   if (!Array.isArray(top)) return [];
   const pageMap = record.pages && typeof record.pages === 'object' ? record.pages : {};
-  type ManifestNode = { pageName?: unknown; name?: unknown; url?: unknown; children?: unknown };
+  type ManifestNode = { id?: unknown; pageId?: unknown; pageName?: unknown; name?: unknown; url?: unknown; children?: unknown };
   const stack = top.slice(0, 500).reverse().map(node => ({ node: node as ManifestNode, parent: '', depth: 0 }));
   const result: Entry[] = [];
   const seen = new Set<string>();
@@ -118,14 +130,16 @@ export function extractLanhuManifestPages(manifest: unknown, source: URL): Entry
     const name = typeof node.pageName === 'string' ? node.pageName : typeof node.name === 'string' ? node.name : '';
     const title = [parent, name].filter(Boolean).join(' / ').slice(0, 400);
     if (name && typeof node.url === 'string' && node.url) {
-      const signMd5 = pageMap[node.url]?.html?.sign_md5;
+      const pageEntry = pageMap[node.url];
+      const signMd5 = pageEntry?.html?.sign_md5;
       const rawUrl = typeof signMd5 === 'string' && signMd5
         ? `https://axure-file.lanhuapp.com/${signMd5.replace(/^\/+/, '')}`
         : node.url;
       const target = safePage(rawUrl, source.href, source);
       if (target && !seen.has(target.href)) {
         seen.add(target.href);
-        result.push({ title, url: target.href });
+        const playerUrl = buildLanhuPlayerUrl(source, node.id ?? node.pageId ?? pageEntry?.id ?? pageEntry?.pageId);
+        result.push({ title, url: target.href, ...(playerUrl ? { playerUrl } : {}) });
       }
     }
     if (depth < 16 && Array.isArray(node.children)) {
@@ -201,7 +215,6 @@ async function inspectPlayer(
   return { pages, bodies: [] };
 }
 
-export const MAX_LANHU_BATCH_PAGES = 30;
 const HEAVY_RESOURCE_TYPES = new Set(['image', 'media', 'font']);
 
 async function withLanhuSession<T>(
@@ -268,7 +281,9 @@ export async function readLanhuCatalog(context: BrowserContext, source: URL): Pr
     await Promise.allSettled(manifestTasks);
     const merged: Entry[] = [...initial.pages];
     for (const entry of manifestPages) {
-      if (!merged.some(existing => existing.url === entry.url)) merged.push(entry);
+      const existing = merged.find(item => item.url === entry.url);
+      if (!existing) merged.push(entry);
+      else if (entry.playerUrl && !existing.playerUrl) existing.playerUrl = entry.playerUrl;
     }
     if (!merged.length && [...failedDocuments.values()].some(status => status === 401 || status === 403)) {
       throw new LanhuAuthError('蓝湖需要登录，会话尚未建立或已过期，请在桌面端「试读 / 登录」中重新登录并确认权限。');
@@ -287,6 +302,7 @@ export async function readLanhuCatalog(context: BrowserContext, source: URL): Pr
 export interface LanhuBatchOptions {
   started?: () => void;
   onPage?: (page: { title: string; url: string; body: string }) => void;
+  shouldAbort?: () => boolean;
   delayRangeMs?: [number, number];
 }
 
@@ -297,9 +313,6 @@ export async function readLanhuPagesBatch(
   optionsOrStarted?: LanhuBatchOptions | (() => void),
 ): Promise<Array<{ title: string; url: string; body: string }>> {
   const options: LanhuBatchOptions = typeof optionsOrStarted === 'function' ? { started: optionsOrStarted } : (optionsOrStarted ?? {});
-  if (targets.length > MAX_LANHU_BATCH_PAGES) {
-    throw new Error(`为避免触发蓝湖风控，单次最多批量拉取 ${MAX_LANHU_BATCH_PAGES} 个页面，请按模块分批勾选。`);
-  }
   const [minDelay, maxDelay] = options.delayRangeMs ?? [1200, 2200];
   return withLanhuSession(context, source, async ({ failedDocuments, getBackoff }) => {
     const page = await context.newPage();
@@ -307,7 +320,7 @@ export async function readLanhuPagesBatch(
     options.started?.();
     const results: Array<{ title: string; url: string; body: string }> = [];
     for (let i = 0; i < targets.length; i++) {
-      if (getBackoff()) break;
+      if (getBackoff() || options.shouldAbort?.()) break;
       const entry = targets[i];
       const target = safePage(entry.url, source.href, source);
       if (!target) continue;
@@ -322,11 +335,12 @@ export async function readLanhuPagesBatch(
       const item = { title: entry.title, url: target.href, body };
       results.push(item);
       options.onPage?.(item);
-      if (i + 1 < targets.length && !getBackoff()) {
+      if (i + 1 < targets.length && !getBackoff() && !options.shouldAbort?.()) {
         const span = Math.max(0, maxDelay - minDelay);
         const jitterDelay = minDelay + Math.floor(Math.random() * (span + 1));
-        const cooldownPause = (i + 1) % 8 === 0 && maxDelay > 0 ? 3000 : 0;
-        const waitMs = jitterDelay + cooldownPause;
+        const burstPause = (i + 1) % 8 === 0 && maxDelay > 0 ? 3000 : 0;
+        const batchPause = (i + 1) % 30 === 0 && maxDelay > 0 ? 8000 : 0;
+        const waitMs = jitterDelay + burstPause + batchPause;
         if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
       }
     }
