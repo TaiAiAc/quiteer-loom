@@ -67,7 +67,7 @@ export async function manageLanhuCatalog(
   workspace: ShadowWorkspace,
   params: {
     alias: string;
-    action: 'get' | 'sync' | 'select' | 'pull' | 'enqueue' | 'cancel' | 'page';
+    action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'cancel' | 'page';
     selectedUrls?: string[];
     pageUrl?: string;
   },
@@ -114,15 +114,15 @@ export async function manageLanhuCatalog(
     );
     return fetched.map(item => ({ ...item, at: Date.now() }));
   };
-  if (params.action === 'enqueue') {
-    const res = enqueueLanhuSelectedPages(workspace.paths.rootDir, source.url, params.selectedUrls ?? [], runBatch);
+  if (params.action === 'enqueue' || params.action === 'enqueue-refresh') {
+    const res = enqueueLanhuSelectedPages(workspace.paths.rootDir, source.url, params.selectedUrls ?? [], runBatch, { skipCached: !['refresh', 'enqueue-refresh'].includes(params.action) });
     return {
       ...res,
       compactText: res.message || `已加入串行队列（${res.queue.total} 页），将自动控频逐页拉取…`,
     };
   }
-  if (params.action === 'pull') {
-    const result = await pullLanhuSelectedPages(workspace.paths.rootDir, source.url, params.selectedUrls ?? [], runBatch);
+  if (params.action === 'pull' || params.action === 'refresh') {
+    const result = await pullLanhuSelectedPages(workspace.paths.rootDir, source.url, params.selectedUrls ?? [], runBatch, { skipCached: !['refresh', 'enqueue-refresh'].includes(params.action) });
     return {
       ...result,
       compactText: result.message || `已拉取并保存 ${result.pulledCount} 个页面。`,

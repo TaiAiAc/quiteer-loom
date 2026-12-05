@@ -671,6 +671,9 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
       started();
       return targets.map(p => ({ ...p, at: Date.now(), body: '' }));
     }, { skipCached: false }), /未提取到正文/);
+  assert.ok(getLanhuCatalogState(projectDir, url).nextPullAt > Date.now());
+  const blockedRefresh = await pullLanhuSelectedPages(projectDir, url, updatedSel.catalog.selectedUrls, noFetch, { skipCached: false });
+  assert.match(blockedRefresh.message!, /冷却/);
   assert.match(readLanhuCachedPage(projectDir, url, updatedSel.catalog.selectedUrls[0])!.body, /@所有人/);
   clearLanhuCooldown(url);
   const mixed = await pullLanhuSelectedPages(projectDir, url, updatedSel.catalog.selectedUrls,

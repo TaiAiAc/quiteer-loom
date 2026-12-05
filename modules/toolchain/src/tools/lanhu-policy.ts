@@ -362,7 +362,6 @@ async function fetchSelectedPages(
       if (!persistedUrls.has(page.url)) persistPage(page);
     }
     if (!persistedUrls.size) {
-      if (marked) fs.rmSync(scope, { force: true });
       throw new Error('所选页面未提取到正文，已有快照已保留。');
     }
     finishSelection();
@@ -408,6 +407,7 @@ export async function pullLanhuSelectedPages(
 
 export function enqueueLanhuSelectedPages(
   projectDir: string, address: string, selectedUrls: string[], fetchBatch: LanhuBatchFetcher,
+  options: { skipCached?: boolean } = {},
 ): { catalog: LanhuCatalogState; queue: LanhuQueueState; nextPullAt: number; message?: string } {
   const key = sourceCatalogDir(projectDir, address);
   const current = getLanhuCatalogState(projectDir, address);
@@ -419,7 +419,7 @@ export function enqueueLanhuSelectedPages(
     };
   }
   const selected = selectedPages(current.catalog, selectedUrls);
-  const targets = selected.filter(page => page.syncedAt === undefined);
+  const targets = options.skipCached === false ? selected : selected.filter(page => page.syncedAt === undefined);
   const queue: LanhuQueueState = {
     running: targets.length > 0, cancelled: false, total: targets.length,
     completed: 0, skipped: selected.length - targets.length, startedAt: Date.now(),
