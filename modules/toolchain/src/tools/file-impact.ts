@@ -1,7 +1,9 @@
+import { createRequire } from 'node:module';
+import type * as TS from 'typescript';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '.vue']);
+const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.cjs', '.js', '.jsx', '.mjs', '.vue']);
 const SKIP_DIRS = new Set([
   'node_modules',
   '.git',
@@ -13,8 +15,7 @@ const SKIP_DIRS = new Set([
   '.cache',
 ]);
 
-const IMPORT_RE =
-  /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+const require = createRequire(import.meta.url);
 const EXPORT_SYMBOL_RE =
   /export\s+(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
 
@@ -25,99 +26,6 @@ export interface FileImpactResult {
   unresolvedAliases?: string[];
   incomplete?: boolean;
   compactText: string;
-}
-
-interface TsPathMapping {
-  baseDir: string;
-  paths: Array<{ pattern: string; targets: string[] }>;
-}
-
-function stripJsonc(raw: string): string {
-  let out = '';
-  let inStr = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    const next = raw[i + 1];
-    if (inStr) {
-      out += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inStr = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inStr = true;
-      out += ch;
-    } else if (ch === '/' && next === '/') {
-      while (i < raw.length && raw[i] !== '\n') i += 1;
-      out += '\n';
-    } else if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i += 1;
-      i += 1;
-    } else {
-      out += ch;
-    }
-  }
-  return out.replace(/,\s*([}\]])/g, '$1');
-}
-
-function readTsconfigPathsFile(configPath: string, depth = 0): TsPathMapping | null {
-  if (depth > 3 || !fs.existsSync(configPath)) return null;
-  let parsed: { extends?: string; compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> } };
-  try {
-    parsed = JSON.parse(stripJsonc(fs.readFileSync(configPath, 'utf8')));
-  } catch {
-    return null;
-  }
-
-  const configDir = path.dirname(configPath);
-  let mergedBase = configDir;
-  const mergedPaths = new Map<string, string[]>();
-
-  if (typeof parsed.extends === 'string' && parsed.extends.startsWith('.')) {
-    const extBase = path.resolve(configDir, parsed.extends);
-    const extPath = fs.existsSync(extBase) ? extBase : `${extBase}.json`;
-    const parent = readTsconfigPathsFile(extPath, depth + 1);
-    if (parent) {
-      mergedBase = parent.baseDir;
-      for (const p of parent.paths) mergedPaths.set(p.pattern, p.targets);
-    }
-  }
-
-  const opts = parsed.compilerOptions;
-  if (opts?.baseUrl) {
-    mergedBase = path.resolve(configDir, opts.baseUrl);
-  }
-  if (opts?.paths && typeof opts.paths === 'object') {
-    for (const [pattern, targets] of Object.entries(opts.paths)) {
-      if (Array.isArray(targets)) {
-        mergedPaths.set(
-          pattern,
-          targets.filter((t): t is string => typeof t === 'string'),
-        );
-      }
-    }
-  }
-
-  return {
-    baseDir: mergedBase,
-    paths: Array.from(mergedPaths.entries()).map(([pattern, targets]) => ({ pattern, targets })),
-  };
-}
-
-function loadProjectPathMappings(projectRoot: string): TsPathMapping[] {
-  const out: TsPathMapping[] = [];
-  for (const name of ['tsconfig.app.json', 'tsconfig.json', 'jsconfig.json']) {
-    const m = readTsconfigPathsFile(path.join(projectRoot, name));
-    if (m && m.paths.length > 0) out.push(m);
-  }
-  return out;
 }
 
 function walkSourceFiles(rootDir: string): string[] {
@@ -148,42 +56,6 @@ function normalizePosix(projectRoot: string, absPath: string): string {
   return path.relative(projectRoot, absPath).split(path.sep).join('/');
 }
 
-function stripExt(p: string): string {
-  return p.replace(/\.(?:tsx?|mts|jsx?|mjs|vue)$/, '').replace(/\/index$/, '');
-}
-
-function matchTsPathCandidates(mappings: TsPathMapping[], specifier: string): string[] {
-  const candidates: string[] = [];
-  for (const mapping of mappings) {
-    for (const { pattern, targets } of mapping.paths) {
-      const starIdx = pattern.indexOf('*');
-      if (starIdx === -1) {
-        if (specifier === pattern) {
-          for (const t of targets) candidates.push(path.resolve(mapping.baseDir, t));
-        }
-      } else {
-        const prefix = pattern.slice(0, starIdx);
-        const suffix = pattern.slice(starIdx + 1);
-        if (specifier.startsWith(prefix) && specifier.endsWith(suffix)) {
-          const matched = specifier.slice(prefix.length, specifier.length - suffix.length);
-          for (const t of targets) {
-            candidates.push(path.resolve(mapping.baseDir, t.replace('*', matched)));
-          }
-        }
-      }
-    }
-  }
-  return candidates;
-}
-
-function normalizeTsCandidate(baseAbs: string): string {
-  if (baseAbs.endsWith('.js')) {
-    const tsCandidate = baseAbs.slice(0, -3) + '.ts';
-    if (fs.existsSync(tsCandidate)) return tsCandidate;
-  }
-  return baseAbs;
-}
-
 function isLikelyExternalPackage(projectRoot: string, specifier: string): boolean {
   if (specifier.startsWith('node:')) return true;
   if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('~/') || specifier.startsWith('#')) {
@@ -200,32 +72,76 @@ function isLikelyExternalPackage(projectRoot: string, specifier: string): boolea
   return false;
 }
 
-function resolveImportCandidates(
-  projectRoot: string,
-  fromFileAbs: string,
-  specifier: string,
-  mappings: TsPathMapping[],
-): { candidates: string[]; unresolvedAlias?: string } {
-  if (specifier.startsWith('.')) {
-    return { candidates: [normalizeTsCandidate(path.resolve(path.dirname(fromFileAbs), specifier))] };
+function collectImports(ts: typeof TS, file: string, text: string): string[] {
+  const imports: string[] = [];
+  function scan(script: string, kind?: TS.ScriptKind) {
+    const ast = ts.createSourceFile(file, script, ts.ScriptTarget.Latest, false, kind);
+    function visit(node: TS.Node) {
+      let literal: TS.Node | undefined;
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) literal = node.moduleSpecifier;
+      else if (ts.isExternalModuleReference(node)) literal = node.expression;
+      else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) literal = node.arguments[0];
+      if (literal && ts.isStringLiteralLike(literal)) imports.push(literal.text);
+      ts.forEachChild(node, visit);
+    }
+    visit(ast);
   }
+  if (file.endsWith('.vue')) {
+    const { parse } = require('@vue/compiler-sfc') as typeof import('@vue/compiler-sfc');
+    const { descriptor } = parse(text, { filename: file });
+    for (const block of [descriptor.script, descriptor.scriptSetup]) {
+      if (!block) continue;
+      if (block.src) imports.push(block.src);
+      scan(block.content, block.lang === 'tsx' || block.lang === 'jsx' ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    }
+  } else scan(text);
+  return imports;
+}
 
-  const tsMatched = matchTsPathCandidates(mappings, specifier);
-  if (tsMatched.length > 0) {
-    return { candidates: tsMatched.map(normalizeTsCandidate) };
+function projectResolver(root: string, ts: typeof TS, warnings: Set<string>) {
+  const cache = new Map<string, TS.CompilerOptions>();
+  const resolutions = new Map<TS.CompilerOptions, TS.ModuleResolutionCache>();
+  const host: TS.ModuleResolutionHost = {
+    ...ts.sys,
+    fileExists(file) {
+      return ts.sys.fileExists(file) || (file.endsWith('.d.vue.ts') && ts.sys.fileExists(file.slice(0, -9) + '.vue'));
+    },
+  };
+  function optionsFor(dir: string): TS.CompilerOptions {
+    const cached = cache.get(dir);
+    if (cached) return cached;
+    const config = ['tsconfig.app.json', 'tsconfig.json', 'jsconfig.json'].map(name => path.join(dir, name)).find(ts.sys.fileExists);
+    let options: TS.CompilerOptions;
+    if (config) {
+      const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, {
+        ...ts.sys, readDirectory: () => [], onUnRecoverableConfigFileDiagnostic: () => warnings.add(config),
+      });
+      if (parsed?.errors.some(error => error.code !== 18003 && error.code !== 18002)) warnings.add(config);
+      options = parsed?.options ?? {};
+    } else options = dir === root ? {} : optionsFor(path.dirname(dir));
+    cache.set(dir, options);
+    return options;
   }
-
-  if (specifier.startsWith('@/')) {
-    return { candidates: [normalizeTsCandidate(path.resolve(projectRoot, 'src', specifier.slice(2)))] };
-  }
-  if (specifier.startsWith('~/')) {
-    return { candidates: [normalizeTsCandidate(path.resolve(projectRoot, 'src', specifier.slice(2)))] };
-  }
-
-  if (!isLikelyExternalPackage(projectRoot, specifier)) {
-    return { candidates: [], unresolvedAlias: specifier };
-  }
-  return { candidates: [] };
+  return (file: string, spec: string) => {
+    const options = optionsFor(path.dirname(file));
+    let lookup = resolutions.get(options);
+    if (!lookup) {
+      lookup = ts.createModuleResolutionCache(root, name => ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase(), options);
+      resolutions.set(options, lookup);
+    }
+    const resolve = (name: string) => ts.resolveModuleName(name, file, options, host, lookup).resolvedModule?.resolvedFileName;
+    let resolved = resolve(spec);
+    const configured = Object.keys(options.paths ?? {}).some(key => {
+      const star = key.indexOf('*');
+      return star < 0 ? spec === key : spec.startsWith(key.slice(0, star)) && spec.endsWith(key.slice(star + 1));
+    });
+    if (!resolved && !configured && (spec.startsWith('@/') || spec.startsWith('~/'))) {
+      resolved = resolve(path.join(root, 'src', spec.slice(2)));
+    }
+    if (!resolved && (configured || !isLikelyExternalPackage(root, spec))) warnings.add(spec);
+    if (resolved?.endsWith('.d.vue.ts') && !ts.sys.fileExists(resolved)) return resolved.slice(0, -9) + '.vue';
+    return resolved;
+  };
 }
 
 /**
@@ -239,9 +155,6 @@ export function analyzeFileImpact(projectRoot: string, targetFile: string): File
     ? path.resolve(targetFile)
     : path.resolve(absRoot, targetFile);
   const relTarget = normalizePosix(absRoot, absTarget);
-  const targetStem = stripExt(absTarget.split(path.sep).join('/'));
-  const mappings = loadProjectPathMappings(absRoot);
-
   const exportsSet = new Set<string>();
   if (fs.existsSync(absTarget)) {
     const content = fs.readFileSync(absTarget, 'utf8');
@@ -258,6 +171,8 @@ export function analyzeFileImpact(projectRoot: string, targetFile: string): File
   const importers: string[] = [];
   const unresolvedSet = new Set<string>();
 
+  const ts = require('typescript') as typeof TS;
+  const resolve = projectResolver(absRoot, ts, unresolvedSet);
   for (const fileAbs of walkSourceFiles(absRoot)) {
     if (path.resolve(fileAbs) === absTarget) continue;
     let content: string;
@@ -267,25 +182,11 @@ export function analyzeFileImpact(projectRoot: string, targetFile: string): File
       continue;
     }
 
-    IMPORT_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
+    if (!/\b(?:import|export)\b/.test(content)) continue;
     let matched = false;
-    while ((m = IMPORT_RE.exec(content)) !== null) {
-      const spec = m[1] ?? m[2];
-      if (!spec) continue;
-      const { candidates, unresolvedAlias } = resolveImportCandidates(absRoot, fileAbs, spec, mappings);
-      if (unresolvedAlias) {
-        unresolvedSet.add(unresolvedAlias);
-        continue;
-      }
-      if (matched) continue;
-      for (const resolved of candidates) {
-        const resolvedStem = stripExt(resolved.split(path.sep).join('/'));
-        if (resolved === absTarget || resolvedStem === targetStem) {
-          matched = true;
-          break;
-        }
-      }
+    for (const spec of collectImports(ts, fileAbs, content)) {
+      const resolved = resolve(fileAbs, spec);
+      if (resolved && path.resolve(resolved) === absTarget) matched = true;
     }
     if (matched) {
       importers.push(normalizePosix(absRoot, fileAbs));
@@ -304,7 +205,7 @@ export function analyzeFileImpact(projectRoot: string, targetFile: string): File
   ];
   if (incomplete) {
     lines.push(
-      `Warning: impact may be incomplete — unresolved project aliases (${unresolvedAliases.length}): ${unresolvedAliases.slice(0, 8).join(', ')}`,
+      `Warning: impact may be incomplete — unresolved imports or configs (${unresolvedAliases.length}): ${unresolvedAliases.slice(0, 8).join(', ')}`,
     );
   }
 

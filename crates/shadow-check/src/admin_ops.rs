@@ -727,7 +727,7 @@ pub fn run_list_snapshots(project_root: &str) -> Result<(), String> {
             "-C",
             project_root,
             "for-each-ref",
-            "--sort=-committerdate",
+            "--sort=-version:refname",
             "--format=%(objectname:short)  %(refname:short)",
             "refs/quiteer-snapshots",
         ])

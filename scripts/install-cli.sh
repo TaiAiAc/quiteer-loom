@@ -36,6 +36,11 @@ case "$OS-$ARCH" in
     ;;
 esac
 
+if [ -d "$INSTALL_DIR/shadow-check" ]; then
+  echo "安装失败：目标路径已是目录，请检查 $INSTALL_DIR/shadow-check" >&2
+  exit 1
+fi
+
 URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
 TMP_DIR="$(mktemp -d)"
 stage=''

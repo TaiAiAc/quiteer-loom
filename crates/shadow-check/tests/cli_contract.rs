@@ -122,3 +122,29 @@ fn version_help_offline_and_removed_commands_work_without_a_daemon() {
     assert_eq!(fs::read_dir(&host).unwrap().count(), 1);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn snapshot_list_orders_by_capture_time_even_when_newer_ref_points_at_older_commit() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |date: &str, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(repo.path())
+            .env("GIT_AUTHOR_NAME", "QA").env("GIT_COMMITTER_NAME", "QA")
+            .env("GIT_AUTHOR_EMAIL", "qa@example.invalid").env("GIT_COMMITTER_EMAIL", "qa@example.invalid")
+            .env("GIT_AUTHOR_DATE", date).env("GIT_COMMITTER_DATE", date)
+            .args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    let old = "2001-01-01T00:00:00Z";
+    let recent = "2025-01-01T00:00:00Z";
+    git(old, &["init"]);
+    git(old, &["commit", "--allow-empty", "-m", "old head"]);
+    git(recent, &["commit", "--allow-empty", "-m", "newer object"]);
+    git(recent, &["update-ref", "refs/quiteer-snapshots/100-first", "HEAD"]);
+    git(recent, &["update-ref", "refs/quiteer-snapshots/101-second", "HEAD~1"]);
+    let listed = Command::new(env!("CARGO_BIN_EXE_shadow-check"))
+        .args(["snapshot", "list"]).current_dir(repo.path()).output().unwrap();
+    assert!(listed.status.success());
+    let text = String::from_utf8(listed.stdout).unwrap();
+    assert!(text.find("101-second").unwrap() < text.find("100-first").unwrap());
+}

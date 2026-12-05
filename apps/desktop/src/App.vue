@@ -903,13 +903,17 @@ const feishuSession = ref<FeishuSessionState>({ loggedIn: false });
 
 const fileLocks = ref<FileLockEntry[]>([]);
 const branchOverlaps = ref<BranchOverlapEntry[]>([]);
+const overlapWarnings = ref<string[]>([]);
 async function refreshShieldState(): Promise<void> {
+  const project = projectRoot.value;
   const [locks, overlaps] = await Promise.all([
     queryFileLocks(projectRoot.value),
     queryBranchOverlaps(projectRoot.value),
   ]);
+  if (project !== projectRoot.value) return;
   fileLocks.value = locks;
-  branchOverlaps.value = overlaps;
+  branchOverlaps.value = overlaps.files;
+  overlapWarnings.value = overlaps.warnings;
 }
 function handleForceUnlock(file?: string, all = false): void {
   requestConfirm({
@@ -1625,7 +1629,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
 
       <!-- 0. AI 托管驾驶舱详情页 -->
       <CockpitPanel v-else-if="activeTab === 'cockpit'" :telemetry="telemetry" :project-root="projectRoot"
-        :file-locks="fileLocks" :branch-overlaps="branchOverlaps"
+        :file-locks="fileLocks" :branch-overlaps="branchOverlaps" :overlap-warnings="overlapWarnings"
         @refresh-activity="pollLiveCockpit" @refresh-locks="refreshShieldState" @unlock="handleForceUnlock"
       />
 

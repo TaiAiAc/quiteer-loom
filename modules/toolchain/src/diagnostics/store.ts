@@ -1,3 +1,4 @@
+import { resolveCanonicalPath } from '../workspace/shadow-workspace.js';
 import path from 'node:path';
 import type {
   DiagnosticQueryOptions,
@@ -32,7 +33,7 @@ export class DiagnosticsStore {
   private readonly buckets = new Map<DiagnosticSource, Map<string, UnifiedDiagnostic[]>>();
 
   constructor(projectRoot: string) {
-    this.projectRoot = path.resolve(projectRoot);
+    this.projectRoot = resolveCanonicalPath(projectRoot);
   }
 
   /**
@@ -185,7 +186,7 @@ export class DiagnosticsStore {
     const abs = path.isAbsolute(filePath)
       ? path.resolve(filePath)
       : path.resolve(this.projectRoot, filePath);
-    const rel = path.relative(this.projectRoot, abs);
+    const rel = path.relative(this.projectRoot, resolveCanonicalPath(abs));
     return rel.split(path.sep).join('/');
   }
 

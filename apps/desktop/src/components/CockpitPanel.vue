@@ -6,7 +6,7 @@ import ActivityFeed from './ActivityFeed.vue';
 import AgentUsage from './AgentUsage.vue';
 import DiagnosticTrend from './DiagnosticTrend.vue';
 
-defineProps<{ projectRoot: string; telemetry: TelemetrySnapshot | null; fileLocks: FileLockEntry[]; branchOverlaps: BranchOverlapEntry[] }>();
+defineProps<{ projectRoot: string; telemetry: TelemetrySnapshot | null; fileLocks: FileLockEntry[]; branchOverlaps: BranchOverlapEntry[]; overlapWarnings: string[] }>();
 const emit = defineEmits<{ refreshActivity: []; refreshLocks: []; unlock: [file?: string, all?: boolean] }>();
 </script>
 
@@ -60,10 +60,11 @@ const emit = defineEmits<{ refreshActivity: []; refreshLocks: []; unlock: [file?
       </SList>
     </SCard>
 
-    <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }" v-if="branchOverlaps.length > 0">
+    <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }" v-if="branchOverlaps.length || overlapWarnings.length">
       <template #header>
         <h2 class="panel-title">分支间重叠文件 ({{ branchOverlaps.length }})</h2>
       </template>
+      <SAlert v-if="overlapWarnings.length" title="重叠扫描不完整" :description="overlapWarnings.join('；')" color="warning" />
       <SList size="sm" class="record-list">
         <SListItem v-for="ov in branchOverlaps" :key="ov.file">
           <div class="record-row">

@@ -165,13 +165,25 @@ function publicEntry(entry) {
     restorable: Boolean((entry.changes?.length && (status === 'success' || status === 'interrupted')) ||
       (entry.archive && status === 'success') || (entry.remote?.undo && status === 'success' && !entry.restoring && !entry.restoreUncertain && !entry.restoredAt)) };
 }
-export function listHistory(ctx, filter = {}) {
+export function listHistory(ctx, filter = {}, unreadable) {
   const dir = historyDirectory(ctx);
   if (!fs.existsSync(dir)) return [];
   const needle = String(filter.search || '').trim().toLowerCase();
   const aliases = { snapshot: '快照', todo: '待办', workspace: '工作区', daemon: '守护进程', lock: '锁' };
   return fs.readdirSync(dir).filter(name => name.endsWith('.json')).flatMap(name => {
-    const entry = readJson(path.join(dir, name), null);
+    let entry;
+    try {
+      entry = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      if (entry?.id !== name.slice(0, -5) || typeof entry.action !== 'string' ||
+          [entry.target, entry.caller, entry.project].some(value => value != null && typeof value !== 'string')) {
+        throw new Error('历史记录格式异常：' + name);
+      }
+    } catch (err) {
+      if (err.code === 'ENOENT') return [];
+      if (!unreadable) throw err;
+      unreadable.push(name);
+      return [];
+    }
     if (!entry || (filter.project && entry.project !== filter.project)) return [];
     const row = publicEntry(entry);
     if (filter.status && filter.status !== row.status) return [];
