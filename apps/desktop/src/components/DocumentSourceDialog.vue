@@ -186,6 +186,7 @@ const selectedPages = computed<LanhuCatalogPage[]>(() =>
     .filter((p): p is LanhuCatalogPage => Boolean(p)),
 );
 
+const selectionCooldown = computed(() => selectedPages.value.some(page => page.syncedAt === undefined) ? remaining.value : 0);
 const selectedTreeItems = computed(() => buildLanhuTree(selectedPages.value, selectedFilter.value));
 const selectedExpandedKeys = useExpandedFolders(selectedTreeItems, selectedFilter);
 
@@ -675,8 +676,8 @@ onMounted(async () => {
               查看预览
             </SButton>
             <SButton v-if="queue?.running" size="sm" variant="outline" @click="cancelQueue">停止队列 ({{ queue.completed }}/{{ queue.total }})</SButton>
-            <SButton v-else size="sm" color="primary" :disabled="busy || selectedPages.length === 0 || remaining > 0" @click="pullSelected">
-              {{ remaining ? `${remaining} 分钟后可拉取` : `下一步：拉取所选 (${selectedPages.length})` }}
+            <SButton v-else size="sm" color="primary" :disabled="busy || selectedPages.length === 0 || selectionCooldown > 0" @click="pullSelected">
+              {{ selectionCooldown ? `${selectionCooldown} 分钟后可拉取` : `下一步：拉取所选 (${selectedPages.length})` }}
             </SButton>
           </div>
         </template>

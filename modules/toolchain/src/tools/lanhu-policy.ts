@@ -127,7 +127,7 @@ function enrichCatalogPages(projectDir: string, address: string, pages: LanhuCat
       title: page.title,
       url: page.url,
       ...(page.playerUrl ? { playerUrl: page.playerUrl } : {}),
-      ...(cached ? { syncedAt: cached.at, charCount: cached.body.length } : {}),
+      ...(cached?.body?.trim() ? { syncedAt: cached.at, charCount: cached.body.length } : {}),
     };
   });
 }
@@ -284,11 +284,15 @@ export async function pullLanhuSelectedPages(
     .map(p => ({ title: p.title, url: p.url }));
   if (!allTargets.length) throw new Error('请至少勾选一个要拉取的原型页面。');
 
-  const unsynced = options.skipCached === false
+  const targets = options.skipCached === false
     ? allTargets
     : allTargets.filter(t => !readLanhuCachedPage(projectDir, address, t.url)?.body?.trim());
-  const targets = unsynced.length > 0 ? unsynced : allTargets;
+
   const skippedCount = allTargets.length - targets.length;
+  if (!targets.length) {
+    const saved = updateLanhuSelection(projectDir, address, allTargets.map(page => page.url));
+    return { ...saved, pulledCount: 0, skippedCount, message: `所选 ${skippedCount} 页均有缓存，已跳过拉取。` };
+  }
   if (options.queueState) {
     options.queueState.total = targets.length;
     options.queueState.skipped = skippedCount;
@@ -318,7 +322,7 @@ export async function pullLanhuSelectedPages(
   // Historically a successful pull also saves the requested selection. Commit it only if
   // an editor has not saved a newer one (even if they explicitly re-selected the same URLs).
   const finishSelection = () => {
-    const requested = targets.map(page => page.url);
+    const requested = allTargets.map(page => page.url);
     if (JSON.stringify(requested) === JSON.stringify(existing.selectedUrls)) return;
     try {
       editCatalog(projectDir, address, current => {
@@ -412,6 +416,13 @@ export function enqueueLanhuSelectedPages(
     startedAt: Date.now(),
   };
   activeQueues.set(key, queue);
+
+  if (allTargets.every(page => page.syncedAt !== undefined)) {
+    queue.running = false;
+    queue.total = 0;
+    queue.skipped = allTargets.length;
+    return { ...savedSel, queue, message: `所选 ${queue.skipped} 页均有缓存，已跳过拉取。` };
+  }
 
   void pullLanhuSelectedPages(projectDir, address, selectedUrls, fetchBatch, { queueState: queue })
     .then(res => {

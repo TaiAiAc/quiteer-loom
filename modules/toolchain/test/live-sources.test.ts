@@ -656,12 +656,21 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
   assert.match(localAnswer.compactText, /支持发起群接龙/);
   assert.match(localAnswer.compactText, /已同步 2 页/);
 
+  const noFetch = async () => { throw new Error('cached pages must not be fetched'); };
+  const cachedOnly = await pullLanhuSelectedPages(projectDir, url, updatedSel.catalog.selectedUrls, noFetch);
+  assert.equal(cachedOnly.skippedCount, 2);
+  assert.equal(cachedOnly.pulledCount, 0);
+  assert.equal(cachedOnly.nextPullAt, pulled.nextPullAt);
+  const { enqueueLanhuSelectedPages: enqueueCached } = await import('../src/tools/lanhu-policy.js');
+  const cachedQueue = enqueueCached(projectDir, url, updatedSel.catalog.selectedUrls, noFetch);
+  assert.equal(cachedQueue.queue.running, false);
+  assert.equal(cachedQueue.queue.skipped, 2);
   clearLanhuCooldown(url);
   await assert.rejects(pullLanhuSelectedPages(projectDir, url, updatedSel.catalog.selectedUrls,
     async (targets, started) => {
       started();
       return targets.map(p => ({ ...p, at: Date.now(), body: '' }));
-    }), /未提取到正文/);
+    }, { skipCached: false }), /未提取到正文/);
   assert.match(readLanhuCachedPage(projectDir, url, updatedSel.catalog.selectedUrls[0])!.body, /@所有人/);
   clearLanhuCooldown(url);
   const mixed = await pullLanhuSelectedPages(projectDir, url, updatedSel.catalog.selectedUrls,
@@ -670,7 +679,7 @@ test('Lanhu catalog saves directory, tracks selected pages, pulls per-page cache
       const pages = targets.map((p, i) => ({ ...p, at: Date.now(), body: i ? '新正文' : '' }));
       pages.forEach(onPage);
       return pages;
-    });
+    }, { skipCached: false });
   assert.equal(mixed.pulledCount, 1);
   assert.match(mixed.message!, /1 页未提取/);
   assert.match(readLanhuCachedPage(projectDir, url, updatedSel.catalog.selectedUrls[0])!.body, /@所有人/);
