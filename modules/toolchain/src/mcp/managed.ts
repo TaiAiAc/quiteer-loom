@@ -9,7 +9,7 @@ import { createShadowMcpServer, mcpCaller } from './server.js';
 import { activeHarnessProject, harnessStateFile, readHarnessState } from '../cli/harness-state.js';
 import { liveSourceRule } from '../tools/source-awareness.js';
 
-const server = new Server({ name: 'quiteer-loom', version: '0.3.5' }, {
+const server = new Server({ name: 'quiteer-loom', version: '0.3.6' }, {
   capabilities: { tools: { listChanged: true }, prompts: { listChanged: true } }, instructions: liveSourceRule,
 });
 // Some clients start stdio servers in their own installation directory. When they
