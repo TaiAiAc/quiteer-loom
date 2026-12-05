@@ -12,6 +12,9 @@ pub fn codex_toml(old: &str, generated: &str) -> Result<String, String> {
         .as_table_like_mut().ok_or("mcp_servers 应为表")?;
     let server = servers.entry("shadow-toolchain").or_insert(Item::Table(Table::new()))
         .as_table_like_mut().ok_or("shadow-toolchain 应为表")?;
+    if ["url", "http_headers", "env_http_headers", "bearer_token_env_var"].iter().any(|key| server.contains_key(key)) {
+        return Err("同名 shadow-toolchain 已配置为 HTTP MCP。请先重命名或移除该绑定，再接入本地 stdio。".into());
+    }
     for key in ["command", "args"] {
         server.insert(key, desired["mcp_servers"]["shadow-toolchain"][key].clone());
     }
