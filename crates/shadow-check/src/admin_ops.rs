@@ -822,7 +822,7 @@ mod tests {
         assert!(rules.starts_with("my rules\n"));
         assert_eq!(rules.matches("<!-- quiteer-loom:begin -->").count(), 1);
         let denied = [alternate.join("AGENTS.md"), host.join("rules.md")];
-        assert!(sync_rule_files(host.to_str().unwrap(), &denied).is_err());
+        assert!(plan_rule_files(host.to_str().unwrap(), &denied).is_err());
         assert!(!host.join("rules.md").exists());
         let canonical = shadow_core::workspace::resolve_canonical_path(&host);
         assert!(String::from_utf8_lossy(&active_config).contains(&escape_json_string(&canonical)));
