@@ -525,7 +525,7 @@ export class ShadowToolchainDaemon {
       return manageDocumentLogin(this.workspace, alias, action);
     });
     this.ipcServer.register('lanhu_catalog', async raw => {
-      const params = raw as { alias: string; action: 'get' | 'sync' | 'select' | 'pull' | 'enqueue' | 'cancel' | 'page'; selectedUrls?: string[]; pageUrl?: string };
+      const params = raw as { alias: string; action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'cancel' | 'page'; selectedUrls?: string[]; pageUrl?: string };
       return manageLanhuCatalog(this.workspace, params);
     });
 

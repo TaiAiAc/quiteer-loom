@@ -342,13 +342,13 @@ async function loadCatalog(syncNow = false) {
   }
 }
 
-async function pullSelected() {
+async function pullSelected(refresh = false) {
   if (busy.value || queue.value?.running || selectedPages.value.length === 0) return;
   busy.value = true;
   error.value = '';
   const urls = selectedPages.value.map(p => p.url);
   try {
-    const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'enqueue', { selectedUrls: urls });
+    const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, refresh ? 'enqueue-refresh' : 'enqueue', { selectedUrls: urls });
     if (res.catalog) {
       catalog.value = res.catalog;
       selectedUrls.value = [...res.catalog.selectedUrls];
@@ -675,8 +675,12 @@ onMounted(async () => {
             <SButton v-if="syncedTotal > 0" variant="outline" size="sm" :disabled="busy" @click="activeStep = 'preview'; if (!activePreviewUrl && syncedPages[0]) previewCachedPage(syncedPages[0])">
               查看预览
             </SButton>
+            <SButton v-if="!queue?.running && selectedPages.some(page => page.syncedAt !== undefined)" variant="outline" size="sm"
+              :disabled="busy || remaining > 0" @click="pullSelected(true)">
+              {{ remaining ? `刷新所选（${remaining} 分钟后）` : '刷新所选页面' }}
+            </SButton>
             <SButton v-if="queue?.running" size="sm" variant="outline" @click="cancelQueue">停止队列 ({{ queue.completed }}/{{ queue.total }})</SButton>
-            <SButton v-else size="sm" color="primary" :disabled="busy || selectedPages.length === 0 || selectionCooldown > 0" @click="pullSelected">
+            <SButton v-else size="sm" color="primary" :disabled="busy || selectedPages.length === 0 || selectionCooldown > 0" @click="pullSelected()">
               {{ selectionCooldown ? `${selectionCooldown} 分钟后可拉取` : `下一步：拉取所选 (${selectedPages.length})` }}
             </SButton>
           </div>

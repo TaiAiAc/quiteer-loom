@@ -872,7 +872,7 @@ export interface LanhuQueueState {
 export async function manageLanhuCatalog(
   projectRoot: string,
   alias: string,
-  action: 'get' | 'sync' | 'select' | 'pull' | 'enqueue' | 'cancel' | 'page',
+  action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'cancel' | 'page',
   opts?: { selectedUrls?: string[]; pageUrl?: string },
 ): Promise<{
   catalog?: LanhuCatalogState | null;
