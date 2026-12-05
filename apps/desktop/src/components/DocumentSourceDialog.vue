@@ -1,14 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue';
 import {
   SAlert,
   SButton,
   SCheckbox,
   SDialog,
-  SEmpty,
   SInput,
-  SList,
-  SListItem,
   SSegment,
   SSplitterGroup,
   SSplitterPanel,
@@ -23,8 +20,10 @@ import {
   openWorkspaceSourceLink,
   type LanhuCatalogPage,
   type LanhuCatalogState,
+  type LanhuQueueState,
   type WorkspaceSourceItem,
 } from '../composables/useShadowBridge';
+import DesktopPaneEmpty from './DesktopPaneEmpty.vue';
 
 const props = defineProps<{ projectRoot: string; source: WorkspaceSourceItem }>();
 const emit = defineEmits<{
@@ -39,10 +38,12 @@ const loginStatus = ref('');
 const busy = ref(false);
 const lanhu = computed(() => props.source.kind === 'lanhu');
 const catalog = ref<LanhuCatalogState | null>(null);
+const queue = ref<LanhuQueueState | null>(null);
 const selectedUrls = ref<string[]>([]);
 const expandedKeys = ref<string[]>([]);
 const treeFilter = ref('');
 const selectedFilter = ref('');
+const syncedFilter = ref('');
 const activeStep = ref<'select' | 'preview'>('select');
 const activePreviewUrl = ref('');
 const previewSearch = ref('');
@@ -51,6 +52,7 @@ const now = ref(Date.now());
 const remaining = computed(() => Math.max(0, Math.ceil((nextPullAt.value - now.value) / 60000)));
 let disposed = false;
 let timer: ReturnType<typeof setTimeout>;
+let queuePollTimer: ReturnType<typeof setTimeout>;
 function updateDeadline(value = 0) {
   clearTimeout(timer);
   if (disposed) return;
@@ -58,7 +60,7 @@ function updateDeadline(value = 0) {
   now.value = Date.now();
   if (value > now.value) timer = setTimeout(() => updateDeadline(value), Math.min(60000, value - now.value));
 }
-onUnmounted(() => { disposed = true; clearTimeout(timer); });
+onUnmounted(() => { disposed = true; clearTimeout(timer); clearTimeout(queuePollTimer); });
 
 function isDeprecatedTitle(title: string): boolean {
   return /(?:^|\/\s*)废弃(?:\s*\/|$)/.test(title);
@@ -92,9 +94,8 @@ function collectTreeMeta(nodes: LanhuTreeNode[]): string[] {
   return urls;
 }
 
-const treeItems = computed<LanhuTreeNode[]>(() => {
-  const pages = catalog.value?.pages ?? [];
-  const term = treeFilter.value.trim().toLowerCase();
+function buildLanhuTree(pages: LanhuCatalogPage[], filterText: string): LanhuTreeNode[] {
+  const term = filterText.trim().toLowerCase();
   const rootNodes: LanhuTreeNode[] = [];
   const folderMap = new Map<string, LanhuTreeNode>();
 
@@ -129,25 +130,44 @@ const treeItems = computed<LanhuTreeNode[]>(() => {
   }
   collectTreeMeta(rootNodes);
   return rootNodes;
-});
+}
+
+function collectFolderKeys(nodes: LanhuTreeNode[]): string[] {
+  const allFolders: string[] = [];
+  const walk = (list: LanhuTreeNode[]) => {
+    for (const node of list) {
+      if (node.isFolder) {
+        allFolders.push(node.value);
+        if (node.children) walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return allFolders;
+}
+
+function useExpandedFolders(items: Readonly<Ref<LanhuTreeNode[]>>, filter: Readonly<Ref<string>>) {
+  const collapsedKeys = ref(new Set<string>());
+  const folderKeys = computed(() => collectFolderKeys(items.value));
+  return computed<string[]>({
+    get: () => filter.value.trim()
+      ? folderKeys.value
+      : folderKeys.value.filter(key => !collapsedKeys.value.has(key)),
+    set: value => {
+      if (filter.value.trim()) return;
+      const expanded = new Set(value);
+      for (const key of folderKeys.value) {
+        if (expanded.has(key)) collapsedKeys.value.delete(key);
+        else collapsedKeys.value.add(key);
+      }
+    },
+  });
+}
+
+const treeItems = computed<LanhuTreeNode[]>(() => buildLanhuTree(catalog.value?.pages ?? [], treeFilter.value));
 
 const effectiveExpandedKeys = computed<string[]>({
-  get: () => {
-    if (treeFilter.value.trim()) {
-      const allFolders: string[] = [];
-      const walk = (nodes: LanhuTreeNode[]) => {
-        for (const node of nodes) {
-          if (node.isFolder) {
-            allFolders.push(node.value);
-            if (node.children) walk(node.children);
-          }
-        }
-      };
-      walk(treeItems.value);
-      return allFolders;
-    }
-    return expandedKeys.value;
-  },
+  get: () => (treeFilter.value.trim() ? collectFolderKeys(treeItems.value) : expandedKeys.value),
   set: value => {
     if (!treeFilter.value.trim()) expandedKeys.value = value;
   },
@@ -166,19 +186,9 @@ const selectedPages = computed<LanhuCatalogPage[]>(() =>
     .filter((p): p is LanhuCatalogPage => Boolean(p)),
 );
 
-const filteredSelectedPages = computed(() => {
-  const term = selectedFilter.value.trim().toLowerCase();
-  return selectedPages.value
-    .filter(p => !term || p.title.toLowerCase().includes(term))
-    .map(p => {
-      const parts = p.title.split(' / ').map(s => s.trim()).filter(Boolean);
-      return {
-        ...p,
-        name: parts.length > 1 ? parts[parts.length - 1] : p.title,
-        folderPath: parts.length > 1 ? parts.slice(0, -1).join(' / ') : '',
-      };
-    });
-});
+const selectionCooldown = computed(() => selectedPages.value.some(page => page.syncedAt === undefined) ? remaining.value : 0);
+const selectedTreeItems = computed(() => buildLanhuTree(selectedPages.value, selectedFilter.value));
+const selectedExpandedKeys = useExpandedFolders(selectedTreeItems, selectedFilter);
 
 const selectedUrlSet = computed(() => new Set(selectedUrls.value));
 
@@ -200,11 +210,19 @@ function toggleNodeSelection(node: LanhuTreeNode) {
   }
 }
 
+function toggleFolderKey(target: typeof expandedKeys, filterRef: typeof treeFilter, folderKey: string) {
+  if (filterRef.value.trim()) return;
+  target.value = target.value.includes(folderKey)
+    ? target.value.filter(key => key !== folderKey)
+    : [...target.value, folderKey];
+}
+
 function toggleNodeExpanded(folderKey: string) {
-  if (treeFilter.value.trim()) return;
-  expandedKeys.value = expandedKeys.value.includes(folderKey)
-    ? expandedKeys.value.filter(key => key !== folderKey)
-    : [...expandedKeys.value, folderKey];
+  toggleFolderKey(expandedKeys, treeFilter, folderKey);
+}
+
+function togglePreviewNodeExpanded(folderKey: string) {
+  toggleFolderKey(effectivePreviewExpandedKeys, syncedFilter, folderKey);
 }
 
 const syncedTotal = computed(() => (catalog.value?.pages ?? []).filter(p => Boolean(p.syncedAt)).length);
@@ -221,6 +239,10 @@ const syncedPages = computed(() =>
       };
     }),
 );
+
+const syncedTreeItems = computed<LanhuTreeNode[]>(() => buildLanhuTree(syncedPages.value, syncedFilter.value));
+
+const effectivePreviewExpandedKeys = useExpandedFolders(syncedTreeItems, syncedFilter);
 
 const activePreviewPage = computed(() =>
   syncedPages.value.find(p => p.url === activePreviewUrl.value) ?? null,
@@ -265,6 +287,38 @@ function initExpandedFolders(pages: LanhuCatalogPage[]) {
   expandedKeys.value = [...keys];
 }
 
+function scheduleQueuePoll(autoOpenUrls?: string[]) {
+  clearTimeout(queuePollTimer);
+  if (disposed) return;
+  queuePollTimer = setTimeout(async () => {
+    if (disposed) return;
+    try {
+      const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'get');
+      if (res.catalog) catalog.value = res.catalog;
+      queue.value = res.queue ?? null;
+      updateDeadline(res.nextPullAt);
+      if (res.queue?.running) {
+        status.value = res.compactText;
+        scheduleQueuePoll(autoOpenUrls);
+        return;
+      }
+      if (res.queue?.lastError) {
+        error.value = res.queue.lastError;
+      } else if (res.queue && res.queue.completed > 0) {
+        status.value = `已完成队列拉取，本次同步 ${res.queue.completed} 页${res.queue.skipped ? `（跳过已缓存 ${res.queue.skipped} 页）` : ''}。`;
+        if (autoOpenUrls?.length && res.catalog) {
+          const firstSynced = res.catalog.pages.find(p => autoOpenUrls.includes(p.url) && p.syncedAt);
+          if (firstSynced && activeStep.value === 'select') {
+            await previewCachedPage(firstSynced);
+          }
+        }
+      }
+    } catch (e) {
+      error.value = String(e);
+    }
+  }, 1200);
+}
+
 async function loadCatalog(syncNow = false) {
   if (busy.value) return;
   busy.value = true;
@@ -273,12 +327,14 @@ async function loadCatalog(syncNow = false) {
   try {
     const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, syncNow ? 'sync' : 'get');
     catalog.value = res.catalog ?? null;
+    queue.value = res.queue ?? null;
     if (res.catalog) {
       selectedUrls.value = [...res.catalog.selectedUrls];
       initExpandedFolders(res.catalog.pages);
     }
     updateDeadline(res.nextPullAt);
     status.value = res.compactText;
+    if (res.queue?.running) scheduleQueuePoll();
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -287,33 +343,36 @@ async function loadCatalog(syncNow = false) {
 }
 
 async function pullSelected() {
-  if (busy.value || selectedPages.value.length === 0 || selectedPages.value.length > 30) return;
+  if (busy.value || queue.value?.running || selectedPages.value.length === 0) return;
   busy.value = true;
   error.value = '';
-  const count = selectedPages.value.length;
-  status.value = count > 10
-    ? `正在按低频节流拉取已勾选的 ${count} 个页面（自动控频防风控，请稍候）…`
-    : `正在批量拉取已勾选的 ${count} 个页面…`;
+  const urls = selectedPages.value.map(p => p.url);
   try {
-    const urls = selectedPages.value.map(p => p.url);
-    const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'pull', { selectedUrls: urls });
+    const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'enqueue', { selectedUrls: urls });
     if (res.catalog) {
       catalog.value = res.catalog;
       selectedUrls.value = [...res.catalog.selectedUrls];
     }
+    queue.value = res.queue ?? null;
     updateDeadline(res.nextPullAt);
     status.value = res.compactText;
-    if (res.pulledCount && res.pulledCount > 0 && res.catalog) {
-      const firstSynced = res.catalog.pages.find(p => urls.includes(p.url) && p.syncedAt);
-      if (firstSynced) {
-        activeStep.value = 'preview';
-        await previewCachedPage(firstSynced);
-      }
+    if (res.queue?.running) {
+      scheduleQueuePoll(urls);
     }
   } catch (e) {
     error.value = String(e);
   } finally {
     busy.value = false;
+  }
+}
+
+async function cancelQueue() {
+  try {
+    const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'cancel');
+    queue.value = res.queue ?? null;
+    status.value = res.compactText;
+  } catch (e) {
+    error.value = String(e);
   }
 }
 
@@ -331,9 +390,11 @@ async function previewCachedPage(page: LanhuCatalogPage) {
   }
 }
 
-async function openPreviewPageUrl(url: string) {
+async function openPreviewPageUrl(page: { url: string; playerUrl?: string }) {
   try {
-    await openWorkspaceSourceLink(url);
+    const target = page.playerUrl
+      || (/^https:\/\/axure-file\.lanhuapp\.com\//i.test(page.url) ? props.source.url : page.url);
+    await openWorkspaceSourceLink(target);
   } catch (e) {
     error.value = String(e);
   }
@@ -405,10 +466,16 @@ onMounted(async () => {
       </div>
 
       <SAlert v-if="error" color="destructive" :description="error" role="alert" />
+      <SAlert v-if="lanhu && queue?.running" color="info" variant="soft"
+        :description="`串行队列拉取中（并发 1 · 已完成 ${queue.completed} / ${queue.total} 页${queue.skipped ? `，跳过已同步 ${queue.skipped} 页` : ''}）${queue.currentTitle ? `：${queue.currentTitle}` : ''}`">
+        <template #action>
+          <SButton size="sm" variant="outline" @click="cancelQueue">停止队列</SButton>
+        </template>
+      </SAlert>
 
       <template v-if="lanhu && catalog?.pages.length && activeStep === 'select'">
-        <SAlert v-if="selectedPages.length > 30" color="warning" variant="soft"
-          :description="`为避免触发蓝湖风控，单次最多拉取 30 个页面（当前已选 ${selectedPages.length} 页），请先精简勾选或分批拉取。`" />
+        <SAlert v-if="!queue?.running && selectedPages.length > 20" color="info" variant="soft"
+          :description="`已选 ${selectedPages.length} 页，将自动进入单通道控频队列逐页拉取并跳过已缓存页面；拉取期间可随时预览已同步内容。`" />
 
         <SSplitterGroup direction="horizontal" class="lanhu-transfer">
           <SSplitterPanel :default-size="52" :min-size="35">
@@ -424,9 +491,7 @@ onMounted(async () => {
                 <SInput v-model="treeFilter" size="sm" placeholder="筛选目录或页面…" :control-props="{ 'aria-label': '筛选蓝湖目录' }" clearable />
               </div>
               <div class="lanhu-pane-body">
-                <div v-if="!treeItems.length" class="lanhu-pane-empty">
-                  <SEmpty size="sm" description="没有匹配的目录或页面" />
-                </div>
+                <DesktopPaneEmpty v-if="!treeItems.length" description="没有匹配的目录或页面" />
                 <STree
                   v-else
                   v-model:expanded="effectiveExpandedKeys"
@@ -482,30 +547,35 @@ onMounted(async () => {
                     <SButton v-if="selectedPages.length" size="sm" variant="pure" :disabled="busy" @click="clearSelection">清空</SButton>
                   </div>
                 </div>
-                <SInput v-model="selectedFilter" size="sm" placeholder="筛选已选页面…" :control-props="{ 'aria-label': '筛选已选页面' }" clearable />
+                <SInput v-model="selectedFilter" size="sm" placeholder="筛选已选目录或页面…" :control-props="{ 'aria-label': '筛选已选目录或页面' }" clearable />
               </div>
               <div class="lanhu-pane-body">
-                <div v-if="!selectedPages.length" class="lanhu-pane-empty">
-                  <SEmpty size="sm" description="请在左侧勾选需要拉取的目录或页面" />
-                </div>
-                <div v-else-if="!filteredSelectedPages.length" class="lanhu-pane-empty">
-                  <SEmpty size="sm" description="没有匹配的已选页面" />
-                </div>
-                <SList v-else size="sm">
-                  <SListItem v-for="page in filteredSelectedPages" :key="page.url">
-                    <div class="lanhu-selected-row">
-                      <div class="lanhu-selected-meta" :title="page.title">
-                        <span class="lanhu-selected-name">{{ page.name }}</span>
-                        <span v-if="page.folderPath" class="lanhu-selected-path">{{ page.folderPath }}</span>
+                <DesktopPaneEmpty v-if="!selectedPages.length" description="请在左侧勾选需要拉取的目录或页面" />
+                <DesktopPaneEmpty v-else-if="!selectedTreeItems.length" description="没有匹配的已选页面" />
+                <STree v-else v-model:expanded="selectedExpandedKeys" :items="selectedTreeItems" :disabled="busy" aria-label="已选目录或页面">
+                  <template #item="{ item, expanded }">
+                    <STreeItem :value="item.value" :level="item.level" disabled-select :disabled-toggle="!item.data.isFolder || Boolean(selectedFilter.trim())">
+                      <div class="lanhu-tree-row" :style="{ paddingInlineStart: `${(item.level - 1) * 1.1}rem` }">
+                        <button
+                          v-if="item.data.isFolder"
+                          type="button"
+                          class="lanhu-expand-btn"
+                          :aria-label="item.data.label"
+                          :aria-expanded="expanded.includes(item.value)"
+                          :disabled="busy || Boolean(selectedFilter.trim())"
+                        >{{ expanded.includes(item.value) ? '▾' : '▸' }}</button>
+                        <span v-else class="lanhu-expand-spacer" />
+                        <span class="lanhu-tree-label" :title="item.data.page?.title ?? item.data.label">{{ item.data.label }}</span>
+                        <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
+                        <div v-else-if="item.data.page" class="lanhu-pane-actions">
+                          <STag v-if="item.data.page.syncedAt" color="primary" variant="soft" size="sm">已同步</STag>
+                          <SButton v-if="item.data.page.syncedAt" size="sm" variant="pure" :disabled="busy" @click.stop="previewCachedPage(item.data.page)">预览</SButton>
+                          <SButton size="sm" variant="pure" :disabled="busy" @click.stop="removeSelectedUrl(item.value)">移除</SButton>
+                        </div>
                       </div>
-                      <div class="lanhu-pane-actions">
-                        <STag v-if="page.syncedAt" color="primary" variant="soft" size="sm">已同步</STag>
-                        <SButton v-if="page.syncedAt" size="sm" variant="pure" :disabled="busy" @click="previewCachedPage(page)">预览</SButton>
-                        <SButton size="sm" variant="pure" :disabled="busy" @click="removeSelectedUrl(page.url)">移除</SButton>
-                      </div>
-                    </div>
-                  </SListItem>
-                </SList>
+                    </STreeItem>
+                  </template>
+                </STree>
               </div>
             </div>
           </SSplitterPanel>
@@ -521,26 +591,40 @@ onMounted(async () => {
                   <span class="lanhu-pane-title">已同步页面 ({{ syncedPages.length }})</span>
                   <SButton size="sm" variant="outline" :disabled="busy" @click="activeStep = 'select'">继续选页</SButton>
                 </div>
+                <SInput v-model="syncedFilter" size="sm" placeholder="筛选已同步目录或页面…" :control-props="{ 'aria-label': '筛选已同步目录' }" clearable />
               </div>
               <div class="lanhu-pane-body">
-                <div v-if="!syncedPages.length" class="lanhu-pane-empty">
-                  <SEmpty size="sm" description="尚未拉取任何页面，请先在「1. 选择目录」中勾选并拉取" />
-                </div>
-                <div v-else class="section-stack">
-                  <button
-                    v-for="page in syncedPages"
-                    :key="page.url"
-                    type="button"
-                    class="lanhu-preview-nav-item"
-                    :data-active="page.url === activePreviewUrl"
-                    @click="previewCachedPage(page)"
-                  >
-                    <span class="lanhu-selected-name">{{ page.name }}</span>
-                    <span class="lanhu-selected-path">
-                      {{ page.folderPath || '根目录' }} · {{ page.charCount ?? 0 }} 字
-                    </span>
-                  </button>
-                </div>
+                <DesktopPaneEmpty v-if="!syncedPages.length" description="尚未拉取任何页面，请先在「1. 选择目录」中勾选并拉取" />
+                <DesktopPaneEmpty v-else-if="!syncedTreeItems.length" description="没有匹配的已同步页面" />
+                <STree
+                  v-else
+                  v-model:expanded="effectivePreviewExpandedKeys"
+                  :items="syncedTreeItems"
+                  :disabled="busy"
+                >
+                  <template #item="{ item }">
+                    <STreeItem :value="item.value" :level="item.level" disabled-select disabled-toggle>
+                      <div
+                        class="lanhu-tree-row"
+                        :data-active="!item.data.isFolder && item.value === activePreviewUrl"
+                        :style="{ paddingInlineStart: `${(item.level - 1) * 1.1}rem` }"
+                        @click.stop="item.data.isFolder ? togglePreviewNodeExpanded(item.value) : (item.data.page && previewCachedPage(item.data.page))"
+                      >
+                        <button
+                          v-if="item.data.isFolder"
+                          type="button"
+                          class="lanhu-expand-btn"
+                          :aria-label="effectivePreviewExpandedKeys.includes(item.value) ? '收起目录' : '展开目录'"
+                          @click.stop="togglePreviewNodeExpanded(item.value)"
+                        >{{ effectivePreviewExpandedKeys.includes(item.value) ? '▾' : '▸' }}</button>
+                        <span v-else class="lanhu-expand-spacer" />
+                        <span class="lanhu-tree-label" :title="item.data.label">{{ item.data.label }}</span>
+                        <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
+                        <span v-else-if="item.data.page?.charCount != null" class="lanhu-tree-count">{{ item.data.page.charCount }} 字</span>
+                      </div>
+                    </STreeItem>
+                  </template>
+                </STree>
               </div>
             </div>
           </SSplitterPanel>
@@ -560,19 +644,15 @@ onMounted(async () => {
                       v-if="activePreviewPage"
                       size="sm"
                       variant="outline"
-                      @click="openPreviewPageUrl(activePreviewPage.url)"
+                      @click="openPreviewPageUrl(activePreviewPage)"
                     >打开原页</SButton>
                   </div>
                 </div>
                 <SInput v-model="previewSearch" size="sm" placeholder="搜索当前页解析内容…" :control-props="{ 'aria-label': '搜索当前页解析内容' }" clearable />
               </div>
               <div class="lanhu-pane-body">
-                <div v-if="!syncedPages.length || (!activePreviewPage && !preview)" class="lanhu-pane-empty">
-                  <SEmpty size="sm" description="点击左侧已同步页面即可查看解析后的原型正文" />
-                </div>
-                <div v-else-if="!parsedPreviewBlocks.length" class="lanhu-pane-empty">
-                  <SEmpty size="sm" :description="previewSearch.trim() ? '当前页没有匹配的内容片段' : '该页面暂未提取到可见文本'" />
-                </div>
+                <DesktopPaneEmpty v-if="!syncedPages.length || (!activePreviewPage && !preview)" description="点击左侧已同步页面即可查看解析后的原型正文" />
+                <DesktopPaneEmpty v-else-if="!parsedPreviewBlocks.length" :description="previewSearch.trim() ? '当前页没有匹配的内容片段' : '该页面暂未提取到可见文本'" />
                 <div v-else class="lanhu-preview-article">
                   <p v-for="(block, index) in parsedPreviewBlocks" :key="index" class="lanhu-preview-block">{{ block }}</p>
                 </div>
@@ -595,8 +675,9 @@ onMounted(async () => {
             <SButton v-if="syncedTotal > 0" variant="outline" size="sm" :disabled="busy" @click="activeStep = 'preview'; if (!activePreviewUrl && syncedPages[0]) previewCachedPage(syncedPages[0])">
               查看预览
             </SButton>
-            <SButton size="sm" color="primary" :disabled="busy || selectedPages.length === 0 || selectedPages.length > 30 || remaining > 0" @click="pullSelected">
-              {{ remaining ? `${remaining} 分钟后可拉取` : selectedPages.length > 30 ? `超出上限 (${selectedPages.length}/30)` : `下一步：拉取所选 (${selectedPages.length})` }}
+            <SButton v-if="queue?.running" size="sm" variant="outline" @click="cancelQueue">停止队列 ({{ queue.completed }}/{{ queue.total }})</SButton>
+            <SButton v-else size="sm" color="primary" :disabled="busy || selectedPages.length === 0 || selectionCooldown > 0" @click="pullSelected">
+              {{ selectionCooldown ? `${selectionCooldown} 分钟后可拉取` : `下一步：拉取所选 (${selectedPages.length})` }}
             </SButton>
           </div>
         </template>

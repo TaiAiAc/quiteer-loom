@@ -11,6 +11,8 @@ import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 
 import {
+  cancelLanhuQueue,
+  enqueueLanhuSelectedPages,
   getLanhuCatalogState,
   pullLanhuSelectedPages,
   readLanhuCachedPage,
@@ -65,7 +67,7 @@ export async function manageLanhuCatalog(
   workspace: ShadowWorkspace,
   params: {
     alias: string;
-    action: 'get' | 'sync' | 'select' | 'pull' | 'page';
+    action: 'get' | 'sync' | 'select' | 'pull' | 'enqueue' | 'cancel' | 'page';
     selectedUrls?: string[];
     pageUrl?: string;
   },
@@ -74,37 +76,53 @@ export async function manageLanhuCatalog(
   if (!source || source.kind !== 'lanhu') throw new Error('请选择当前项目已登记的蓝湖来源。');
   if (params.action === 'get') {
     const state = getLanhuCatalogState(workspace.paths.rootDir, source.url);
-    return { ...state, compactText: state.catalog ? `已同步 ${state.catalog.pages.length} 个目录页。` : '尚未同步蓝湖目录。' };
+    const compactText = state.queue?.running
+      ? `正在队列拉取：${state.queue.completed} / ${state.queue.total} 页${state.queue.currentTitle ? `（${state.queue.currentTitle}）` : ''}…`
+      : state.catalog ? `已同步 ${state.catalog.pages.length} 个目录页。` : '尚未同步蓝湖目录。';
+    return { ...state, compactText };
   }
   if (params.action === 'sync') {
     const saved = await syncLanhuCatalog(workspace.paths.rootDir, source.url, () => syncLanhuCatalogFromSource(workspace, source.url));
-    return { ...saved, compactText: `已同步蓝湖目录，共 ${saved.catalog.pages.length} 个页面。` };
+    return { ...saved, queue: null, compactText: `已同步蓝湖目录，共 ${saved.catalog.pages.length} 个页面。` };
   }
   if (params.action === 'select') {
     const saved = updateLanhuSelection(workspace.paths.rootDir, source.url, params.selectedUrls ?? []);
-    return { ...saved, compactText: `已保存勾选 ${saved.catalog.selectedUrls.length} 个页面。` };
+    return { ...saved, queue: null, compactText: `已保存勾选 ${saved.catalog.selectedUrls.length} 个页面。` };
+  }
+  if (params.action === 'cancel') {
+    const state = cancelLanhuQueue(workspace.paths.rootDir, source.url);
+    return { ...state, compactText: '已请求停止拉取队列，已保存已完成页面。' };
   }
   if (params.action === 'page') {
     if (!params.pageUrl) throw new Error('请指定要查看的蓝湖页面地址。');
     const page = readLanhuCachedPage(workspace.paths.rootDir, source.url, params.pageUrl);
     return { page, compactText: page ? page.body : '该页面尚未拉取到本地。' };
   }
-  if (params.action === 'pull') {
-    const result = await pullLanhuSelectedPages(
-      workspace.paths.rootDir,
+  const runBatch = async (
+    targets: Array<{ title: string; url: string }>,
+    started: () => void,
+    onPage: (page: { title: string; url: string; body: string; at: number }) => void,
+    shouldAbort: () => boolean,
+  ) => {
+    const fetched = await fetchLanhuPagesFromSource(
+      workspace,
       source.url,
-      params.selectedUrls ?? [],
-      async (targets, started, onPage) => {
-        const fetched = await fetchLanhuPagesFromSource(
-          workspace,
-          source.url,
-          targets,
-          started,
-          item => onPage({ ...item, at: Date.now() }),
-        );
-        return fetched.map(item => ({ ...item, at: Date.now() }));
-      },
+      targets,
+      started,
+      item => onPage({ ...item, at: Date.now() }),
+      shouldAbort,
     );
+    return fetched.map(item => ({ ...item, at: Date.now() }));
+  };
+  if (params.action === 'enqueue') {
+    const res = enqueueLanhuSelectedPages(workspace.paths.rootDir, source.url, params.selectedUrls ?? [], runBatch);
+    return {
+      ...res,
+      compactText: res.message || `已加入串行队列（${res.queue.total} 页），将自动控频逐页拉取…`,
+    };
+  }
+  if (params.action === 'pull') {
+    const result = await pullLanhuSelectedPages(workspace.paths.rootDir, source.url, params.selectedUrls ?? [], runBatch);
     return {
       ...result,
       compactText: result.message || `已拉取并保存 ${result.pulledCount} 个页面。`,
