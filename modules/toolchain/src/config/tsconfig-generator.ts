@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 /**
@@ -37,7 +38,10 @@ export interface ShadowTsconfigResult {
   vueMapperInjected: boolean;
 }
 
+const pathsDirectory = Symbol('pathsDirectory');
+
 interface RawTsConfig {
+  [pathsDirectory]?: string;
   extends?: string | string[];
   compilerOptions?: Record<string, unknown>;
   vueCompilerOptions?: Record<string, unknown>;
@@ -170,7 +174,7 @@ export function resolveSolutionTypecheckConfig(projectRoot: string, configPath: 
 
 function toPosixRelative(fromDir: string, targetAbs: string): string {
   const rel = path.relative(fromDir, targetAbs).split(path.sep).join('/');
-  return rel.startsWith('.') ? rel : `./${rel}`;
+  return path.isAbsolute(rel) || rel.startsWith('.') ? rel : `./${rel}`;
 }
 
 function rewriteGlobOrPath(fromDir: string, baseDir: string, entry: string): string {
@@ -181,47 +185,53 @@ function rewriteGlobOrPath(fromDir: string, baseDir: string, entry: string): str
   return toPosixRelative(fromDir, abs);
 }
 
-/**
- * 递归合并宿主 tsconfig 链（仅解析相对路径 extends，不碰 node_modules 外部 preset，
- * 外部 preset 继续交由 extends 或默认配置保留），以便剥离 TS 7 废弃项并重写 paths。
- */
-function loadFlattenedLocalTsconfig(
-  configPath: string,
-  visited = new Set<string>(),
-): { merged: RawTsConfig; externalExtends: string[] } {
-  const abs = path.resolve(configPath);
-  if (visited.has(abs) || !fs.existsSync(abs)) {
-    return { merged: {}, externalExtends: [] };
-  }
-  visited.add(abs);
+// Ask the same TypeScript resolver used by the host to resolve package exports,
+// tsconfig fields and subpaths, relative to the config declaring the preset.
+function resolvePreset(config: string, preset: string): string {
+  const source = ts.readJsonConfigFile(config, () => JSON.stringify({ extends: preset, files: [] }));
+  ts.parseJsonSourceFileConfigFileContent(source, { ...ts.sys, readDirectory: () => [] }, path.dirname(config), {}, config);
+  const resolved = source.extendedSourceFiles?.[0];
+  if (!resolved) throw new Error('无法解析 tsconfig 继承项 ' + preset + '（' + config + '），类型检查未完成。');
+  return resolved;
+}
 
+function configPathValue(value: string, declaringDir: string, projectConfigDir: string): string {
+  const prefix = '${configDir}';
+  if (value === prefix || value.startsWith(prefix + '/') || value.startsWith(prefix + '\\')) {
+    return path.join(projectConfigDir, value.slice(prefix.length));
+  }
+  return path.resolve(declaringDir, value);
+}
+
+function loadFlattenedLocalTsconfig(config: string, projectConfigDir = path.dirname(config), stack = new Set<string>()): RawTsConfig {
+  const abs = fs.realpathSync(config);
+  if (stack.has(abs)) throw new Error('tsconfig 循环继承：' + abs);
+  const ancestors = new Set(stack).add(abs);
   const raw = parseJsonc<RawTsConfig>(fs.readFileSync(abs, 'utf8'));
   const dir = path.dirname(abs);
-  const externalExtends: string[] = [];
-  let baseMerged: RawTsConfig = {};
-
-  const extendsList = raw.extends ? (Array.isArray(raw.extends) ? raw.extends : [raw.extends]) : [];
-  for (const ext of extendsList) {
-    if (ext.startsWith('.') || path.isAbsolute(ext)) {
-      let target = path.resolve(dir, ext);
-      if (!target.endsWith('.json') && fs.existsSync(`${target}.json`)) {
-        target = `${target}.json`;
-      }
-      const child = loadFlattenedLocalTsconfig(target, visited);
-      externalExtends.push(...child.externalExtends);
-      baseMerged = mergeTsconfigs(baseMerged, child.merged);
-    } else {
-      externalExtends.push(ext);
+  let base: RawTsConfig = {};
+  for (const preset of Array.isArray(raw.extends) ? raw.extends : raw.extends ? [raw.extends] : []) {
+    base = mergeTsconfigs(base, loadFlattenedLocalTsconfig(resolvePreset(abs, preset), projectConfigDir, ancestors));
+  }
+  delete raw.extends;
+  for (const key of ['include', 'exclude', 'files'] as const) {
+    if (raw[key]) raw[key] = raw[key].map(value => configPathValue(value, dir, projectConfigDir));
+  }
+  const options = raw.compilerOptions;
+  if (options) {
+    for (const key of ['baseUrl', 'rootDir']) {
+      const value = options[key];
+      if (typeof value === 'string') options[key] = configPathValue(value, dir, projectConfigDir);
+    }
+    for (const key of ['typeRoots', 'rootDirs']) {
+      const value = options[key];
+      if (Array.isArray(value)) options[key] = value.map(root => configPathValue(root, dir, projectConfigDir));
+    }
+    if (options.paths && typeof options.paths === 'object') {
+      raw[pathsDirectory] = dir;
     }
   }
-
-  const withoutExtends: RawTsConfig = { ...raw };
-  delete withoutExtends.extends;
-
-  return {
-    merged: mergeTsconfigs(baseMerged, withoutExtends),
-    externalExtends,
-  };
+  return mergeTsconfigs(base, raw);
 }
 
 function mergeTsconfigs(parent: RawTsConfig, child: RawTsConfig): RawTsConfig {
@@ -276,16 +286,16 @@ export function generateShadowTsconfig(
   const shadowDir = workspace.paths.configDir;
   const hostBaseDir = sourceConfigPath ? path.dirname(sourceConfigPath) : workspace.paths.projectRoot;
 
-  const { merged } = sourceConfigPath
+  const merged: RawTsConfig = sourceConfigPath
     ? loadFlattenedLocalTsconfig(sourceConfigPath)
-    : { merged: {} as RawTsConfig };
+    : {};
 
   const rawCompilerOptions: Record<string, unknown> = { ...(merged.compilerOptions ?? {}) };
   const strippedOptions: string[] = [];
 
   // 如果存在 baseUrl，先记录其绝对路径，供 paths 重写使用，然后剥离 baseUrl
   const rawBaseUrl = typeof rawCompilerOptions.baseUrl === 'string' ? rawCompilerOptions.baseUrl : undefined;
-  const pathResolveBase = rawBaseUrl ? path.resolve(hostBaseDir, rawBaseUrl) : hostBaseDir;
+  const pathResolveBase = rawBaseUrl ? path.resolve(hostBaseDir, rawBaseUrl) : merged[pathsDirectory] ?? hostBaseDir;
 
   for (const key of Object.keys(rawCompilerOptions)) {
     if (TS7_DEPRECATED_COMPILER_OPTIONS.has(key)) {
@@ -301,7 +311,7 @@ export function generateShadowTsconfig(
       if (Array.isArray(targets)) {
         rewrittenPaths[alias] = targets
           .filter((t): t is string => typeof t === 'string')
-          .map((t) => rewriteGlobOrPath(shadowDir, pathResolveBase, t));
+          .map((t) => toPosixRelative(shadowDir, configPathValue(t, pathResolveBase, hostBaseDir)));
       }
     }
     rawCompilerOptions.paths = rewrittenPaths;

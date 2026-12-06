@@ -2,7 +2,9 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+#[path = "../../shared/harness_json.rs"]
+mod harness_json;
+pub use harness_json::{claude_profile, merge_hooks};
 use toml_edit::{DocumentMut, Item, Table};
 
 pub fn codex_toml(old: &str, generated: &str) -> Result<String, String> {
@@ -19,23 +21,6 @@ pub fn codex_toml(old: &str, generated: &str) -> Result<String, String> {
         server.insert(key, desired["mcp_servers"]["shadow-toolchain"][key].clone());
     }
     Ok(doc.to_string())
-}
-
-pub fn codex_hooks(old: &str, generated: &str) -> Result<String, String> {
-    let mut doc: Value = serde_json::from_str(if old.trim().is_empty() { "{}" } else { old })
-        .map_err(|e| format!("hooks.json: {e}"))?;
-    let root = doc.as_object_mut().ok_or("hooks.json 应为对象")?;
-    let hooks = root.entry("hooks").or_insert_with(|| serde_json::json!({}))
-        .as_object_mut().ok_or("hooks 应为对象")?;
-    let desired: Value = serde_json::from_str(generated).map_err(|e| e.to_string())?;
-    for (event, rows) in desired["hooks"].as_object().ok_or("缺少生成的 hooks")? {
-        let list = hooks.entry(event).or_insert_with(|| serde_json::json!([]))
-            .as_array_mut().ok_or_else(|| format!("hooks.{event} 应为数组"))?;
-        for row in rows.as_array().ok_or("生成的 hooks 应为数组")? {
-            if !list.contains(row) { list.push(row.clone()); }
-        }
-    }
-    Ok(serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n")
 }
 
 pub fn rules(old: &str, desired: &str) -> Result<String, String> {

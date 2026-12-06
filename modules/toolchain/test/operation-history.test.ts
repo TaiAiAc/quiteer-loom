@@ -155,3 +155,40 @@ test('restoring a todo edit preserves creation receipts and invalidates open edi
   assert.throws(() => editWorkspaceTodo(ws, { id: created.id, title: 'stale', expectedRevision: changed.revision }), /已被其他操作更新/);
   assert.equal(listWorkspaceTodos(ws).length, 1);
 });
+
+test('a failed journal unlink preserves the archive and a damaged archive cannot become current', t => {
+  const { ctx, project, cache, ws } = workspace(t);
+  const pull = (title: string) => materializeTableArchive({ projectRoot: project, cacheBaseDir: cache, taskId: 'packet',
+    title, maxVersions: 1, sourceUrl: 'https://test.feishu.cn/base/book', rows: [{ title }],
+    attachments: [{ filename: 'proof.png', buffer: Buffer.from(title) }] });
+  pull('first'); pull('second');
+  const entry = listHistory(ctx).find(e => e.target.endsWith('r1'))!;
+  const journal = path.join(cache, 'operation-history');
+  const payload = path.join(journal, 'archives', entry.id, 'assets/proof.png');
+  const index = path.join(ws.paths.rootDir, 'tasks/packet/index.json');
+  const before = fs.readFileSync(index);
+  const token = previewRestore(ctx, entry.id).token;
+  const unlink = fs.unlinkSync;
+  const mock = t.mock.method(fs, 'unlinkSync', (file: string) => {
+    if (file === path.join(journal, entry.id + '.json')) throw new Error('unlink denied');
+    unlink(file);
+  });
+  assert.throws(() => removeHistory(ctx, entry.id, true), /unlink denied/);
+  mock.mock.restore();
+  assert.equal(fs.readFileSync(payload, 'utf8'), 'first');
+  assert.equal(previewRestore(ctx, entry.id).token, token);
+  for (const damage of [() => fs.writeFileSync(payload, 'wrong'), () => fs.unlinkSync(payload)]) {
+    damage();
+    assert.throws(() => previewRestore(ctx, entry.id), /proof\.png/);
+    assert.throws(() => restoreHistory(ctx, entry.id, true, token), /proof\.png/);
+    assert.deepEqual(fs.readFileSync(index), before);
+  }
+  // Journals created before the file manifest still carry the attachment count.
+  const file = path.join(journal, entry.id + '.json');
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete record.archive.files;
+  fs.writeFileSync(file, JSON.stringify(record));
+  assert.throws(() => restoreHistory(ctx, entry.id, true), /附件数/);
+  fs.writeFileSync(payload, 'first');
+  assert.equal(restoreHistory(ctx, entry.id, true, previewRestore(ctx, entry.id).token).restored, true);
+});

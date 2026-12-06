@@ -1,10 +1,21 @@
 <script setup lang="ts">
 import DefaultTheme from 'vitepress/theme'
-import { withBase } from 'vitepress'
+import { useData, withBase } from 'vitepress'
+const { frontmatter } = useData()
 </script>
 
 <template>
   <DefaultTheme.Layout>
+    <template #home-features-before>
+      <nav v-if="frontmatter.guides" class="home-guides VPFeatures" aria-label="按使用场景查阅">
+        <a v-for="(guide, index) in frontmatter.guides" :key="guide.link" :href="withBase(guide.link)"
+          :aria-labelledby="'guide-title-' + index" class="guide VPFeature item">
+          <h2 :id="'guide-title-' + index">{{ guide.title }}</h2>
+          <p>{{ guide.details }}</p>
+          <span>{{ guide.linkText }} <span class="link-text-icon" aria-hidden="true">→</span></span>
+        </a>
+      </nav>
+    </template>
     <template #home-hero-image>
       <figure class="request-figure">
         <figcaption>一次项目待办查询</figcaption>
@@ -20,6 +31,11 @@ import { withBase } from 'vitepress'
 </template>
 
 <style scoped>
+.home-guides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; max-width: 1152px; margin: auto; padding: 0 24px; }
+.guide { display: grid; align-content: start; gap: .6rem; padding: 24px; border: 1px solid var(--loom-line); border-radius: 12px; background: var(--loom-panel); }
+.guide h2 { color: var(--vp-c-text-1); font-weight: 600; font-size: 1rem; }
+.guide p { color: var(--vp-c-text-2); font-weight: 400; }
+.guide:hover, .guide:focus-visible { border-color: var(--loom-leaf); text-decoration: none; }
 .request-figure {
   position: relative;
   width: min(100%, 22rem);

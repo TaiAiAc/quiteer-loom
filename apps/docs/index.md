@@ -15,7 +15,7 @@ hero:
     - theme: alt
       text: 下载桌面版
       link: https://github.com/TaiAiAc/quiteer-loom/releases/latest
-features:
+guides:
   - title: 我想让 Agent 接手一项工作
     details: 创建一条能辨认的待办，在自己的编码工具里把它读回来。
     link: /guide/ai-agents

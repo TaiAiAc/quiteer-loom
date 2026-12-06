@@ -139,3 +139,20 @@ test('MCP stdio returns complete multiline todo records on request', async t => 
   assert.equal(records.todos[0].contentHtml, html);
   assert.deepEqual(JSON.parse((result.content as Array<{text: string}>)[0].text), records);
 });
+
+test('an unresolved TypeScript preset leaves IPC online and strict diagnostics unavailable', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-missing-preset-'));
+  const repo = path.join(tmp, 'app');
+  fs.mkdirSync(repo);
+  fs.writeFileSync(path.join(repo, 'tsconfig.json'), '{"extends":"absent-preset-qa"}');
+  const daemon = new ShadowToolchainDaemon({ projectRoot: repo, cacheBaseDir: path.join(tmp, 'cache'),
+    enableLint: false, enableWatcher: false });
+  t.after(async () => { await daemon.stop(); fs.rmSync(tmp, {recursive:true, force:true}); });
+  await daemon.start();
+  const client = new IpcClient(daemon.workspace.paths.socketPath);
+  const health = await client.health();
+  assert.equal(health.engines.typecheck.status, 'error');
+  const diagnostics = await client.getDiagnostics({ fresh: true });
+  assert.equal(diagnostics.typecheckFreshness?.status, 'checker_unavailable');
+  assert.match(diagnostics.compactText, /absent-preset-qa/);
+});

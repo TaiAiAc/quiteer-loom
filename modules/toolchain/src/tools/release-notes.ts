@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { parsePorcelainV1Z } from './file-locks.js';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { listTaskPackets } from './task-packet.js';
 import { listWorkspaceTodos } from './todos.js';
@@ -10,17 +11,8 @@ export interface ReleaseNotesResult {
   markdown: string;
 }
 
-function safeGit(projectRoot: string, args: string[]): string {
-  try {
-    return execFileSync('git', args, {
-      cwd: projectRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 4000,
-    }).trim();
-  } catch {
-    return '';
-  }
+function git(root: string, args: string[]): string {
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000 });
 }
 
 /**
@@ -32,25 +24,35 @@ export function generateReleaseNotes(
   workspace: ShadowWorkspace,
   baseRef?: string,
 ): ReleaseNotesResult {
-  const branch = safeGit(projectRoot, ['rev-parse', '--abbrev-ref', 'HEAD']) || 'unknown';
-  const diffRange = baseRef?.trim() ? `${baseRef.trim()}...HEAD` : 'HEAD~5..HEAD';
-  let statOut = safeGit(projectRoot, ['diff', '--stat', diffRange]);
-  if (!statOut) {
-    statOut = safeGit(projectRoot, ['status', '--short']);
+  let branch: string;
+  let gitAvailable = true;
+  try { branch = git(projectRoot, ['symbolic-ref', '--short', 'HEAD']).trim(); }
+  catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stderr?: string };
+    if (failure.code === 'ENOENT' || failure.stderr?.includes('not a git repository')) {
+      gitAvailable = false;
+      branch = 'unknown';
+    } else {
+      branch = git(projectRoot, ['rev-parse', '--short', 'HEAD']).trim();
+    }
   }
-
-  let nameOut = safeGit(projectRoot, ['diff', '--name-only', diffRange]);
-  if (!nameOut) {
-    nameOut = safeGit(projectRoot, ['diff', '--name-only']);
+  let range: string | undefined;
+  if (baseRef?.trim()) {
+    let base: string;
+    try { base = git(projectRoot, ['rev-parse', '--verify', '--end-of-options', baseRef.trim() + '^{commit}']).trim(); }
+    catch { throw new Error('无效的发布基线：' + baseRef); }
+    range = base + '...HEAD';
+  } else if (gitAvailable) {
+    try { git(projectRoot, ['rev-parse', '--verify', 'HEAD~5']); range = 'HEAD~5..HEAD'; }
+    catch { /* A short history uses the current worktree. */ }
   }
-  const changedFiles = nameOut
-    ? nameOut
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [];
-
-  const commits = safeGit(projectRoot, ['log', '-n', '8', '--pretty=format:- %h %s']);
+  const status = range || !gitAvailable ? '' : git(projectRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  const changedFiles = range
+    ? git(projectRoot, ['diff', '--name-only', '-z', range, '--']).split('\0').filter(Boolean)
+    : [...new Set(parsePorcelainV1Z(status))];
+  const statOut = range ? git(projectRoot, ['diff', '--stat', range, '--']).trimEnd() : changedFiles.join('\n');
+  const commits = range ? git(projectRoot, ['log', '-n', '8', '--pretty=format:- %h %s', range.replace('...', '..'), '--']) : '';
+  const scope = gitAvailable ? range ?? '当前工作树（含暂存与未跟踪文件）' : 'Git 不可用，仅汇总本地待办与任务';
   const doneTodos = listWorkspaceTodos(workspace, 'done');
   const tasks = listTaskPackets(workspace);
 
@@ -69,7 +71,7 @@ export function generateReleaseNotes(
   const lines: string[] = [
     `# 提测回归清单（分支：${branch}）`,
     '',
-    `> 生成时间：${new Date().toLocaleString()} · 变更文件数：${changedFiles.length} · 已完成待办：${doneTodos.length}`,
+    `> 生成时间：${new Date().toLocaleString()} · 范围：${scope} · 变更文件数：${changedFiles.length} · 已完成待办：${doneTodos.length}`,
     '',
     '## 1. 已闭环待办与任务',
   ];

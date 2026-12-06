@@ -15,7 +15,7 @@ shadow-check setup codex --project . --no-rules
 | 客户端 | 手动 setup 写入位置 | 验证位置 |
 | --- | --- | --- |
 | Codex | `CODEX_HOME` 下的 `config.toml` 和 `hooks.json`，默认目录为 `~/.codex` | 新开会话，在 MCP 列表中检查 `shadow-toolchain` |
-| Claude Code | `~/.claude/mcp.json` 和 `settings.json` | 在客户端查看已加载的 MCP。若该版本要求单独登记服务器，使用工作台给出的命令和参数 |
+| Claude Code | `~/.claude.json` 和 `~/.claude/settings.json` | 运行 `claude mcp get shadow-toolchain` 核对用户级登记。设置 `CLAUDE_CONFIG_DIR` 时，两份文件均在指定目录 |
 | Cursor | `~/.cursor/mcp.json` 和 `hooks.json` | 在 MCP 设置中刷新，检查 Loom 工具是否可用 |
 | Antigravity | `~/.gemini/config/mcp_config.json` 和 `hooks.json` | 重载客户端后查看 MCP 工具及其项目路径 |
 
