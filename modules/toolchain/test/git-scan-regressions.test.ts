@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { analyzeFileImpact } from '../src/tools/file-impact.js';
+import { scanBranchFileOverlaps } from '../src/tools/file-locks.js';
+import { generateReleaseNotes } from '../src/tools/release-notes.js';
+import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
+
+function fixture(t: TestContext) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-git-regression-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const repo = path.join(tmp, 'repo');
+  fs.mkdirSync(repo);
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+  git(repo, 'init', '-b', 'trunk');
+  git(repo, 'config', 'user.email', 'qa@example.invalid');
+  git(repo, 'config', 'user.name', 'QA');
+  return { tmp, repo, git };
+}
+
+test('impact includes tracked build and target callers while omitting ignored output', t => {
+  const { repo, git } = fixture(t);
+  fs.writeFileSync(path.join(repo, '.gitignore'), '/out/\n');
+  fs.writeFileSync(path.join(repo, 'tsconfig.json'), '{"compilerOptions":{"moduleResolution":"nodenext","module":"nodenext"}}');
+  fs.mkdirSync(path.join(repo, 'src'));
+  fs.writeFileSync(path.join(repo, 'src/value.ts'), 'export const value = 1');
+  for (const dir of ['src/build', 'src/target', 'out']) {
+    fs.mkdirSync(path.join(repo, dir));
+    const specifier = dir === 'out' ? '../src/value.js' : '../value.js';
+    fs.writeFileSync(path.join(repo, dir, 'caller.ts'), 'export {value} from ' + JSON.stringify(specifier));
+  }
+  git(repo, 'add', '.');
+  const result = analyzeFileImpact(repo, 'src/value.ts');
+  assert.deepEqual(result.importers, ['src/build/caller.ts', 'src/target/caller.ts']);
+  assert.equal(result.incomplete, false);
+});
+
+test('committed renames on trunk-based branches overlap edits at the old path', t => {
+  const { tmp, repo, git } = fixture(t);
+  fs.writeFileSync(path.join(repo, 'old.ts'), 'base');
+  git(repo, 'add', '.'); git(repo, 'commit', '-m', 'base');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  git(repo, 'config', 'diff.renames', 'true');
+  const a = path.join(tmp, 'a'), b = path.join(tmp, 'b');
+  git(repo, 'worktree', 'add', '-b', 'a', a); git(repo, 'worktree', 'add', '-b', 'b', b);
+  git(a, 'mv', 'old.ts', 'new.ts'); git(a, 'commit', '-m', 'rename');
+  fs.writeFileSync(path.join(b, 'old.ts'), 'edited');
+  git(b, 'commit', '-am', 'edit');
+  const report = scanBranchFileOverlaps(repo);
+  assert.equal(report.incomplete, false);
+  assert.deepEqual(report.overlappingFiles, [{ file: 'old.ts', branches: ['a', 'b'] }]);
+  git(repo, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+  assert.equal(scanBranchFileOverlaps(repo).incomplete, true);
+});
+
+test('release notes preserve an empty explicit range and reject an invalid base', t => {
+  const { tmp, repo, git } = fixture(t);
+  const ws = new ShadowWorkspace(repo, path.join(tmp, 'cache'));
+  fs.writeFileSync(path.join(repo, 'draft.vue'), 'one');
+  git(repo, 'add', '.'); git(repo, 'commit', '-m', 'base');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(repo, 'shipped.vue'), 'two');
+  git(repo, 'add', '.'); git(repo, 'commit', '-m', 'shipped');
+  fs.writeFileSync(path.join(repo, 'draft.vue'), 'local change');
+  git(repo, 'add', 'draft.vue');
+  assert.deepEqual(generateReleaseNotes(repo, ws, base).changedFiles, ['shipped.vue']);
+  const empty = generateReleaseNotes(repo, ws, 'HEAD');
+  assert.deepEqual(empty.changedFiles, []);
+  assert.doesNotMatch(empty.markdown, /draft\.vue/);
+  assert.throws(() => generateReleaseNotes(repo, ws, 'no-such-ref'), /无效的发布基线/);
+  assert.deepEqual(generateReleaseNotes(repo, ws).changedFiles, ['draft.vue']);
+});

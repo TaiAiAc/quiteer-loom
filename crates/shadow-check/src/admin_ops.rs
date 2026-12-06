@@ -1,6 +1,6 @@
 use shadow_core::ipc::send_ndjson_request;
 use shadow_core::json::{escape_json_string, parse_json};
-use shadow_core::workspace::resolve_workspace_endpoint;
+use shadow_core::workspace::{physical_destination, resolve_workspace_endpoint};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,9 @@ fn codex_home() -> PathBuf {
 pub fn expand_tilde(raw: &str) -> PathBuf {
     if let Some(rest) = raw.strip_prefix("~/.codex/") {
         codex_home().join(rest)
+    } else if let Some(rest) = raw.strip_prefix("~/.claude/") {
+        env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".claude")).join(rest)
     } else if let Some(rest) = raw.strip_prefix("~/") {
         home_dir().join(rest)
     } else {
@@ -223,10 +226,14 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
     #[allow(unused_variables)]
     let home = home_dir();
 
+    let claude_settings = expand_tilde("~/.claude/settings.json");
+    let claude_profile = env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| home.clone()).join(".claude.json");
+
     let agents: Vec<&str> = match target {
         "all" | "detect" => {
             let mut detected = Vec::new();
-            if home.join(".claude").exists() {
+            if claude_profile.exists() || claude_settings.parent().is_some_and(Path::is_dir) {
                 detected.push("claude-code");
             }
             if home.join(".gemini").exists() {
@@ -377,12 +384,21 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
                     .ok_or("DSH 未返回启动命令")?.to_owned());
             }
             "claude-code" => {
-                let settings_p = home.join(".claude/settings.json");
-                let mcp_p = home.join(".claude/mcp.json");
-                write_with_bak(&settings_p, &build_hooks_json("claude-code", "Edit|Write|MultiEdit", "Bash|Edit|Write|MultiEdit"))?;
-                write_with_bak(&mcp_p, &build_mcp_json("claude-code"))?;
-                written_files.push(settings_p.to_string_lossy().to_string());
-                written_files.push(mcp_p.to_string_lossy().to_string());
+                let host = fs::canonicalize(project).map_err(|e| e.to_string())?;
+                for file in [&claude_settings, &claude_profile] {
+                    let absolute = std::path::absolute(file).map_err(|e| e.to_string())?;
+                    if physical_destination(&absolute).map_err(|e| e.to_string())?.starts_with(&host) {
+                        return Err(format!("Claude 配置位于宿主项目内: {}", file.display()));
+                    }
+                }
+                let hooks = build_hooks_json("claude-code", "Edit|Write|MultiEdit", "Bash|Edit|Write|MultiEdit");
+                let mcp = build_mcp_json("claude-code");
+                plans.extend([
+                    crate::config_merge::plan(&claude_settings, |old| crate::config_merge::merge_hooks(old, &hooks))?,
+                    crate::config_merge::plan(&claude_profile, |old| crate::config_merge::claude_profile(old, &mcp))?,
+                ]);
+                written_files.push(claude_settings.display().to_string());
+                written_files.push(claude_profile.display().to_string());
             }
             "antigravity" => {
                 let mcp_p = home.join(".gemini/config/mcp_config.json");
@@ -420,7 +436,7 @@ args = [{}"--project", {}, "--agent", "codex"{}]
                     );
                 plans.extend([
                     crate::config_merge::plan(&toml_p, |old| crate::config_merge::codex_toml(old, &toml_content))?,
-                    crate::config_merge::plan(&hooks_p, |old| crate::config_merge::codex_hooks(old, &hooks_content))?,
+                    crate::config_merge::plan(&hooks_p, |old| crate::config_merge::merge_hooks(old, &hooks_content))?,
                 ]);
                 written_files.push(toml_p.to_string_lossy().to_string());
                 written_files.push(hooks_p.to_string_lossy().to_string());
@@ -546,20 +562,6 @@ pub fn run_ui(project: Option<&str>, args: &[String]) -> Result<(), String> {
         .spawn().map_err(|err| format!("打开主工作台失败: {}", err))?;
     println!("OK: opened Quiteer Loom ({})", bin.display());
     Ok(())
-}
-
-// Resolve existing ancestors before creating anything, including when a cache symlink points into the host.
-fn physical_destination(path: &Path) -> std::io::Result<PathBuf> {
-    match fs::canonicalize(path) {
-        Ok(p) => Ok(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
-            match (path.parent(), path.file_name()) {
-                (Some(parent), Some(name)) => Ok(physical_destination(parent)?.join(name)),
-                _ => Err(e),
-            }
-        }
-        Err(e) => Err(e),
-    }
 }
 
 fn probe_cache(workspace: &Path, project: &Path) -> std::io::Result<()> {
@@ -780,7 +782,7 @@ mod tests {
             }
             let output = Command::new(bin).args(["--exact", TEST_NAME, "--nocapture"])
                 .current_dir(&root.0).env("HOME", &root.0).env("USERPROFILE", &root.0)
-                .env_remove("CODEX_HOME").env("LOOM_SETUP_TEST_ROOT", &root.0).output().unwrap();
+                .env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env("LOOM_SETUP_TEST_ROOT", &root.0).output().unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             return;
         }
@@ -846,18 +848,23 @@ mod tests {
         let settings = root.join(".claude/settings.json");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();
         fs::write(&settings, b"{\"previous\":true}\n").unwrap();
-        run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false, None).unwrap();
+        run_setup(host.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false, None).unwrap();
         let first_setup = fs::read(&settings).unwrap();
-        run_setup(root.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false, None).unwrap();
+        run_setup(host.to_str().unwrap(), &["claude".into(), "--no-rules".into()], false, None).unwrap();
         let backups: Vec<_> = fs::read_dir(settings.parent().unwrap()).unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.file_name().unwrap().to_string_lossy().strip_prefix("settings.json.bak.")
                 .is_some_and(|ts| ts.parse::<u64>().is_ok()))
             .collect();
-        assert_eq!(backups.len(), 2);
+        assert_eq!(backups.len(), 1);
         let versions: Vec<_> = backups.iter().map(|p| fs::read(p).unwrap()).collect();
         assert!(versions.contains(&b"{\"previous\":true}\n".to_vec()));
-        assert!(versions.contains(&first_setup));
+        assert_eq!(fs::read(&settings).unwrap(), first_setup);
+        let active: serde_json::Value = serde_json::from_slice(&first_setup).unwrap();
+        assert_eq!(active["previous"], true);
+        let profile: serde_json::Value = serde_json::from_slice(&fs::read(root.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!(profile["mcpServers"]["shadow-toolchain"]["args"][0], script.to_str().unwrap());
+        assert!(!root.join(".claude/mcp.json").exists());
         assert!(fs::read_to_string(settings).unwrap().contains("PostToolUse"));
     }
 }

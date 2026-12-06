@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import type * as TS from 'typescript';
 import fs from 'node:fs';
@@ -29,6 +30,20 @@ export interface FileImpactResult {
 }
 
 function walkSourceFiles(rootDir: string): string[] {
+  const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard',
+    ...Array.from(SKIP_DIRS, dir => '--exclude=' + dir + '/'), '--', '.', ':(exclude,glob)**/node_modules/**'], {
+    cwd: rootDir, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024, timeout: 10_000,
+  });
+  if (git.status === 0) {
+    return [...new Set(git.stdout.split('\0'))]
+      .filter(file => SOURCE_EXTS.has(path.extname(file).toLowerCase()))
+      .map(file => path.join(rootDir, file))
+      .filter(file => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile());
+  }
+  const gitMissing = git.error && 'code' in git.error && git.error.code === 'ENOENT';
+  if (!gitMissing && !git.stderr?.includes('not a git repository')) {
+    throw new Error('Git 无法列出项目文件，影响分析未完成。', { cause: git.error });
+  }
   const out: string[] = [];
   const stack = [rootDir];
   while (stack.length > 0) {

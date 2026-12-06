@@ -119,6 +119,7 @@ export class ShadowToolchainDaemon {
   private readonly options: DaemonOptions;
   private readonly ipcServer: IpcServer;
   private readonly oxlintEngine: OxlintEngine;
+  private typecheckConfigError?: string;
   private typecheckEngine: TypecheckEngine | null = null;
   private readonly promptSources = new Map<string, string>();
   private readonly typecheckCycleGate = new FreshCycleGate();
@@ -173,12 +174,6 @@ export class ShadowToolchainDaemon {
       await ensureShadowOxlintConfig(this.workspace);
     }
 
-    let sourceTsconfigPath: string | null = null;
-    if (this.options.enableTypecheck !== false) {
-      const tsRes = generateShadowTsconfig(this.workspace);
-      sourceTsconfigPath = tsRes.sourceConfigPath;
-    }
-
     await this.ipcServer.start();
     this.running = true;
     this.workspace.writePid(process.pid);
@@ -189,17 +184,7 @@ export class ShadowToolchainDaemon {
     }
 
     if (this.options.enableTypecheck !== false) {
-      this.typecheckEngine = new TypecheckEngine(
-        this.workspace,
-        this.store,
-        {
-          ts7Binary: this.options.ts7Binary,
-          vueTscBinary: this.options.vueTscBinary,
-          fallbackTsconfigPath: sourceTsconfigPath,
-        },
-        this.typecheckCycleGate,
-      );
-      this.typecheckEngine.start();
+      this.restartTypecheck();
     }
 
     if (this.options.enableWatcher !== false && this.options.enableLint !== false) {
@@ -231,6 +216,34 @@ export class ShadowToolchainDaemon {
     this.unlock = undefined;
   }
 
+  private typecheckState(): DaemonHealthResult['engines']['typecheck'] {
+    return this.typecheckEngine?.getState() ?? {
+      name: 'ts7', active: false, status: this.typecheckConfigError ? 'error' : 'disabled',
+      detail: this.typecheckConfigError,
+    };
+  }
+
+  private restartTypecheck(): void {
+    this.typecheckEngine?.stop();
+    this.typecheckEngine = null;
+    this.store.clearSource('ts7');
+    this.store.clearSource('vue-tsc');
+    this.typecheckConfigError = undefined;
+    try {
+      const config = generateShadowTsconfig(this.workspace);
+      this.typecheckEngine = new TypecheckEngine(this.workspace, this.store, {
+        ts7Binary: this.options.ts7Binary,
+        vueTscBinary: this.options.vueTscBinary,
+        fallbackTsconfigPath: config.sourceConfigPath,
+      }, this.typecheckCycleGate);
+      this.typecheckEngine.start();
+    } catch (error) {
+      this.typecheckEngine?.stop();
+      this.typecheckEngine = null;
+      this.typecheckConfigError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
   public getHealth(): DaemonHealthResult {
     return {
       pid: process.pid,
@@ -244,11 +257,7 @@ export class ShadowToolchainDaemon {
       uptimeMs: this.startedAt > 0 ? Date.now() - this.startedAt : 0,
       engines: {
         lint: this.oxlintEngine.getState(),
-        typecheck: this.typecheckEngine?.getState() ?? {
-          name: 'ts7',
-          active: false,
-          status: 'disabled',
-        },
+        typecheck: this.typecheckState(),
       },
       summary: this.store.summarize(),
     };
@@ -262,7 +271,7 @@ export class ShadowToolchainDaemon {
       const params = (rawParams ?? {}) as GetDiagnosticsParams;
       const checked: TypecheckFreshness | undefined = params.fresh
         ? await this.typecheckEngine?.getFreshness(params.files, params.freshTimeoutMs) ??
-          { status: 'checker_unavailable', detail: 'TypeScript checking is not enabled' }
+          { status: 'checker_unavailable', detail: this.typecheckConfigError ?? 'TypeScript checking is not enabled' }
         : undefined;
       const lintState = this.oxlintEngine.getState();
       const checksLint = (!params.files?.length || params.files.some(isLintableFile))
@@ -338,11 +347,7 @@ export class ShadowToolchainDaemon {
         ...(typecheckFreshness ? { typecheckFreshness } : {}),
         engineStatus: {
           lint: lintState,
-          typecheck: this.typecheckEngine?.getState() ?? {
-            name: 'ts7',
-            active: false,
-            status: 'disabled',
-          },
+          typecheck: this.typecheckState(),
         },
       };
       return result;
@@ -867,22 +872,8 @@ export class ShadowToolchainDaemon {
       (TS_CONFIG_NAMES.has(changedConfig) || changedConfig === 'package.json') &&
       this.options.enableTypecheck !== false
     ) {
-      const tsRes = generateShadowTsconfig(this.workspace);
-      if (this.typecheckEngine) {
-        this.typecheckEngine.stop();
-      }
-      this.typecheckEngine = new TypecheckEngine(
-        this.workspace,
-        this.store,
-        {
-          ts7Binary: this.options.ts7Binary,
-          vueTscBinary: this.options.vueTscBinary,
-          fallbackTsconfigPath: tsRes.sourceConfigPath,
-        },
-        this.typecheckCycleGate,
-      );
-      this.typecheckEngine.start();
-      actions.push('tsconfig.shadow reloaded');
+      this.restartTypecheck();
+      actions.push(this.typecheckConfigError ?? 'tsconfig.shadow reloaded');
     }
 
     if (changedConfig === 'package.json') {

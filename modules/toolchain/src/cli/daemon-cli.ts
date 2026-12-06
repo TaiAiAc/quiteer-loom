@@ -83,15 +83,16 @@ function writeWithBackup(filePath: string, content: string, expected?: string | 
 
 function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: string, cacheDir?: string): void {
   const home = os.homedir();
+  const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
   const codexHome = process.env.CODEX_HOME || path.join(home, '.codex');
   const dshHome = process.env.DSH_HOME || path.join(home, '.dsh');
   const agents =
     target === 'all'
       ? ['claude-code', 'antigravity', 'codex', 'cursor', 'deepseek'].filter((id) => {
+          if (id === 'claude-code') return fs.existsSync(claudeDir) || fs.existsSync(path.join(home, '.claude.json'));
           if (id === 'deepseek') return fs.existsSync(dshHome);
           if (id === 'codex') return fs.existsSync(codexHome);
           const dirMap: Record<string, string> = {
-            'claude-code': '.claude',
             antigravity: '.gemini',
             cursor: '.cursor',
           };
@@ -148,7 +149,7 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
       written.push(...result.written);
       console.log(result.launchCommand);
     } else if (agent === 'claude-code' || agent === 'claude') {
-      const p1 = path.join(home, '.claude', 'settings.json');
+      const p1 = outsideProject(path.join(claudeDir, 'settings.json'));
       const p2 = claudeProfile;
       const before = fs.existsSync(p2) ? fs.readFileSync(p2, 'utf8') : null;
       const profile = JSON.parse(before ?? '{}');
@@ -156,9 +157,24 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
         || (profile.mcpServers !== undefined && (!profile.mcpServers || typeof profile.mcpServers !== 'object' || Array.isArray(profile.mcpServers)))) {
         throw new Error('Claude 用户配置的 mcpServers 格式无效。');
       }
-      profile.mcpServers = { ...profile.mcpServers, ...buildMcpObj('claude-code').mcpServers };
-      writeWithBackup(p1, JSON.stringify(buildHooksObj('claude-code', 'Bash|Edit|Write|MultiEdit', 'Edit|Write|MultiEdit'), null, 2));
-      writeWithBackup(p2, JSON.stringify(profile, null, 2), before);
+      const beforeHooks = fs.existsSync(p1) ? fs.readFileSync(p1, 'utf8') : null;
+      const groups = buildHooksObj('claude-code', 'Bash|Edit|Write|MultiEdit', 'Edit|Write|MultiEdit').hooks;
+      const desired = Object.fromEntries(Object.entries(groups).map(([event, rows]) => [event, rows[0]]));
+      const hooks = editConfig('hooks', beforeHooks ?? '', desired, desired);
+      if (hooks.conflicts.length) throw new Error('已有其他 Loom Hook：' + hooks.conflicts.join(', '));
+      profile.mcpServers ??= {};
+      for (const [name, server] of Object.entries(buildMcpObj('claude-code').mcpServers)) {
+        const current = profile.mcpServers[name];
+        if (name !== 'shadow-toolchain' && current !== undefined) continue;
+        if (current !== undefined && (!current || typeof current !== 'object' || Array.isArray(current)
+          || current.url !== undefined || (current.type !== undefined && current.type !== 'stdio'))) {
+          throw new Error('同名 MCP 配置冲突：' + name);
+        }
+        profile.mcpServers[name] = { ...current, ...server };
+      }
+      const after = JSON.stringify(profile, null, 2);
+      if (hooks.text !== beforeHooks) writeWithBackup(p1, hooks.text, beforeHooks);
+      if (after !== before) writeWithBackup(p2, after, before);
       written.push(p1, p2);
     } else if (agent === 'antigravity' || agent === 'agy') {
       const p1 = path.join(home, '.gemini', 'config', 'mcp_config.json');

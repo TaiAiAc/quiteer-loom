@@ -728,7 +728,7 @@ fn run_compact_response(response: Result<String, String>, json_output: bool, str
         if json_output {
             return ExitCode::SUCCESS;
         }
-        if let Some(text) = v.get("result").and_then(|r| r.get("compactText")).and_then(|t| t.as_str()) {
+        if let Some(text) = v.get("result").and_then(|r| r.get("compactText").or_else(|| r.get("markdown"))).and_then(|t| t.as_str()) {
             println!("{}", text);
             return ExitCode::SUCCESS;
         }
@@ -931,19 +931,7 @@ fn main() -> ExitCode {
             escape_json_string(&opts.caller),
             base_part
         );
-        match send_ndjson_request(&ep.socket_path, &req) {
-            Ok(raw) => {
-                if opts.json_output {
-                    println!("{}", raw);
-                } else if let Ok(v) = parse_json(&raw) {
-                    if let Some(md) = v.get("result").and_then(|r| r.get("markdown")).and_then(|m| m.as_str()) {
-                        println!("{}", md);
-                    }
-                }
-                return ExitCode::SUCCESS;
-            }
-            Err(err) => return handle_unreachable(opts.strict, &err),
-        }
+        return run_compact_response(send_ndjson_request(&ep.socket_path, &req), opts.json_output, true);
     }
 
     if opts.subcommand == Subcommand::Guard {

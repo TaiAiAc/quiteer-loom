@@ -5,6 +5,20 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Resolve existing ancestors before creating anything, including when a cache symlink points into the host.
+pub fn physical_destination(path: &Path) -> std::io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(p) => Ok(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+            match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) => Ok(physical_destination(parent)?.join(name)),
+                _ => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkspaceEndpoint {
     pub project_root: String,

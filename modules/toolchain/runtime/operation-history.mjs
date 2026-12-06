@@ -222,7 +222,7 @@ export function previewRestore(ctx, id) {
 export function restoreHistory(ctx, id, confirmed, token) {
   if (confirmed !== true) throw new Error('恢复历史数据需要确认。');
   const entry = lookupHistory(ctx, id);
-  if (entry.archive) return restoreArchive(ctx, entry, token);
+  if (entry.archive) return locked(ctx, id, () => restoreArchive(ctx, lookupHistory(ctx, id), token));
   return locked(ctx, dataFile({ ...ctx, project: entry.project }, entry.kind), () => {
     const { scope, changes, current, conflicts, token: actual } = restoration(ctx, lookupHistory(ctx, id));
     if (conflicts && !token) throw new Error('数据已有后续修改，请先预览，并携带预览编号确认恢复。');
@@ -243,8 +243,17 @@ function removeEntry(ctx, id) {
   if (publicEntry(entry).status === 'pending' || entry.restoring) throw new Error('该操作尚在执行或等待核对。');
   const record = start({ ...ctx, project: entry.project }, '清理操作记录', id);
   try {
-    if (entry.archive) fs.rmSync(path.join(historyDirectory(ctx), 'archives', id), { recursive: true, force: true });
+    const archiveId = entry.archive ? id : entry.cleanupArchive;
+    if (archiveId) {
+      // Keep a retryable cleanup receipt before unlinking the original record.
+      record.cleanupArchive = archiveId;
+      atomicJson(filename(ctx, record.id), record);
+    }
     fs.unlinkSync(filename(ctx, id));
+    if (archiveId && !fs.existsSync(filename(ctx, archiveId))) {
+      fs.rmSync(path.join(historyDirectory(ctx), 'archives', archiveId), { recursive: true, force: true });
+    }
+    delete record.cleanupArchive;
   }
   catch (err) { finish(ctx, record, 'failed'); throw err; }
   finish(ctx, record, 'success');
@@ -267,6 +276,39 @@ function copyArchive(from, to, legacy = false) {
     else throw new Error('任务包包含无法备份的链接或特殊文件。');
   }
 }
+function archiveInventory(root, version, expected) {
+  const files = new Map();
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  function scan(dir) {
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error('归档目录无效：' + dir);
+    for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, item.name);
+      const relative = path.relative(root, file).split(path.sep).join('/');
+      if (item.isDirectory()) { scan(file); continue; }
+      if (!item.isFile()) throw new Error('归档包含特殊文件：' + relative);
+      const digest = createHash('sha256');
+      const fd = fs.openSync(file, 'r');
+      try {
+        let length;
+        while ((length = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) digest.update(chunk.subarray(0, length));
+      } finally { fs.closeSync(fd); }
+      files.set(relative, digest.digest('hex'));
+    }
+  }
+  scan(root);
+  if (expected) {
+    for (const [name, digest] of expected) {
+      if (files.get(name) !== digest) throw new Error('归档文件缺失或已改变：' + name);
+    }
+    if (files.size !== expected.length) throw new Error('归档文件清单已改变。');
+  }
+  if (!files.has('task.md')) throw new Error('归档缺少 task.md。');
+  const assets = [...files.keys()].filter(name => name.startsWith('assets/')).length;
+  if (Number.isInteger(version.assetCount) && assets !== version.assetCount) {
+    throw new Error('归档附件数不符：预期 ' + version.assetCount + '，实际 ' + assets);
+  }
+  return [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+}
 export function retainArchive(ctx, taskId, version) {
   const dir = archiveDir(ctx, taskId);
   if (!Number.isSafeInteger(version.version) || version.version < 1) throw new Error('版本号无效');
@@ -277,7 +319,7 @@ export function retainArchive(ctx, taskId, version) {
   const backup = path.join(historyDirectory(ctx), 'archives', entry.id);
   try {
     copyArchive(from, backup, from === dir);
-    entry.archive = { taskId, version };
+    entry.archive = { taskId, version, files: archiveInventory(backup, version) };
     finish(ctx, entry, 'success');
   } catch (err) {
     fs.rmSync(backup, { recursive: true, force: true });
@@ -288,7 +330,8 @@ function archivePreview(ctx, entry) {
   const dir = archiveDir({ ...ctx, project: entry.project }, entry.archive.taskId);
   const index = readJson(path.join(dir, 'index.json'), null);
   if (!index || !Array.isArray(index.versions)) throw new Error('无法读取当前任务包索引。');
-  return { kind: 'archive', targets: [entry.target], conflicts: 0, token: hash(JSON.stringify([entry.id, entry.project, entry.archive, index])),
+  const files = archiveInventory(path.join(historyDirectory(ctx), 'archives', entry.id), entry.archive.version, entry.archive.files);
+  return { kind: 'archive', targets: [entry.target], conflicts: 0, token: hash(JSON.stringify([entry.id, entry.project, entry.archive, index, files])),
     description: '将在此任务包中新增一个本地版本，包含当时的表格、摘要和附件。' };
 }
 function restoreArchive(ctx, entry, token) {
@@ -296,7 +339,8 @@ function restoreArchive(ctx, entry, token) {
   const dir = archiveDir(scope, entry.archive.taskId);
   const unlock = lockfile.lockSync(dir, { stale: 120_000 });
   try {
-    if (token && archivePreview(ctx, entry).token !== token) throw new Error('任务包在预览后已变化，请重新确认。');
+    const preview = archivePreview(ctx, entry);
+    if (token && preview.token !== token) throw new Error('任务包在预览后已变化，请重新确认。');
     const indexFile = path.join(dir, 'index.json'), index = readJson(indexFile, null);
     if (!index || !Array.isArray(index.versions)) throw new Error('无法读取当前任务包索引。');
     if (index.versions.some(v => v.restoredFrom === entry.id)) return { restored: false };
@@ -308,6 +352,10 @@ function restoreArchive(ctx, entry, token) {
     const stage = fs.mkdtempSync(path.join(dir, '.restore-'));
     try {
       copyArchive(path.join(historyDirectory(ctx), 'archives', entry.id), stage);
+      const staged = archiveInventory(stage, entry.archive.version, entry.archive.files);
+      if (hash(JSON.stringify([entry.id, entry.project, entry.archive, index, staged])) !== preview.token) {
+        throw new Error('归档或索引在恢复期间已变化。');
+      }
       fs.renameSync(stage, destination);
       index.versions.push({ ...entry.archive.version, version: n, pullRev: n, createdAt: new Date().toISOString(), pinned: true, restoredFrom: entry.id });
       index.currentPullRev = index.currentVersion = n;

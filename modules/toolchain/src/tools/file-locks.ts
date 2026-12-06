@@ -256,8 +256,13 @@ export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport
   const rawWt = gitOutput(projectRoot, ['worktree', 'list', '--porcelain', '-z']);
   const worktrees: WorktreeSummary[] = [];
   const warnings: string[] = [];
-  const refs = gitOutput(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads/main', 'refs/heads/master']).split('\n');
-  const base = ['refs/heads/main', 'refs/heads/master'].find(ref => refs.includes(ref));
+  const refs = new Set(gitOutput(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin']).trimEnd().split('\n'));
+  let defaultRemote: string | undefined;
+  try { defaultRemote = gitOutput(projectRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']).trim(); }
+  catch { /* Local-only repositories may have no remote HEAD. */ }
+  const localDefault = defaultRemote?.replace(/^refs\/remotes\/origin\//, 'refs/heads/');
+  const base = [localDefault, defaultRemote, 'refs/heads/main', 'refs/heads/master'].find(ref => ref && refs.has(ref));
+  if (!base) warnings.push('无法确定默认分支，已提交的分支变更未扫描。');
   for (const block of rawWt.split('\0\0')) {
     if (!block) continue;
     const fields = block.split('\0');
@@ -271,7 +276,7 @@ export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport
       const status = gitOutput(wtPath, ['status', '--porcelain=v1', '--untracked-files=all', '-z']);
       for (const file of parsePorcelainV1Z(status)) files.add(file);
       if (base && branchRef !== base) {
-        const difference = gitOutput(wtPath, ['diff', '--name-only', '-z', base + '...HEAD']);
+        const difference = gitOutput(wtPath, ['diff', '--no-renames', '--name-only', '-z', base + '...HEAD', '--']);
         for (const file of difference.split('\0')) if (file) files.add(file);
       }
     } catch {

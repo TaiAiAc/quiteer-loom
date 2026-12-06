@@ -1,3 +1,5 @@
+#[path = "../../../../crates/shared/harness_json.rs"]
+mod harness_json;
 use shadow_core::json::escape_json_string;
 use std::env;
 use std::fs;
@@ -96,7 +98,8 @@ fn toolchain_node() -> Option<PathBuf> {
 /// 自动探测本机已安装的 AI Coding 工具
 pub fn detect_installed_agents() -> String {
     let home = home_dir();
-    let claude = home.join(".claude").exists();
+    let claude = env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude")).exists() || home.join(".claude.json").exists();
     let antigravity = home.join(".gemini").exists();
     let codex = home.join(".codex").exists();
     let cursor = home.join(".cursor").exists();
@@ -115,14 +118,25 @@ pub fn write_agent_config_with_backup(
     project_root: &str,
 ) -> Result<String, String> {
     let claude_user = target_path == "~/.claude.json";
+    let claude_hooks = target_path == "~/.claude/settings.json";
+    let custom = env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     let full_path = if claude_user {
-        env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(home_dir).join(".claude.json")
+        custom.unwrap_or_else(home_dir).join(".claude.json")
+    } else if claude_hooks {
+        custom.unwrap_or_else(|| home_dir().join(".claude")).join("settings.json")
     } else { expand_target_path(target_path, project_root) };
+    let claude = claude_user || claude_hooks;
+    if claude {
+        let abs = std::path::absolute(&full_path).map_err(|e| e.to_string())?;
+        let dest = shadow_core::workspace::physical_destination(&abs).map_err(|e| e.to_string())?;
+        let host = fs::canonicalize(project_root).map_err(|e| e.to_string())?;
+        if dest.starts_with(host) || full_path.is_symlink() { return Err("Claude 配置目标必须位于宿主项目外且不是符号链接。".into()); }
+    }
     if let Some(parent) = full_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
     }
 
-    let before = if claude_user {
+    let before = if claude {
         match fs::read_to_string(&full_path) {
             Ok(text) => Some(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -130,22 +144,17 @@ pub fn write_agent_config_with_backup(
         }
     } else { None };
     let merged;
-    let content = if let Some(original) = before.as_deref() {
-        let read_json = |text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| e.to_string());
-        let mut current = read_json(original)?;
-        let incoming = read_json(content)?;
-        let servers = current.as_object_mut().ok_or("Claude 用户配置必须是 JSON 对象")?
-            .entry("mcpServers").or_insert_with(|| serde_json::json!({})).as_object_mut()
-            .ok_or("Claude mcpServers 必须是 JSON 对象")?;
-        servers.extend(incoming["mcpServers"].as_object().ok_or("缺少 mcpServers")?.clone());
-        merged = serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?;
+    let content = if claude {
+        let original = before.as_deref().unwrap_or("");
+        merged = if claude_hooks { harness_json::merge_hooks(original, content)? }
+            else { harness_json::claude_profile(original, content)? };
         &merged
     } else { content };
     let backup_path = shadow_core::backup::backup_existing(&full_path)
         .map_err(|e| format!("创建备份失败: {e}"))?
         .map(|bak| bak.to_string_lossy().into_owned());
 
-    if claude_user {
+    if claude {
         let mut pending = tempfile::NamedTempFile::new_in(full_path.parent().ok_or("Claude 配置目录无效")?)
             .map_err(|e| e.to_string())?;
         pending.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
