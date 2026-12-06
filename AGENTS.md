@@ -1,9 +1,18 @@
 # AGENTS.md — Quiteer Loom 仓库协作红线
 
+## 核心红线（开工前必读，一票否决）
+
+- 保证相同输入与工程状态得到唯一结果。失败时返回非零退出码、结构化错误码和 `incomplete: true`。
+- 只用标准 CLI / MCP / Hooks 接入，保持模型与 Harness 无关，禁止内置 AI 生成。
+- 保持宿主仓库零侵入，将影子状态、索引与诊断隔离在宿主工作树之外。
+- 保持 GUI 与 CLI 能力对等，让 Agent 可通过 CLI / MCP 完成每项核心操作。
+- 保持内核极简，只收高频、通用、确定性能力，通过稳定契约接入外部资料源。
+- 新需求、PR 或方案与任一红线冲突时，立即停止实现并向用户提出异议。完整定义以 [DESIGN.md](./DESIGN.md) 为准。
+
 本文件仅用于约束维护 `TaiAiAc/quiteer-loom` 源码仓库本身的 AI Coding Agent（Codex / Claude Code / Antigravity / Cursor）。
 
 ## 1. 产品定位与架构铁律
-- **核心定位**：面向 Electron / Tauri + Vue + TypeScript 项目的后台「影子工具链 + AI 托管控制面」，纯被 Coding Harness 调用。
+- **适用工程**：面向 Electron / Tauri + Vue + TypeScript 项目，后台影子工具链同时服务桌面工作台与 Coding Harness。
 - **100% 宿主仓库零侵入**：任何功能绝不得向用户业务仓库写入规则、配置、缓存、图片或额外 Git 提交。所有运行时数据必须隔离在 `~/.cache/shadow-toolchain/<project-hash>/`、`~/.config/quiteer-loom/`（密钥文件权限 `0600`）与独立引用 `refs/quiteer-snapshots/*`。
 - **GUI 与 CLI 100% 功能对等**：桌面端给人用，Rust `shadow-check` 与 Node `shadow-daemon` CLI 给 Harness 用；新增桌面端管理能力时必须同步暴露对应 CLI 子命令或 MCP 工具。
 - **禁止引入 Vitest**：TypeScript 测试统一使用 Node 内置测试运行器（`tsx --test`），Rust 测试统一使用 `cargo test`。

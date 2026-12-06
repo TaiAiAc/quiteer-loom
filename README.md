@@ -1,6 +1,6 @@
 # Quiteer Loom
 
-Quiteer Loom 把本地项目的诊断、待办和工作区工具接给你已经在用的 AI 编程助手。你在桌面端选项目、登记飞书表格、看运行状态；Codex、Claude Code、Cursor 或 Antigravity 通过 MCP 和 `shadow-check` 读取同一个项目的数据。
+Quiteer Loom 是零侵入、百分百确定性的 AI 编程外挂工具链，不挑模型，也不挑 Harness。你在桌面端选项目、登记资料源、看运行状态，编程助手通过 CLI、MCP 或 Hooks 读取同一份工程事实，并在多个会话同时改文件时检查冲突。
 
 例如，把一条带截图的 Bug 放进工作区待办，再对助手说「用 Loom 看看这个项目还有什么待办」。它可以读到任务和附件。改完 Vue 或 TypeScript 文件后，还能单独查询这次改动的诊断结果。
 
