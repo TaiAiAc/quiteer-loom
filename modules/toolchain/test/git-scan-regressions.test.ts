@@ -62,6 +62,10 @@ test('release notes preserve an empty explicit range and reject an invalid base'
   const ws = new ShadowWorkspace(repo, path.join(tmp, 'cache'));
   fs.writeFileSync(path.join(repo, 'draft.vue'), 'one');
   git(repo, 'add', '.'); git(repo, 'commit', '-m', 'base');
+  const nonGit = path.join(tmp, 'outside');
+  fs.mkdirSync(nonGit);
+  const local = generateReleaseNotes(nonGit, new ShadowWorkspace(nonGit, path.join(tmp, 'cache')));
+  assert.match(local.markdown, /仅汇总本地待办与任务/);
   const base = git(repo, 'rev-parse', 'HEAD');
   fs.writeFileSync(path.join(repo, 'shipped.vue'), 'two');
   git(repo, 'add', '.'); git(repo, 'commit', '-m', 'shipped');

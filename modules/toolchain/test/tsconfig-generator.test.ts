@@ -85,9 +85,9 @@ test('a package preset inherited through a local config preserves strict diagnos
   fs.mkdirSync(pkg, { recursive: true });
   fs.mkdirSync(path.join(root, 'config'));
   fs.mkdirSync(path.join(root, 'src'));
-  fs.writeFileSync(path.join(pkg, 'tsconfig.json'), '{"compilerOptions":{"strictNullChecks":true}}');
+  fs.writeFileSync(path.join(pkg, 'tsconfig.json'), '{"compilerOptions":{"strictNullChecks":true},"include":["${configDir}/src/**/*.ts"]}');
   const base = path.join(root, 'config', 'base.json');
-  fs.writeFileSync(base, '{"extends":"qa-preset/tsconfig.json","include":["../src/**/*.ts"]}');
+  fs.writeFileSync(base, '{"extends":"qa-preset/tsconfig.json"}');
   fs.writeFileSync(path.join(root, 'tsconfig.json'), '{"extends":"./config/base"}');
   fs.writeFileSync(path.join(root, 'src/core.ts'), 'export const greeting: string = null;');
   const ws = new ShadowWorkspace(root, path.join(temp, 'cache'));

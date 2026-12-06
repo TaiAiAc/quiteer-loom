@@ -174,7 +174,7 @@ export function resolveSolutionTypecheckConfig(projectRoot: string, configPath: 
 
 function toPosixRelative(fromDir: string, targetAbs: string): string {
   const rel = path.relative(fromDir, targetAbs).split(path.sep).join('/');
-  return rel.startsWith('.') ? rel : `./${rel}`;
+  return path.isAbsolute(rel) || rel.startsWith('.') ? rel : `./${rel}`;
 }
 
 function rewriteGlobOrPath(fromDir: string, baseDir: string, entry: string): string {
@@ -195,7 +195,15 @@ function resolvePreset(config: string, preset: string): string {
   return resolved;
 }
 
-function loadFlattenedLocalTsconfig(config: string, stack = new Set<string>()): RawTsConfig {
+function configPathValue(value: string, declaringDir: string, projectConfigDir: string): string {
+  const prefix = '${configDir}';
+  if (value === prefix || value.startsWith(prefix + '/') || value.startsWith(prefix + '\\')) {
+    return path.join(projectConfigDir, value.slice(prefix.length));
+  }
+  return path.resolve(declaringDir, value);
+}
+
+function loadFlattenedLocalTsconfig(config: string, projectConfigDir = path.dirname(config), stack = new Set<string>()): RawTsConfig {
   const abs = fs.realpathSync(config);
   if (stack.has(abs)) throw new Error('tsconfig 循环继承：' + abs);
   const ancestors = new Set(stack).add(abs);
@@ -203,16 +211,22 @@ function loadFlattenedLocalTsconfig(config: string, stack = new Set<string>()): 
   const dir = path.dirname(abs);
   let base: RawTsConfig = {};
   for (const preset of Array.isArray(raw.extends) ? raw.extends : raw.extends ? [raw.extends] : []) {
-    base = mergeTsconfigs(base, loadFlattenedLocalTsconfig(resolvePreset(abs, preset), ancestors));
+    base = mergeTsconfigs(base, loadFlattenedLocalTsconfig(resolvePreset(abs, preset), projectConfigDir, ancestors));
   }
   delete raw.extends;
   for (const key of ['include', 'exclude', 'files'] as const) {
-    if (raw[key]) raw[key] = raw[key].map(value => path.resolve(dir, value));
+    if (raw[key]) raw[key] = raw[key].map(value => configPathValue(value, dir, projectConfigDir));
   }
   const options = raw.compilerOptions;
   if (options) {
-    if (typeof options.baseUrl === 'string') options.baseUrl = path.resolve(dir, options.baseUrl);
-    if (Array.isArray(options.typeRoots)) options.typeRoots = options.typeRoots.map(root => path.resolve(dir, root));
+    for (const key of ['baseUrl', 'rootDir']) {
+      const value = options[key];
+      if (typeof value === 'string') options[key] = configPathValue(value, dir, projectConfigDir);
+    }
+    for (const key of ['typeRoots', 'rootDirs']) {
+      const value = options[key];
+      if (Array.isArray(value)) options[key] = value.map(root => configPathValue(root, dir, projectConfigDir));
+    }
     if (options.paths && typeof options.paths === 'object') {
       raw[pathsDirectory] = dir;
     }
@@ -297,7 +311,7 @@ export function generateShadowTsconfig(
       if (Array.isArray(targets)) {
         rewrittenPaths[alias] = targets
           .filter((t): t is string => typeof t === 'string')
-          .map((t) => rewriteGlobOrPath(shadowDir, pathResolveBase, t));
+          .map((t) => toPosixRelative(shadowDir, configPathValue(t, pathResolveBase, hostBaseDir)));
       }
     }
     rawCompilerOptions.paths = rewrittenPaths;

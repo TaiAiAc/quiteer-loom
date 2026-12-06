@@ -12,7 +12,7 @@ export interface ReleaseNotesResult {
 }
 
 function git(root: string, args: string[]): string {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000 });
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000 });
 }
 
 /**
@@ -25,24 +25,34 @@ export function generateReleaseNotes(
   baseRef?: string,
 ): ReleaseNotesResult {
   let branch: string;
+  let gitAvailable = true;
   try { branch = git(projectRoot, ['symbolic-ref', '--short', 'HEAD']).trim(); }
-  catch { branch = git(projectRoot, ['rev-parse', '--short', 'HEAD']).trim(); }
+  catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stderr?: string };
+    if (failure.code === 'ENOENT' || failure.stderr?.includes('not a git repository')) {
+      gitAvailable = false;
+      branch = 'unknown';
+    } else {
+      branch = git(projectRoot, ['rev-parse', '--short', 'HEAD']).trim();
+    }
+  }
   let range: string | undefined;
   if (baseRef?.trim()) {
     let base: string;
     try { base = git(projectRoot, ['rev-parse', '--verify', '--end-of-options', baseRef.trim() + '^{commit}']).trim(); }
     catch { throw new Error('无效的发布基线：' + baseRef); }
     range = base + '...HEAD';
-  } else {
+  } else if (gitAvailable) {
     try { git(projectRoot, ['rev-parse', '--verify', 'HEAD~5']); range = 'HEAD~5..HEAD'; }
     catch { /* A short history uses the current worktree. */ }
   }
-  const status = range ? '' : git(projectRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  const status = range || !gitAvailable ? '' : git(projectRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
   const changedFiles = range
     ? git(projectRoot, ['diff', '--name-only', '-z', range, '--']).split('\0').filter(Boolean)
     : [...new Set(parsePorcelainV1Z(status))];
   const statOut = range ? git(projectRoot, ['diff', '--stat', range, '--']).trimEnd() : changedFiles.join('\n');
   const commits = range ? git(projectRoot, ['log', '-n', '8', '--pretty=format:- %h %s', range.replace('...', '..'), '--']) : '';
+  const scope = gitAvailable ? range ?? '当前工作树（含暂存与未跟踪文件）' : 'Git 不可用，仅汇总本地待办与任务';
   const doneTodos = listWorkspaceTodos(workspace, 'done');
   const tasks = listTaskPackets(workspace);
 
@@ -61,7 +71,7 @@ export function generateReleaseNotes(
   const lines: string[] = [
     `# 提测回归清单（分支：${branch}）`,
     '',
-    `> 生成时间：${new Date().toLocaleString()} · 范围：${range ?? '当前工作树（含暂存与未跟踪文件）'} · 变更文件数：${changedFiles.length} · 已完成待办：${doneTodos.length}`,
+    `> 生成时间：${new Date().toLocaleString()} · 范围：${scope} · 变更文件数：${changedFiles.length} · 已完成待办：${doneTodos.length}`,
     '',
     '## 1. 已闭环待办与任务',
   ];
