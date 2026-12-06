@@ -2,7 +2,16 @@
 
 ## 能看到 Loom 工具，调用却超时
 
-先在同一目录运行 `shadow-check status --project . --json`，再试 `shadow-check bootstrap --project . --strict`。若严格启动失败，用 `shadow-check doctor --project . --json` 看工具链资源和可执行程序是否可达。独立 CLI 压缩包只包含 Rust 客户端；在没有桌面资源的机器上，需要另外提供 daemon。若终端可用而 MCP 超时，核对客户端实际启动的 command、参数和项目绝对路径。
+在目标项目的终端分别检查运行时和连接状态。
+
+```sh
+shadow-check doctor --project . --json
+shadow-check status --project . --json
+```
+
+- **找不到运行时。** 检查 `doctor` 的 `daemonRuntime` 和 `mcpRuntime`。v0.3.6 起的官方独立 CLI 包随附 Node、daemon 和 MCP。任一项为 `false` 时，先确认终端调用的是刚安装的 CLI，再从同版归档完整解压，将 `quiteer-loom-runtime/` 保留在可执行文件旁边。重新运行 `doctor`。若使用早期仅含单个可执行文件的归档，可换用完整独立包。
+- **运行时可用，项目离线。** 两项均为 `true` 而 `status` 返回 `OFFLINE` 时，运行 `shadow-check bootstrap --project . --strict`，再运行上面的 `status`。看到 `ok: true` 后，核对 `result.projectRoot` 指向当前项目。若严格启动失败，保留命令的 stderr。
+- **终端在线，Agent 仍超时。** 在客户端核对 MCP 的启动命令和 `--project` 绝对路径，重连后调用 `get_daemon_status`，核对它返回的项目路径。[接入并验证 Agent](./ai-agents)
 
 ## 桌面有待办，Agent 却说列表为空
 

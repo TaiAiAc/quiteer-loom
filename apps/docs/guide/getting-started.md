@@ -4,7 +4,7 @@
 
 ## 选择安装包
 
-先安装桌面版。安装包中带有 `shadow-check` 和它需要的守护进程、Node 运行时及工具资源。新版独立 CLI 归档也随附运行时。手动解压时，请将 `quiteer-loom-runtime/` 与可执行文件放在同一目录。旧归档如果只有一个可执行文件，可安装同版桌面资源。 [官方发行页](https://github.com/TaiAiAc/quiteer-loom/releases/latest)
+使用桌面工作台时，下载下表中的安装包，其中带有 `shadow-check` 和它需要的守护进程、Node 运行时及工具资源。只用终端时，可直接下载本机的独立 CLI 归档。v0.3.6 起的独立包也随附运行时。手动解压时，请将 `quiteer-loom-runtime/` 与可执行文件放在同一目录。旧归档如果只有一个可执行文件，可安装同版桌面资源。 [官方发行页](https://github.com/TaiAiAc/quiteer-loom/releases/latest)
 
 | 系统 | 在发布页选择 | 第一次打开 |
 | --- | --- | --- |
@@ -56,8 +56,7 @@ git init
 shadow-check bootstrap --project . --strict
 shadow-check todo add "验收登录页" --project . --strict
 shadow-check todo --project . --strict
-shadow-check todo done T-01 --project . --strict
-shadow-check daemon stop --project .
+git status --short
 ```
 
-`bootstrap` 会确认当前项目的 IPC 端点能应答；空项目里的类型引擎可能暂时不可用，仍然可以保存和读取待办。想让 Agent 接手刚才的任务，继续做一次 MCP 读回。[接入并验证 Agent](./ai-agents)
+`bootstrap` 会确认当前项目的 IPC 端点能应答；空项目里的类型引擎可能暂时不可用，仍然可以保存和读取待办。记下返回的待办编号，保持这个项目的 daemon 运行，接着用 Agent 读回同一条待办。[接入并验证 Agent](./ai-agents)

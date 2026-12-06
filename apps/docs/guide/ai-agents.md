@@ -4,9 +4,9 @@
 
 ## 选择客户端和项目
 
-先在桌面工作台连接目标项目，打开「接入 → AI 工具」，选自己正在使用的客户端，查看生成的命令和项目路径。手动接入支持 Codex、Claude Code、Cursor 和 Antigravity 的接入配置。已经维护个人配置的用户可以复制 Loom 对应的段落，合入客户端已有设置。
+使用桌面版时，先在工作台连接目标项目，打开「接入 → AI 工具」，选自己正在使用的客户端，查看生成的命令和项目路径。手动接入支持 Codex、Claude Code、Cursor 和 Antigravity 的接入配置。已经维护个人配置的用户可以复制 Loom 对应的段落，合入客户端已有设置。
 
-用 CLI 生成整份配置时，一次只选一个客户端。下面的例子会改动当前用户的 Codex 配置；已有文件会在覆盖前生成同目录备份。`--no-rules` 跳过规则文件同步。
+只用终端时，在刚才创建待办的项目目录运行接入命令，选择自己正在使用的客户端。下面的例子会改动当前用户的 Codex 配置；已有文件会在覆盖前生成同目录备份。`--no-rules` 跳过规则文件同步。
 
 ```sh
 shadow-check setup codex --project . --no-rules
@@ -25,9 +25,11 @@ shadow-check setup codex --project . --no-rules
 
 ## 完成第一轮验收
 
-1. 在刚登记的项目里开一个新 Agent 会话。输入：「请调用 Loom 的 `list_todos`，告诉我哪一条的标题是『验收登录页』，带上编号。」
-2. 展开工具调用记录，核对返回的编号和标题。再在终端运行 `shadow-check todo --strict --project .` 作对照。切换到其他项目时先核对生成参数中的 `--project`。
-3. 确认两边一致后，可以让 Agent 把这条临时待办标为完成，再从桌面刷新。「已完成」应出现在同一个项目的同一个编号上。
+1. 在创建待办的目录运行 `shadow-check status --project . --json`。若返回 `OFFLINE`，运行 `shadow-check bootstrap --project . --strict`，然后再查一次状态。看到 `ok: true` 且 `result.projectRoot` 是这个项目，再继续。
+2. 在该项目打开 Agent 会话，输入：「先调用 Loom 的 `get_daemon_status`，告诉我项目路径；确认是当前项目后，再调用 `list_todos` 查找『验收登录页』，返回编号、标题和状态。」展开两次工具调用记录。若状态查询失败，先恢复连接。单独的 `list_todos` 在离线时也可能从本地读到待办。
+3. 在同一目录运行 `shadow-check todo --strict --project .`，核对编号、标题和状态。两端一致后，可以让 Agent 把这条练习待办标为完成，再运行同一条 CLI 命令，核对该编号已完成。
+
+验收完成后，如果要结束这个临时项目，运行 `shadow-check daemon stop --project .`。下次继续时，从第 1 步重新确认连接。
 
 **工具出现但调用超时**时，先做本机健康检查。**能读到待办但内容不对**时，先核对项目路径。两种情况的调查方向不同。[按症状排错](./troubleshooting)
 
