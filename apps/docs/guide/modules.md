@@ -10,6 +10,6 @@
 
 - **保存代码现场**时，执行 `shadow-check snapshot before-refactor`，然后用 `git for-each-ref refs/quiteer-snapshots/` 找到引用。`git show <引用>` 可以先检查内容。快照使用 `git stash create`，没有跟踪的新文件不能依靠这个机制备份。
 - 要**恢复 Loom 中的一次修改**，打开「工作区 → 操作记录」，选项目与记录，先预览。终端等价入口是 `shadow-check history list --project .` 和 `shadow-check history preview <记录ID> --project .`。若预览提示有后续修改，先查看冲突；预览后数据再变动时需重新预览。
-- 要**找回特定需求**，从任务包的版本列表选择相应批次。固定版本用于保留资料，向外部表格回填会更改远端记录，执行前核对目标。
+- 要**找回特定需求**，用 `shadow-check task` 找到对应任务包。用 `manage_task_version` 固定需要保留的归档版本。向外部表格回填会更改远端记录，执行前核对目标。
 
 [Git 快照实现](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/src/tools/snapshot.ts) · [操作记录和恢复校验](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/runtime/operation-history.mjs)

@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { feishuTaskMethods, type FeishuTaskMethod, type FeishuTaskResult } from '@shadow/protocol';
-import type { AgentCaller, DaemonHealthResult, ProjectContextSummary } from '@shadow/protocol';
+import type { AgentCaller, DaemonHealthResult, ProjectContextSummary, TelemetrySnapshot } from '@shadow/protocol';
 import { z } from 'zod';
 import type { WorkspaceTodo } from '../tools/todos.js';
 import { daemonPath, readLiveWithDaemon, SOURCE_IPC_TIMEOUT_MS } from './live-source-client.js';
@@ -218,6 +218,16 @@ export function createShadowMcpServer(
           ],
         };
       }
+    },
+  );
+
+  server.tool(
+    'get_telemetry',
+    'Read the telemetry snapshot for the bound project, including aggregated diagnostic loop alerts.',
+    {},
+    async () => {
+      const snapshot = await client.call<TelemetrySnapshot>('get_telemetry', {});
+      return { structuredContent: { ...snapshot }, content: [{ type: 'text', text: JSON.stringify(snapshot) }] };
     },
   );
 
