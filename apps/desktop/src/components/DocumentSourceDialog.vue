@@ -541,7 +541,7 @@ onMounted(async () => {
       <SAlert v-if="showSeparateError" color="destructive" :description="error" role="alert" />
       <SAlert v-if="lanhu && !queue?.running && failedPages.length" color="destructive" variant="soft"
         :description="failedAlertDescription" role="alert">
-        <template #action>
+        <template #trailing>
           <SButton size="sm" variant="outline" :disabled="busy || serviceRemaining > 0" @click="retryFailedPages">
             {{ serviceRemaining ? `限流中（${serviceRemaining} 分钟后可重试）` : `重新拉取失败项 (${failedPages.length})` }}
           </SButton>
@@ -549,7 +549,7 @@ onMounted(async () => {
       </SAlert>
       <SAlert v-if="lanhu && queue?.running" color="info" variant="soft"
         :description="`串行队列拉取中（并发 1 · 已完成 ${queue.completed} / ${queue.total} 页${queue.skipped ? `，跳过已同步 ${queue.skipped} 页` : ''}）${queue.currentTitle ? `：${queue.currentTitle}` : ''}`">
-        <template #action>
+        <template #trailing>
           <SButton size="sm" variant="outline" @click="cancelQueue">停止队列</SButton>
         </template>
       </SAlert>
