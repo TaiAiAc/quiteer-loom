@@ -16,6 +16,7 @@ export const SECRETS_PATH = path.join(
 export const DEFAULT_CALLBACK_PORT = 41928;
 export const DEFAULT_REDIRECT_URI = `http://127.0.0.1:${DEFAULT_CALLBACK_PORT}/feishu/callback`;
 export const TASK_V2_SCOPES = 'task:task:read task:task:write task:tasklist:read task:comment:read task:comment:write';
+export const TASK_MEMBER_NAME_SCOPE = 'contact:user.basic_profile:readonly';
 const userRefreshes = new Map();
 const DEFAULT_FEISHU_API_BASE = 'https://open.feishu.cn';
 
@@ -184,7 +185,7 @@ export function runInteractiveOAuthLogin({
     client_id: resolvedAppId,
     response_type: 'code',
     scope: [...new Set([
-      ...(process.env.QUITEER_FEISHU_SCOPES || 'bitable:app:readonly sheets:spreadsheet:readonly drive:drive:readonly wiki:wiki:readonly docx:document:readonly drive:file:download offline_access').split(/\s+/).filter(Boolean),
+      ...(process.env.QUITEER_FEISHU_SCOPES || `bitable:app:readonly sheets:spreadsheet:readonly drive:drive:readonly wiki:wiki:readonly docx:document:readonly drive:file:download offline_access ${TASK_MEMBER_NAME_SCOPE}`).split(/\s+/).filter(Boolean),
       ...TASK_V2_SCOPES.split(' '),
     ])].join(' '),
     redirect_uri: redirectUri,

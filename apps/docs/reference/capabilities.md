@@ -22,6 +22,8 @@
 
 先在「资料源 → 飞书」绑定个人账号。已有账号遇到 `FEISHU_TASK_SCOPE_REQUIRED` 时，可用同一入口重新扫码补授权。自建应用还需要在飞书开放平台开通对应的 Task v2 权限。
 
+桌面端在任务详情的「评论」区可发送纯文本评论。发送评论需要 `task:comment:write`。详情使用 `contact:user.basic_profile:readonly` 查询负责人、关注者和评论作者的姓名，未能获取姓名时会保留成员 ID 缩写。
+
 | 操作 | CLI 示例 | MCP 工具 |
 | --- | --- | --- |
 | 查我的未完成任务 | `shadow-check feishu-tasks list --mine --status open --json` | `list_feishu_tasks` |

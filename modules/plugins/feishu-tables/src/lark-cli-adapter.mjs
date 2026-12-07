@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { openSystemBrowser, TASK_V2_SCOPES } from './auth.mjs';
+import { openSystemBrowser, TASK_MEMBER_NAME_SCOPE, TASK_V2_SCOPES } from './auth.mjs';
 import { ensureLarkCli, findLarkCli } from './install-lark-cli.mjs';
 
 const managedConfig = path.join(os.homedir(), '.config', 'quiteer-loom', 'lark-cli');
@@ -130,7 +130,7 @@ export async function loginWithLarkCli({
   }
   progress({ stage: 'authorize' });
   const grant = JSON.parse(await run(['auth', 'login', '--scope',
-    `bitable:app sheets:spreadsheet wiki:wiki:readonly docx:document:readonly drive:file:download offline_access ${TASK_V2_SCOPES}`, '--no-wait', '--json']));
+    `bitable:app sheets:spreadsheet wiki:wiki:readonly docx:document:readonly drive:file:download offline_access ${TASK_V2_SCOPES} ${TASK_MEMBER_NAME_SCOPE}`, '--no-wait', '--json']));
   if (!grant.device_code) throw new Error('飞书未发起个人授权，请重新绑定。');
   await showVerification('authorize', grant.verification_url, options);
   const timeout = Math.min(1800, Math.max(60, Number(grant.expires_in) || 600)) * 1000 + 10_000;

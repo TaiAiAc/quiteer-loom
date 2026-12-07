@@ -494,6 +494,11 @@ pub fn feishu_tasks_read(
     run_toolchain_args("feishu-tasks", &args, None, None)
 }
 
+pub fn feishu_tasks_comment(task_guid: &str, comment: &str) -> Result<String, String> {
+    let payload = serde_json::json!({ "task_guid": task_guid, "comment": comment }).to_string();
+    run_toolchain_args("feishu-tasks", &["desktop-comment"], Some(&payload), None)
+}
+
 pub fn get_feishu_session_status() -> Result<String, String> {
     run_feishu_args(&["status"], None, None)
 }

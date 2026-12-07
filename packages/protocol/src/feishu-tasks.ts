@@ -17,6 +17,7 @@ export interface FeishuTaskListOptions {
 
 export interface FeishuTaskSummary {
   task_guid: string;
+  task_id?: string;
   title: string;
   status: FeishuTaskStatus;
   due?: { timestamp: string; is_all_day?: boolean };
@@ -24,15 +25,19 @@ export interface FeishuTaskSummary {
   tasklists: string[];
 }
 
+export interface FeishuTaskComment {
+  id: string;
+  content: string;
+  created_at?: string;
+  creator?: { id?: string; name?: string };
+  reply_to_comment_id?: string;
+}
+
 export interface FeishuTaskDetail {
-  task: Record<string, unknown> & { guid: string; summary?: string; description?: string };
-  comments: Array<{
-    id: string;
-    content: string;
-    created_at?: string;
-    creator?: { id?: string; name?: string };
-    reply_to_comment_id?: string;
-  }>;
+  task: Record<string, unknown> & { guid: string; task_id?: string; summary?: string; description?: string };
+  comments: FeishuTaskComment[];
+  memberNames?: Record<string, string>;
+  memberNamesNeedAuthorization?: boolean;
 }
 
 export type FeishuTaskResult<T = unknown> =

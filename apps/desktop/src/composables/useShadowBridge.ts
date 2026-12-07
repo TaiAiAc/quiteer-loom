@@ -1,5 +1,6 @@
 import type {
   ActivityEvent,
+  FeishuTaskComment,
   FeishuTaskDetail,
   FeishuTaskResult,
   FeishuTaskStatus,
@@ -1056,20 +1057,29 @@ type TaskCardData = { tasks: FeishuTaskSummary[]; tasklists: Array<{ guid: strin
 export function readFeishuTasks(action: 'list', options: { tasklist?: string; status?: FeishuTaskStatus }): Promise<TaskCardData>;
 export function readFeishuTasks(action: 'show', options: { taskGuid: string }): Promise<FeishuTaskDetail>;
 export function readFeishuTasks(action: 'settings', options?: { allowComplete: boolean }): Promise<{ allowComplete: boolean }>;
-export async function readFeishuTasks(action: 'list' | 'show' | 'settings', options?: Record<string, unknown>) {
+export function readFeishuTasks(action: 'list' | 'show' | 'settings', options?: Record<string, unknown>): Promise<unknown> {
+  return invokeFeishuTask(invoke => invoke<string>('feishu_tasks_read', { action, ...options }));
+}
+
+export function postFeishuTaskComment(taskGuid: string, comment: string): Promise<FeishuTaskComment> {
+  return invokeFeishuTask(invoke => invoke<string>('feishu_tasks_comment', { taskGuid, comment }),
+    '飞书未确认评论写入，请先核对评论再重试。');
+}
+
+async function invokeFeishuTask<T>(request: (invoke: TauriInternals['invoke']) => Promise<string>, invalidResponse?: string): Promise<T> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('请在桌面工作台中读取飞书任务。');
   let raw: string;
   try {
-    raw = await invoke<string>('feishu_tasks_read', { action, ...options });
+    raw = await request(invoke);
   } catch (error) {
     raw = String(error);
   }
-  let result: FeishuTaskResult;
+  let result: FeishuTaskResult<T>;
   try {
     result = JSON.parse(raw);
   } catch {
-    throw new Error(raw);
+    throw new Error(invalidResponse ?? raw);
   }
   if (!result.ok) throw new Error(result.error.message);
   return result.data;

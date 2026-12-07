@@ -25,10 +25,10 @@ export function createTaskRequest({
   userToken = resolveUserAccessToken,
 } = {}) {
   const localUser = Boolean(readSecrets(secretsPath).accessToken);
-  const signal = AbortSignal.timeout(40_000);
+  const taskSignal = AbortSignal.timeout(40_000);
   let token;
-  return async (method, route, { params, body } = {}) => {
-    const apiPath = '/open-apis/task/v2/' + route;
+  return async (method, route, { params, body, signal = taskSignal } = {}) => {
+    const apiPath = route === '/open-apis/contact/v3/users/basic_batch' ? route : '/open-apis/task/v2/' + route;
     let status;
     try {
       if (!localUser) return await cliRequest(method, apiPath, { params, body, signal, timeout: 12_000 });
