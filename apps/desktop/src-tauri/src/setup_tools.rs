@@ -396,11 +396,13 @@ pub fn write_workspaces_registry(json_str: &str, before: Option<&str>) -> Result
     history_request(&format!(r#"{{"action":"registry-write","after":{},"before":{}}}"#, json_str, before))
 }
 
-pub fn configure_deepseek(project: &str, disabled: &str) -> Result<String, String> {
+pub fn configure_deepseek(project: &str, disabled: &str, external_mcp: Option<&str>) -> Result<String, String> {
     validate_workspace_directory(project)?;
     let mut args = vec!["deepseek", "--project", project, "--json"];
     let flag = format!("--disable={}", disabled);
     if !disabled.is_empty() { args.push(&flag); }
+    let external_mcp_flag = external_mcp.filter(|value| !value.is_empty()).map(|value| format!("--external-mcp={value}"));
+    if let Some(flag) = &external_mcp_flag { args.push(flag); }
     run_toolchain_args("setup", &args, None, None)
 }
 

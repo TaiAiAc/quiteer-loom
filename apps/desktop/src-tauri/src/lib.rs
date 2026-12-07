@@ -291,8 +291,8 @@ async fn write_workspaces_registry(json_str: String, before: Option<String>) -> 
 }
 
 #[tauri::command]
-async fn configure_deepseek(project_root: String, disabled: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || setup_tools::configure_deepseek(&project_root, &disabled))
+async fn configure_deepseek(project_root: String, disabled: String, external_mcp: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_tools::configure_deepseek(&project_root, &disabled, external_mcp.as_deref()))
         .await.map_err(|e| e.to_string())?
 }
 

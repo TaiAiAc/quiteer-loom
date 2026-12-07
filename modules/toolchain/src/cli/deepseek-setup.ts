@@ -4,8 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicJson } from '../../runtime/operation-history.mjs';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { externalMcpServers } from './external-mcp.js';
 
-export function configureDeepSeek(projectRoot: string, disableFlag?: string, cacheDir?: string) {
+export function configureDeepSeek(projectRoot: string, disableFlag?: string, cacheDir?: string, externalMcp: string[] = []) {
   if (!projectRoot.trim() || !fs.statSync(projectRoot).isDirectory()) throw new Error('请选择有效的项目目录。');
   const workspace = new ShadowWorkspace(projectRoot, cacheDir);
   const root = workspace.paths.projectRoot;
@@ -26,9 +27,23 @@ export function configureDeepSeek(projectRoot: string, disableFlag?: string, cac
       toolCallTimeoutMs: 310_000,
     },
   };
+  const available = externalMcp.length > 0 ? externalMcpServers() : {};
+  const extraPlugins = [...new Set(externalMcp)].map(id => {
+    if (!Object.hasOwn(available, id)) throw new Error('找不到外部 MCP 的启动程序：' + id);
+    return {
+      id: 'quiteer-loom-project-' + id,
+      name: plugin.name,
+      config: {
+        serverName: id,
+        transport: plugin.config.transport,
+        ...available[id],
+        cwd: root,
+      },
+    };
+  });
   // DSH applies the home layer before explicit project overlays. Mask Loom's
   // optional automatic provider in this process so both cannot claim mcp__loom__*.
-  const overlay = [{ insert: [plugin] }, { id: 'quiteer-loom', disabled: true }];
+  const overlay = [{ insert: [plugin, ...extraPlugins] }, { id: 'quiteer-loom', disabled: true }];
   const patchPath = path.join(workspace.paths.configDir, 'deepseek-harness.cordis.yml');
   // JSON is a YAML flow document. Serializing it keeps project paths literal in Cordis.
   const previous = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : undefined;

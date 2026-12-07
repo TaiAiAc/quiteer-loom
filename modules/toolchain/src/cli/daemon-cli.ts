@@ -27,6 +27,7 @@ interface ParsedCliArgs {
   noLint: boolean;
   noTypecheck: boolean;
   disableFlag?: string;
+  externalMcp?: string[];
 }
 
 function parseArgs(argv: string[]): ParsedCliArgs {
@@ -41,6 +42,7 @@ function parseArgs(argv: string[]): ParsedCliArgs {
   let noLint = false;
   let noTypecheck = false;
   let disableFlag: string | undefined;
+  let externalMcp: string[] | undefined;
 
   for (let i = implicitStart ? 0 : 1; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -54,12 +56,14 @@ function parseArgs(argv: string[]): ParsedCliArgs {
       noTypecheck = true;
     } else if (arg.startsWith('--disable=')) {
       disableFlag = arg;
+    } else if (arg.startsWith('--external-mcp=')) {
+      externalMcp = arg.slice('--external-mcp='.length).split(',').filter(Boolean);
     } else if (!arg.startsWith('-') && !subArg) {
       subArg = arg;
     }
   }
 
-  return { command: command as CliCommand, subArg, projectRoot, cacheDir, noLint, noTypecheck, disableFlag };
+  return { command: command as CliCommand, subArg, projectRoot, cacheDir, noLint, noTypecheck, disableFlag, externalMcp };
 }
 
 function writeWithBackup(filePath: string, content: string, expected?: string | null): void {
@@ -265,7 +269,7 @@ async function main(): Promise<void> {
     if (!fs.statSync(args.projectRoot, { throwIfNoEntry: false })?.isDirectory()) throw new Error('项目目录无效：' + args.projectRoot);
     args.projectRoot = fs.realpathSync(args.projectRoot);
     if (['deepseek', 'dsh', 'deepseek-harness'].includes(args.subArg ?? '')) {
-      const configure = () => configureDeepSeek(args.projectRoot, args.disableFlag, args.cacheDir);
+      const configure = () => configureDeepSeek(args.projectRoot, args.disableFlag, args.cacheDir, args.externalMcp);
       const result = process.env.QUITEER_SETUP_TRACKED === '1' ? configure()
         : await traceOperation(projectContext(args.projectRoot, args.cacheDir), '配置 AI 工具', 'deepseek', configure);
       console.log(process.argv.includes('--json') ? JSON.stringify(result) : result.launchCommand);

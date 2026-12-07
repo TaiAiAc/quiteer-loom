@@ -89,7 +89,12 @@ function buildJsonMcpServers(safePath: string, options: AgentBundleOptions): Mcp
       args: shadowArgs,
     },
   };
+  return { ...servers, ...selectExternalMcp(options) };
+}
+
+export function selectExternalMcp(options: AgentBundleOptions): McpServerCommands {
   const external = options.externalMcp ?? {};
+  const servers: McpServerCommands = {};
   if (options.includeChromeDevTools && external['chrome-devtools']) servers['chrome-devtools'] = external['chrome-devtools'];
   if (options.includeWindowsMcp && external['windows-mcp']) servers['windows-mcp'] = external['windows-mcp'];
   if (options.includeMacPeekaboo && external.peekaboo) servers.peekaboo = external.peekaboo;
@@ -350,8 +355,8 @@ export function buildAgentAdapterGuides(
     {
       id: 'deepseek', name: 'DeepSeek Harness', tag: 'MCP',
       tipTitle: '连接 DeepSeek Harness（DSH）',
-      tipBody: '自动接入会向 DSH 提供当前项目的 Loom 工具。下方命令用于单独启动 web 配置。桌面版的 Windows 操作由 DSH 的 Computer Use 开关管理；安装 dsh-windows-mcp 后可用 windows_mcp_doctor 核验已加载的工具。',
-      blocks: [],
+      tipBody: '自动接入会向 DSH 提供当前项目的 Loom 工具。下方命令按所选能力启动 DSH web。DSH 自带的桌面操作仍由其 Computer Use 设置管理。',
+      blocks: mwgBlocks,
     },
   ];
 }

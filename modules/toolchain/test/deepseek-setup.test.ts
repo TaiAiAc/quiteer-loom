@@ -46,3 +46,32 @@ test('DeepSeek setup writes a project-bound DSH overlay and preserves personal p
   assert.equal(paths.size, 2);
   assert.equal(fs.readFileSync(userConfig, 'utf8'), '# user profile\n');
 });
+
+test('DeepSeek setup passes every disabled capability and includes only requested external MCP servers', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-dsh-extensions-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const bin = path.join(root, 'bin');
+  const cache = path.join(root, 'cache');
+  fs.mkdirSync(project);
+  fs.mkdirSync(bin);
+  const npx = path.join(bin, process.platform === 'win32' ? 'npx.exe' : 'npx');
+  fs.writeFileSync(npx, '', { mode: 0o755 });
+  const disable = '--disable=diagnostics,repo-map,ipc-impact,todos,snapshots,plugins';
+  const script = fileURLToPath(new URL('../src/cli/daemon-cli.ts', import.meta.url));
+  const setup = (...flags: string[]) => JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', script, 'setup', 'deepseek',
+    '--project', project, '--cache-dir', cache, '--json', disable, ...flags], { encoding: 'utf8',
+    env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH } }));
+  const [file] = setup('--external-mcp=chrome-devtools,chrome-devtools').written;
+  const [{ insert: [loom, chrome] }] = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(loom.config.args.at(-1), disable);
+  assert.deepEqual(chrome.config, {
+    serverName: 'chrome-devtools', transport: 'stdio', command: npx,
+    args: ['-y', 'chrome-devtools-mcp@latest'], cwd: fs.realpathSync(project),
+  });
+  assert.throws(() => setup('--external-mcp=unknown'), /找不到外部 MCP 的启动程序：unknown/);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))[0].insert.length, 2);
+  setup();
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))[0].insert.length, 1);
+  assert.deepEqual(fs.readdirSync(project), []);
+});

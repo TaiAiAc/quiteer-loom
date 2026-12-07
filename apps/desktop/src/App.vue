@@ -73,7 +73,7 @@ import {
   type WorkspaceTodoItem,
   type TodoAttachmentItem,
 } from './composables/useShadowBridge';
-import { buildAgentAdapterGuides, computeDisabledCapabilities, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
+import { buildAgentAdapterGuides, computeDisabledCapabilities, DEFAULT_AGENT_BUNDLE_OPTIONS, selectExternalMcp, type AgentAdapterId } from './modules/agent-adapters';
 import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
 import FeishuTasksCard from './components/FeishuTasksCard.vue';
@@ -289,49 +289,62 @@ async function triggerSelfCheck(manual = false): Promise<void> {
     ? `启动自检完成：${selfCheck.value.items.filter((i) => i.ok).length}/${selfCheck.value.items.length} 项通过`
     : '请在桌面端运行环境自检');
 }
+const isWindows = /Windows/i.test(navigator.userAgent);
+const isMac = /Macintosh/i.test(navigator.userAgent);
+const nativeMcpAvailable = isWindows || isMac;
 const integrationToggles = ref<typeof DEFAULT_AGENT_BUNDLE_OPTIONS>({
   ...DEFAULT_AGENT_BUNDLE_OPTIONS,
-  includeWindowsMcp: /Windows/i.test(navigator.userAgent),
-  includeMacPeekaboo: /Macintosh/i.test(navigator.userAgent),
+  includeWindowsMcp: isWindows,
+  includeMacPeekaboo: isMac,
 });
-const platformSwitches = INTEGRATION_SWITCHES.filter(item =>
-  (item.key !== 'includeWindowsMcp' || integrationToggles.value.includeWindowsMcp) &&
-  (item.key !== 'includeMacPeekaboo' || integrationToggles.value.includeMacPeekaboo));
-const visibleIntegrationSwitches = computed(() => activeAgent.value === 'deepseek'
-  ? INTEGRATION_SWITCHES.filter(item => item.key === 'enableRepoMap' || item.key === 'enableWorkspaceTodos') : platformSwitches);
-const dshDisabled = computed(() => computeDisabledCapabilities({
-  enableRepoMap: integrationToggles.value.enableRepoMap,
-  enableWorkspaceTodos: integrationToggles.value.enableWorkspaceTodos,
-}).join(','));
+const visibleIntegrationSwitches = INTEGRATION_SWITCHES
+  .filter(item => item.key !== (isMac ? 'includeWindowsMcp' : 'includeMacPeekaboo'))
+  .map(item => item.key === 'includeWindowsMcp' && !nativeMcpAvailable
+    ? { ...item, label: '桌面原生操控 MCP', desc: '支持 Windows 与 macOS。', tag: '平台', unavailable: true }
+    : { ...item, unavailable: false });
+const disabledCapabilities = computed(() => computeDisabledCapabilities(integrationToggles.value).join(','));
+const dshExternalMcp = computed(() => Object.keys(selectExternalMcp({
+  ...integrationToggles.value,
+  includeWindowsMcp: isWindows && integrationToggles.value.includeWindowsMcp,
+  includeMacPeekaboo: isMac && integrationToggles.value.includeMacPeekaboo,
+  externalMcp: runtimePrereqs.value.externalMcp,
+})).join(','));
 const dshCommand = ref('');
 const dshError = ref('');
 const dshBusy = ref(false);
-watch([projectRoot, dshDisabled], () => { dshCommand.value = ''; dshError.value = ''; });
+watch([projectRoot, disabledCapabilities, dshExternalMcp], () => { dshCommand.value = ''; dshError.value = ''; });
 async function generateDshSetup() {
   const project = projectRoot.value.trim();
-  const disabled = dshDisabled.value;
+  const disabled = disabledCapabilities.value;
+  const externalMcp = dshExternalMcp.value;
   if (!project || dshBusy.value) return;
   dshBusy.value = true;
   dshCommand.value = '';
   dshError.value = '';
   try {
-    const command = await configureDeepSeek(project, disabled);
-    if (project === projectRoot.value.trim() && disabled === dshDisabled.value) dshCommand.value = command;
+    const command = await configureDeepSeek(project, disabled, externalMcp);
+    if (project === projectRoot.value.trim() && disabled === disabledCapabilities.value && externalMcp === dshExternalMcp.value) {
+      dshCommand.value = command;
+    }
   } catch (error) {
-    if (project === projectRoot.value.trim() && disabled === dshDisabled.value) dshError.value = String(error);
+    if (project === projectRoot.value.trim() && disabled === disabledCapabilities.value && externalMcp === dshExternalMcp.value) {
+      dshError.value = String(error);
+    }
   } finally { dshBusy.value = false; }
 }
 const enabledIntegrationCount = computed(
-  () => visibleIntegrationSwitches.value.filter((s) => integrationToggles.value[s.key]).length,
+  () => visibleIntegrationSwitches.filter(s => !s.unavailable && integrationToggles.value[s.key]).length,
 );
 function toggleIntegration(key: keyof typeof DEFAULT_AGENT_BUNDLE_OPTIONS): void {
   integrationToggles.value[key] = !integrationToggles.value[key];
 }
 function enableAllIntegrations(): void {
-  for (const item of visibleIntegrationSwitches.value) integrationToggles.value[item.key] = true;
+  for (const item of visibleIntegrationSwitches) {
+    if (!item.unavailable) integrationToggles.value[item.key] = true;
+  }
   showToast('已开启当前工具的全部集成能力');
 }
-const autoHarness = useAutoHarness(projectRoot, computed(() => computeDisabledCapabilities(integrationToggles.value).join(',')));
+const autoHarness = useAutoHarness(projectRoot, disabledCapabilities);
 const agentGuides = computed(() =>
   buildAgentAdapterGuides(projectRoot.value, {
     ...integrationToggles.value,
@@ -2010,9 +2023,10 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
               <div class="switch-info">
                 <div class="inline-group">
                   <strong>{{ item.label }}</strong>
-                  <STag :color="integrationToggles[item.key] ? 'primary' : 'accent'" variant="soft" size="sm">{{ item.tag }}</STag>
+                  <STag :color="!item.unavailable && integrationToggles[item.key] ? 'primary' : 'accent'" variant="soft" size="sm">{{ item.tag }}</STag>
+                  <STag v-if="item.unavailable" color="accent" variant="soft" size="sm">当前平台不可用</STag>
                   <STag
-                    v-if="!['includeChromeDevTools', 'includeModernWebGuidance', 'includeWindowsMcp', 'includeMacPeekaboo'].includes(item.key)"
+                    v-else-if="!['includeChromeDevTools', 'includeModernWebGuidance', 'includeWindowsMcp', 'includeMacPeekaboo'].includes(item.key)"
                     color="success"
                     variant="soft"
                     size="sm"
@@ -2034,7 +2048,8 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
               </div>
               <template #trailing>
                 <SSwitch
-                  :model-value="integrationToggles[item.key]" :control-props="{ 'aria-label': item.label }"
+                  :model-value="!item.unavailable && integrationToggles[item.key]" :disabled="item.unavailable"
+                  :control-props="{ 'aria-label': item.label }"
                   size="sm" @update:model-value="toggleIntegration(item.key)"
                 />
               </template>

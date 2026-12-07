@@ -62,6 +62,46 @@ try {
   await page.getByText('飞书', { exact: true }).first().click();
   await page.getByText('Pear feishu-table', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
+
+  for (const [userAgent, nativeLabel, nativeAvailable] of [
+    ['Mozilla/5.0 (Windows NT 10.0)', /Windows-MCP/, true],
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', /Peekaboo/, true],
+    ['Mozilla/5.0 (X11; Linux x86_64)', '桌面原生操控 MCP', false],
+  ]) {
+    const setup = await browser.newPage({ userAgent });
+    try {
+      await setup.goto('http://127.0.0.1:' + server.httpServer.address().port);
+      await setup.getByRole('button', { name: '接入 AI 工具', exact: true }).click();
+      const tools = setup.getByLabel('选择 AI 工具', { exact: true });
+      const switches = setup.locator('section.page-content .record-list').getByRole('switch');
+      const names = () => switches.evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
+      await tools.getByText(/^Claude Code/).click();
+      const labels = await names();
+      assert.equal(labels.length, 9);
+      for (const label of [/^Antigravity/, /^OpenAI Codex/, /^Cursor/, /^DeepSeek Harness/]) {
+        await tools.getByText(label).click();
+        assert.deepEqual(await names(), labels);
+      }
+      const native = setup.getByRole('switch', { name: nativeLabel });
+      assert.equal(await native.isEnabled(), nativeAvailable);
+      const diagnostics = setup.getByRole('switch', { name: '影子实时诊断' });
+      await diagnostics.click();
+      assert.equal(await diagnostics.getAttribute('aria-checked'), 'false');
+      if (nativeAvailable) {
+        await native.click();
+        assert.equal(await native.getAttribute('aria-checked'), 'false');
+      }
+      assert.equal(await switches.count(), 9);
+      const guidance = setup.getByRole('switch', { name: 'Modern Web Guidance' });
+      await guidance.click();
+      assert.equal(await setup.getByText('可选增强：安装 Modern Web Guidance Skill', { exact: true }).count(), 0);
+      await setup.getByRole('button', { name: '全部开启' }).click();
+      await setup.getByText((nativeAvailable ? '9' : '8') + ' / 9 已开启', { exact: true }).waitFor();
+      await setup.getByText('可选增强：安装 Modern Web Guidance Skill', { exact: true }).waitFor();
+    } finally {
+      await setup.close();
+    }
+  }
 } finally {
   await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));
