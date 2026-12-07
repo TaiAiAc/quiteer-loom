@@ -250,7 +250,7 @@ export class ShadowToolchainDaemon {
       pid: process.pid,
       runtimePath: fileURLToPath(import.meta.url),
       ipcMethods: this.ipcServer.registeredMethods(),
-      lanhuCatalogActions: ['get', 'sync', 'select', 'pull', 'refresh', 'enqueue', 'enqueue-refresh', 'cancel', 'page'],
+      lanhuCatalogActions: ['get', 'sync', 'select', 'pull', 'refresh', 'enqueue', 'enqueue-refresh', 'retry-failed', 'cancel', 'page'],
       projectRoot: this.workspace.paths.projectRoot,
       projectHash: this.workspace.paths.projectHash,
       shadowDir: this.workspace.paths.rootDir,
@@ -549,7 +549,7 @@ export class ShadowToolchainDaemon {
       return manageDocumentLogin(this.workspace, alias, action);
     });
     this.ipcServer.register('lanhu_catalog', async raw => {
-      const params = raw as { alias: string; action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'cancel' | 'page'; selectedUrls?: string[]; pageUrl?: string };
+      const params = raw as { alias: string; action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'retry-failed' | 'cancel' | 'page'; selectedUrls?: string[]; pageUrl?: string };
       return manageLanhuCatalog(this.workspace, params);
     });
 

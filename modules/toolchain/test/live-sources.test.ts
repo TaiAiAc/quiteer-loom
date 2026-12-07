@@ -805,3 +805,119 @@ test('finishing a Lanhu pull never writes an older selection back to the catalog
     assert.equal(readLanhuCachedPage(store, address, alpha.url)?.body, outcome === 'empty' ? undefined : 'Alpha snapshot');
   }
 });
+
+test('partial Lanhu queue failure persists failedPages and retryFailedLanhuPages retries only failed URLs under scope cooldown while respecting 429', async t => {
+  const {
+    LanhuRateLimit,
+    enqueueLanhuSelectedPages,
+    getLanhuCatalogState,
+    retryFailedLanhuPages,
+    saveLanhuCatalog,
+  } = await import('../src/tools/lanhu-policy.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lanhu-retry-'));
+  t.mock.method(os, 'homedir', () => home);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const projectDir = path.join(home, 'proj');
+  const address = 'https://example.invalid/retry-catalog';
+  const pages = [
+    { title: '模块 / 页面A', url: `${address}/a` },
+    { title: '模块 / 页面B', url: `${address}/b` },
+    { title: '模块 / 页面C', url: `${address}/c` },
+  ];
+  saveLanhuCatalog(projectDir, address, pages);
+
+  // Initial queued pull: A succeeds, B and C return empty body (missed).
+  const initial = enqueueLanhuSelectedPages(
+    projectDir,
+    address,
+    pages.map(p => p.url),
+    async (targets, started, onPage) => {
+      started();
+      for (const item of targets) {
+        onPage({ ...item, body: item.url.endsWith('/a') ? '页面A正文' : '', at: Date.now() });
+      }
+      return [];
+    },
+  );
+  assert.equal(initial.queue.running, true);
+  await delay(30);
+
+  const afterPartial = getLanhuCatalogState(projectDir, address);
+  assert.equal(afterPartial.queue?.running, false);
+  assert.match(afterPartial.queue?.lastError ?? '', /另有 2 页未提取到正文/);
+  assert.deepEqual(afterPartial.queue?.failedPages?.map(p => p.url), [pages[1].url, pages[2].url]);
+  assert.deepEqual(afterPartial.catalog?.failedPages?.map(p => p.url), [pages[1].url, pages[2].url]);
+  assert.deepEqual(afterPartial.catalog?.selectedUrls, pages.map(p => p.url));
+  assert.ok(afterPartial.nextPullAt > Date.now());
+  assert.equal(afterPartial.serviceNextPullAt, 0);
+
+  // Scope cooldown is active, yet retryFailedLanhuPages retries ONLY B and C while keeping selectedUrls intact.
+  const retriedUrls1: string[] = [];
+  const retry1 = retryFailedLanhuPages(
+    projectDir,
+    address,
+    async (targets, started, onPage) => {
+      started();
+      retriedUrls1.push(...targets.map(item => item.url));
+      onPage({ ...targets[0], body: '页面B重试正文', at: Date.now() });
+      onPage({ ...targets[1], body: '', at: Date.now() });
+      return [];
+    },
+  );
+  assert.equal(retry1.queue.running, true);
+  await delay(30);
+
+  assert.deepEqual(retriedUrls1, [pages[1].url, pages[2].url]);
+  const afterRetry1 = getLanhuCatalogState(projectDir, address);
+  assert.equal(afterRetry1.queue?.running, false);
+  assert.deepEqual(afterRetry1.catalog?.selectedUrls, pages.map(p => p.url));
+  assert.deepEqual(afterRetry1.queue?.failedPages?.map(p => p.url), [pages[2].url]);
+  assert.deepEqual(afterRetry1.catalog?.failedPages?.map(p => p.url), [pages[2].url]);
+
+  // Second retry encounters HTTP 429 on C: records service backoff and preserves C as failed.
+  retryFailedLanhuPages(
+    projectDir,
+    address,
+    async (_targets, started) => {
+      started();
+      throw new LanhuRateLimit(Date.now() + 600_000);
+    },
+  );
+  await delay(30);
+
+  const after429 = getLanhuCatalogState(projectDir, address);
+  assert.equal(after429.queue?.running, false);
+  assert.match(after429.queue?.lastError ?? '', /429/);
+  assert.ok(after429.serviceNextPullAt > Date.now());
+  assert.deepEqual(after429.catalog?.failedPages?.map(p => p.url), [pages[2].url]);
+
+  // Active 429 service limit must block retryFailedLanhuPages.
+  assert.throws(
+    () => retryFailedLanhuPages(projectDir, address, async () => []),
+    /本次未入队.*429/,
+  );
+
+  // Once 429 service window expires, retrying C clears failedPages completely.
+  const expired = after429.serviceNextPullAt + 1;
+  t.mock.method(Date, 'now', () => expired);
+  const retriedUrls2: string[] = [];
+  retryFailedLanhuPages(
+    projectDir,
+    address,
+    async (targets, started, onPage) => {
+      started();
+      retriedUrls2.push(...targets.map(item => item.url));
+      for (const item of targets) onPage({ ...item, body: '页面C重试正文', at: expired });
+      return [];
+    },
+  );
+  await delay(30);
+
+  assert.deepEqual(retriedUrls2, [pages[2].url]);
+  const afterFinal = getLanhuCatalogState(projectDir, address);
+  assert.equal(afterFinal.queue?.running, false);
+  assert.equal(afterFinal.queue?.lastError, undefined);
+  assert.equal(afterFinal.queue?.failedPages, undefined);
+  assert.equal(afterFinal.catalog?.failedPages, undefined);
+  assert.equal(afterFinal.catalog?.pages.filter(p => Boolean(p.syncedAt)).length, 3);
+});
