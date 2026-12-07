@@ -21,8 +21,8 @@ shadow-check task --project . --strict
 
 ## 把「读取」和「拉取」说清楚
 
-用 `list_sources` 查找当前项目的登记项。用 `pull_source` 查询飞书表格时，核对本次读取的字段和值。桌面任务包列表可查看历史归档。蓝湖原型默认读取本地快照，需要远端最新内容时明确说「拉取最新」。
+用 `list_sources` 查找当前项目的登记项。用 `pull_source` 查询飞书表格时，核对本次读取的字段和值。蓝湖原型默认读取本地快照，需要远端最新内容时明确说「拉取最新」。
 
-在桌面可比较历史版本、固定需要保留的版本并清理旧版本。删除、清理和向飞书回填属于会改变数据的操作；先核对项目、记录 ID、字段、目标状态和账号。在验证只读接入时，列来源、拉取和阅读已足够。
+用 `manage_task_version` 固定需要保留的归档版本或清理旧版本。删除、清理和向飞书回填属于会改变数据的操作；先核对项目、记录 ID、字段、目标状态和账号。在验证只读接入时，列来源、拉取和阅读已足够。
 
 [飞书插件和授权方式](https://github.com/TaiAiAc/quiteer-loom/tree/main/modules/plugins/feishu-tables/src) · [任务包索引实现](https://github.com/TaiAiAc/quiteer-loom/blob/main/modules/toolchain/src/tools/task-packet.ts) · [接口文档和实时读取](../reference/preview)
