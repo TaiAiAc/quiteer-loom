@@ -16,7 +16,7 @@ import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 
 const exec = promisify(execFile);
 const taskGuid = 'task-1';
-const task = { guid: taskGuid, summary: 'Check release', description: 'Full description', completed_at: '0',
+const task = { guid: taskGuid, task_id: 't1002325', summary: 'Check release', description: 'Full description', completed_at: '0',
   updated_at: '1720000000000', tasklists: [{ tasklist_guid: 'list-1' }] };
 const comment = { id: 'comment-1', content: 'Review' };
 
@@ -32,7 +32,7 @@ test('Task v2 uses the official personal endpoints, paginates and returns compac
       case 'tasks':
         assert.equal(options?.params?.type, 'my_tasks');
         assert.equal(options?.params?.completed, 'false');
-        result = options?.params?.page_token ? { items: [{ ...task, guid: 'task-2' }] }
+        result = options?.params?.page_token ? { items: [{ guid: 'task-2', summary: 'Legacy task' }] }
           : { items: [task], has_more: true, page_token: 'next' };
         break;
       case 'tasklists/list-1/tasks':
@@ -61,16 +61,62 @@ test('Task v2 uses the official personal endpoints, paginates and returns compac
   assert.deepEqual(await api.listTasklists(), [{ guid: 'list-1', name: 'Release' }]);
   const summary = await api.list({ mine: true, status: 'open' });
   assert.deepEqual(summary.map(row => row.task_guid), [taskGuid, 'task-2']);
+  assert.equal(summary[0].task_id, task.task_id);
+  assert.ok(!('task_id' in summary[1]));
   assert.equal(summary[0].status, 'open');
   assert.ok(!('description' in summary[0]));
   assert.ok(!('comments' in summary[0]));
   const fromList = await api.list({ tasklist: 'list-1', status: 'completed' }, true);
+  assert.equal(fromList[0].task_id, task.task_id);
   assert.equal(fromList[0].updated_at, task.updated_at);
   assert.equal(fromList[0].status, 'completed');
   assert.deepEqual(fromList[0].tasklists, ['list-1']);
   assert.deepEqual((await api.show(taskGuid)).comments, [comment]);
   assert.equal(await api.postComment(taskGuid, 'Review'), comment.id);
   assert.equal(routes.filter(route => route === 'GET tasks').length, 2);
+});
+
+test('desktop task details resolve user names once per open ID and retain details without the scope', async () => {
+  const owner = { id: 'ou_owner', type: 'user', role: 'assignee' };
+  const follower = { id: 'ou_follower', type: 'user', role: 'follower', name: '已有姓名' };
+  const app = { id: 'ou_app', type: 'app', role: 'follower' };
+  const entries = [{ ...comment, creator: { id: owner.id } }, { id: 'comment-2', content: 'More', creator: { id: follower.id } }];
+  let deny = false;
+  let lookups = 0;
+  const api = new FeishuTaskApi(async <T>(method: string, route: string, options?: Parameters<TaskRequest>[2]) => {
+    if (route === 'tasks/task-1') return { task: { ...task, members: [owner, follower, app] } } as T;
+    if (route === 'comments') return { items: entries } as T;
+    assert.equal(route, '/open-apis/contact/v3/users/basic_batch');
+    assert.equal(method, 'POST');
+    assert.deepEqual(options?.params, { user_id_type: 'open_id' });
+    assert.deepEqual(options?.body, { user_ids: [owner.id] });
+    lookups++;
+    if (deny) throw Object.assign(new Error('scope missing'), { code: 'FEISHU_TASK_SCOPE_REQUIRED' });
+    return { users: [{ user_id: owner.id, name: '查到的姓名' }] } as T;
+  });
+  assert.equal((await api.show(taskGuid)).memberNames, undefined);
+  assert.equal(lookups, 0);
+  assert.deepEqual((await api.show(taskGuid, true)).memberNames, { [owner.id]: '查到的姓名', [follower.id]: '已有姓名' });
+  deny = true;
+  const fallback = await api.show(taskGuid, true);
+  assert.equal(fallback.memberNamesNeedAuthorization, true);
+  assert.deepEqual(fallback.memberNames, { [follower.id]: '已有姓名' });
+  assert.deepEqual(fallback.comments, entries);
+});
+
+test('desktop comment creation returns the confirmed comment and treats a missing ID as unconfirmed', async () => {
+  let confirmed = true;
+  const api = new FeishuTaskApi(async <T>(method: string, route: string, options?: Parameters<TaskRequest>[2]) => {
+    assert.equal(method, 'POST');
+    assert.equal(route, 'comments');
+    assert.deepEqual(options?.body, { resource_type: 'task', resource_id: taskGuid, content: '第一行\n第二行' });
+    return { comment: confirmed ? { id: 'posted', creator: { id: 'ou_author' } } : {} } as T;
+  });
+  assert.deepEqual(await api.createComment(taskGuid, ' 第一行\n第二行 '), {
+    id: 'posted', content: '第一行\n第二行', creator: { id: 'ou_author' },
+  });
+  confirmed = false;
+  await assert.rejects(api.createComment(taskGuid, '第一行\n第二行'), { code: 'FEISHU_TASK_WRITE_UNCONFIRMED' });
 });
 
 test('OAuth transport preserves scope errors from HTTP, and the official CLI uses a personal token', async t => {

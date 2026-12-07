@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import type { AgentCaller, FeishuTaskDetail, FeishuTaskListOptions, FeishuTaskOperation, FeishuTaskResult, FeishuTaskSummary, GetDiagnosticsResult, TriggerLintResult } from '@shadow/protocol';
+import type { AgentCaller, FeishuTaskComment, FeishuTaskDetail, FeishuTaskListOptions, FeishuTaskOperation, FeishuTaskResult, FeishuTaskSummary, GetDiagnosticsResult, TriggerLintResult } from '@shadow/protocol';
 import { z } from 'zod';
 import { createGitSafetySnapshot } from './snapshot.js';
 import { resolvePluginDir } from './sources-registry.js';
@@ -14,6 +14,7 @@ export const FEISHU_TASK_TIMEOUT_MS = 80_000;
 const commentLimit = 3000;
 const guidSchema = z.string().regex(/^[\w-]{1,100}$/, '任务或清单 GUID 无效。');
 const comment = z.string().trim().min(1).refine(value => [...value].length <= commentLimit, '评论最多 3000 个字符。');
+const commentInput = z.object({ task_guid: guidSchema, comment });
 
 const feishuTaskInputs = {
   list: z.object({ tasklist: guidSchema.optional(), status: z.enum(['open', 'completed']).optional(), mine: z.boolean().optional() })
@@ -32,7 +33,7 @@ type RawTask = FeishuTaskDetail['task'] & {
 interface Page<T> { items?: T[]; has_more?: boolean; page_token?: string }
 interface Tasklist { guid: string; name: string }
 export type TaskRequest = <T>(method: 'GET' | 'POST' | 'PATCH', route: string,
-  options?: { params?: Record<string, string>; body?: object }) => Promise<T>;
+  options?: { params?: Record<string, string>; body?: object; signal?: AbortSignal }) => Promise<T>;
 type TaskError = Extract<FeishuTaskResult, { ok: false }>['error'];
 
 class TaskFailure extends Error {
@@ -94,22 +95,23 @@ export class FeishuTaskApi {
     return (await this.pages<Tasklist>('tasklists')).map(({ guid, name }) => ({ guid, name }));
   }
 
-  async list(options: FeishuTaskListOptions, includeUpdatedAt = false): Promise<FeishuTaskSummary[]> {
+  async list(options: FeishuTaskListOptions, includeTaskDetails = false): Promise<FeishuTaskSummary[]> {
     const { tasklist, status } = options;
     const route = tasklist ? `tasklists/${tasklist}/tasks` : 'tasks';
     const params: Record<string, string> = tasklist ? {} : { type: 'my_tasks' };
     if (status) params.completed = String(status === 'completed');
     const tasks = await this.pages<RawTask>(route, params);
-    // The tasklist endpoint returns TaskSummary, which omits updated_at.
-    if (includeUpdatedAt && tasklist) {
+    // The tasklist endpoint returns TaskSummary without the displayed task ID or updated_at.
+    if (includeTaskDetails && tasklist) {
       for (let i = 0; i < tasks.length; i += 6) {
         await Promise.all(tasks.slice(i, i + 6).map(async (task, index) => {
-          if (!task.updated_at) tasks[i + index] = await this.get(task.guid);
+          if (!task.updated_at || !task.task_id) tasks[i + index] = await this.get(task.guid);
         }));
       }
     }
     return tasks.map(task => ({
       task_guid: task.guid,
+      ...(task.task_id ? { task_id: task.task_id } : {}),
       title: task.summary ?? '',
       status: completed(task) ? 'completed' : 'open',
       due: task.due,
@@ -124,20 +126,54 @@ export class FeishuTaskApi {
     return data.task;
   }
 
-  async show(taskGuid: string): Promise<FeishuTaskDetail> {
+  async show(taskGuid: string, includeMemberNames = false): Promise<FeishuTaskDetail> {
     const [task, comments] = await Promise.all([
       this.get(taskGuid),
       this.pages<FeishuTaskDetail['comments'][number]>('comments', { resource_type: 'task', resource_id: taskGuid }),
     ]);
-    return { task, comments };
+    if (!includeMemberNames) return { task, comments };
+    const members = Array.isArray(task.members) ? task.members.filter(member => member?.type === 'user') : [];
+    const people = [...members, ...comments.map(entry => entry.creator)];
+    const names = new Map<string, string>();
+    const ids = new Set<string>();
+    for (const person of people) {
+      const id = person?.id;
+      if (typeof id !== 'string' || !/^ou_[\w-]+$/.test(id)) continue;
+      ids.add(id);
+      if (typeof person.name === 'string' && person.name.trim()) names.set(id, person.name.trim());
+    }
+    const missing = [...ids].filter(id => !names.has(id));
+    const signal = AbortSignal.timeout(3500);
+    let memberNamesNeedAuthorization = false;
+    for (let offset = 0; offset < missing.length && !signal.aborted; offset += 10) {
+      const batch = missing.slice(offset, offset + 10);
+      try {
+        const result = await this.request<{ users?: { user_id: string; name?: string }[] }>(
+          'POST', '/open-apis/contact/v3/users/basic_batch',
+          { params: { user_id_type: 'open_id' }, body: { user_ids: batch }, signal },
+        );
+        for (const user of result?.users ?? []) {
+          if (batch.includes(user.user_id) && user.name?.trim()) names.set(user.user_id, user.name.trim());
+        }
+      } catch (error) {
+        memberNamesNeedAuthorization = (error as TaskError).code === 'FEISHU_TASK_SCOPE_REQUIRED';
+        break;
+      }
+      if (offset + 10 < missing.length) await new Promise(resolve => setTimeout(resolve, 220));
+    }
+    return { task, comments, memberNames: Object.fromEntries(names), memberNamesNeedAuthorization };
   }
 
   async postComment(taskGuid: string, text: string): Promise<string> {
+    return (await this.createComment(taskGuid, text)).id;
+  }
+
+  async createComment(taskGuid: string, text: string): Promise<FeishuTaskComment> {
     const body = { resource_type: 'task', resource_id: guidSchema.parse(taskGuid), content: comment.parse(text) };
     try {
-      const data = await this.request<{ comment?: { id?: string } }>('POST', 'comments', { body });
+      const data = await this.request<{ comment?: Partial<FeishuTaskComment> }>('POST', 'comments', { body });
       if (!data?.comment?.id) throw unconfirmedComment();
-      return data.comment.id;
+      return { ...data.comment, id: data.comment.id, content: data.comment.content ?? body.content };
     } catch (error) {
       if ((error as TaskError).code === 'FEISHU_TASK_UNAVAILABLE') throw unconfirmedComment();
       throw error;
@@ -271,11 +307,15 @@ export async function runFeishuTask(operation: FeishuTaskOperation, raw: unknown
   }
 }
 
-export async function readDesktopFeishuTasks(action: 'list' | 'show', input: unknown): Promise<FeishuTaskResult> {
+export async function runDesktopFeishuTasks(action: 'list' | 'show' | 'comment', input: unknown): Promise<FeishuTaskResult> {
   try {
     if (action === 'show') {
       const { task_guid } = feishuTaskInputs.show.parse(input);
-      return { ok: true, data: await (await openFeishuTaskApi()).show(task_guid) };
+      return { ok: true, data: await (await openFeishuTaskApi()).show(task_guid, true) };
+    }
+    if (action === 'comment') {
+      const { task_guid, comment: text } = commentInput.parse(input);
+      return { ok: true, data: await (await openFeishuTaskApi()).createComment(task_guid, text) };
     }
     const options = feishuTaskInputs.list.parse(input);
     const api = await openFeishuTaskApi();

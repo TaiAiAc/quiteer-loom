@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { feishuTaskMethods, type AgentCaller, type FeishuTaskOperation, type FeishuTaskResult } from '@shadow/protocol';
 import { IpcClient } from '../ipc/client.js';
-import { FEISHU_TASK_TIMEOUT_MS, feishuTaskFailure, readDesktopFeishuTasks, taskSettings } from '../tools/feishu-tasks.js';
+import { FEISHU_TASK_TIMEOUT_MS, feishuTaskFailure, runDesktopFeishuTasks, taskSettings } from '../tools/feishu-tasks.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 const options = {
@@ -26,6 +27,7 @@ const commands = {
   settings: ['allow-complete'],
   'desktop-list': ['tasklist', 'status'],
   'desktop-show': [],
+  'desktop-comment': [],
 } as const;
 
 export async function feishuTasksCli(argv: string[]): Promise<number> {
@@ -61,8 +63,10 @@ export async function feishuTasksCli(argv: string[]): Promise<number> {
       try {
         result = { ok: true, data: await taskSettings(values['allow-complete'] === undefined ? undefined : values['allow-complete'] === 'true') };
       } catch (error) { result = feishuTaskFailure(error); }
+    } else if (command === 'desktop-comment') {
+      result = await runDesktopFeishuTasks('comment', JSON.parse(readFileSync(0, 'utf8')));
     } else if (command === 'desktop-list' || command === 'desktop-show') {
-      result = await readDesktopFeishuTasks(command === 'desktop-list' ? 'list' : 'show', input);
+      result = await runDesktopFeishuTasks(command === 'desktop-list' ? 'list' : 'show', input);
     } else {
       const workspace = new ShadowWorkspace(values.project ?? process.cwd(), values['cache-dir']);
       const client = new IpcClient(workspace.paths.socketPath);
