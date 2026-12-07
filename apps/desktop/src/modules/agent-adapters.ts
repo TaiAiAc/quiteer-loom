@@ -12,7 +12,7 @@ export interface AgentBundleOptions {
   enableWorkspaceTodos?: boolean;
   /** 零侵入 Git 安全快照 */
   enableGitSnapshots?: boolean;
-  /** 外部插件与任务包底座 */
+  /** 外部插件底座 */
   enablePluginsHub?: boolean;
   /** 是否同时注入 Google Chrome DevTools MCP（让 Agent 查看 DOM / Console / 网络与 Electron 渲染页） */
   includeChromeDevTools: boolean;

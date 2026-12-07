@@ -32,7 +32,7 @@ export const DESKTOP_MODULES: DesktopModuleEntry[] = [
   },
   {
     id: 'plugins-hub',
-    name: '插件与任务包',
+    name: '插件',
     version: '0.3.7',
     description: '零预置外部插件底座（飞书/MasterGo/蓝湖），将外部需求清洗为 Agent 友好任务包',
     ipcMethods: ['discover_external_plugins', 'list_tasks', 'get_task_packet'],
