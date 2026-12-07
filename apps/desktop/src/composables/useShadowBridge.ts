@@ -292,10 +292,10 @@ export async function detectInstalledAgents(): Promise<Record<AgentAdapterId, bo
   return JSON.parse(raw) as Record<AgentAdapterId, boolean>;
 }
 
-export async function configureDeepSeek(projectRoot: string, disabled: string): Promise<string> {
+export async function configureDeepSeek(projectRoot: string, disabled: string, externalMcp: string): Promise<string> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('请在桌面应用中生成 DSH 配置。');
-  const raw = await invoke<string>('configure_deepseek', { projectRoot, disabled });
+  const raw = await invoke<string>('configure_deepseek', { projectRoot, disabled, externalMcp });
   const receipt = JSON.parse(raw);
   if (!receipt.ok || typeof receipt.launchCommand !== 'string') throw new Error('未收到 DSH 启动命令。');
   return receipt.launchCommand;
