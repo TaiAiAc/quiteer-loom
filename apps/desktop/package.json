@@ -1,6 +1,6 @@
 {
   "name": "@shadow/desktop",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
-    "@shadow/protocol": "0.3.8",
+    "@shadow/protocol": "0.3.9",
     "@tauri-apps/api": "^2.2.0",
     "@tiptap/extension-image": "^2.11.5",
     "@tiptap/extension-placeholder": "^2.11.5",

@@ -30,4 +30,4 @@ guides:
     linkText: 按症状查找
 ---
 
-本手册覆盖 **v0.3.8**。公开安装包的版本以 Releases 为准。[版本与升级](./reference/preview)
+本手册覆盖 **v0.3.9**。公开安装包的版本以 Releases 为准。[版本与升级](./reference/preview)

@@ -139,7 +139,7 @@ export function createShadowMcpServer(
 
   const server = new McpServer({
     name: 'quiteer-loom-toolchain',
-    version: '0.3.8',
+    version: '0.3.9',
   }, { instructions: liveSourceRule });
 
   if (isEnabled('plugins')) {
