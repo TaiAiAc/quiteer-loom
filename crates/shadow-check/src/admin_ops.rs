@@ -863,7 +863,8 @@ mod tests {
         let active: serde_json::Value = serde_json::from_slice(&first_setup).unwrap();
         assert_eq!(active["previous"], true);
         let profile: serde_json::Value = serde_json::from_slice(&fs::read(root.join(".claude.json")).unwrap()).unwrap();
-        assert_eq!(profile["mcpServers"]["shadow-toolchain"]["args"][0], script.to_str().unwrap());
+        let configured_script = profile["mcpServers"]["shadow-toolchain"]["args"][0].as_str().unwrap();
+        assert_eq!(Path::new(configured_script), script);
         assert!(!root.join(".claude/mcp.json").exists());
         assert!(fs::read_to_string(settings).unwrap().contains("PostToolUse"));
     }
