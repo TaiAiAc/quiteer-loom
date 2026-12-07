@@ -15,6 +15,7 @@ import type {
 import { ensureShadowOxlintConfig } from '../config/oxlint-migrator.js';
 import { generateShadowTsconfig } from '../config/tsconfig-generator.js';
 import { inspectProjectContext } from '../context/project-context.js';
+import { feishuTaskMethods, type FeishuTaskOperation } from '@shadow/protocol';
 import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
 import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
@@ -266,7 +267,7 @@ export class ShadowToolchainDaemon {
   private registerIpcHandlers(): void {
     this.ipcServer.register('health', () => this.getHealth());
 
-    this.ipcServer.register('get_diagnostics', async (rawParams) => {
+    const getDiagnostics = async (rawParams: unknown) => {
       const t0 = Date.now();
       const params = (rawParams ?? {}) as GetDiagnosticsParams;
       const checked: TypecheckFreshness | undefined = params.fresh
@@ -352,9 +353,10 @@ export class ShadowToolchainDaemon {
         },
       };
       return result;
-    });
+    };
+    this.ipcServer.register('get_diagnostics', getDiagnostics);
 
-    this.ipcServer.register('trigger_lint', async (rawParams) => {
+    const triggerLint = async (rawParams: unknown) => {
       const params = (rawParams ?? {}) as TriggerLintParams;
       const res: TriggerLintResult = this.options.enableLint === false
         ? { scannedFiles: [], durationMs: 0 }
@@ -378,7 +380,22 @@ export class ShadowToolchainDaemon {
         });
       }
       return res;
-    });
+    };
+    this.ipcServer.register('trigger_lint', triggerLint);
+
+    for (const [operation, method] of Object.entries(feishuTaskMethods)) {
+      this.ipcServer.register(method, async raw => {
+        const { runFeishuTask, requireCleanFeishuCheck } = await import('../tools/feishu-tasks.js');
+        const caller = (raw as { caller?: AgentCaller } | undefined)?.caller;
+        return runFeishuTask(operation as FeishuTaskOperation, raw, {
+          projectRoot: this.workspace.paths.projectRoot, caller,
+          requireCleanCheck: () => requireCleanFeishuCheck(
+            () => triggerLint({ caller }),
+            lintFailure => getDiagnostics({ fresh: true, freshTimeoutMs: 12_000, lintFailure, caller, maxItems: 10 }),
+          ),
+        });
+      });
+    }
 
     this.ipcServer.register('get_project_context', (rawParams) => {
       const t0 = Date.now();

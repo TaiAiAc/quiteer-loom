@@ -76,6 +76,7 @@ import {
 import { buildAgentAdapterGuides, computeDisabledCapabilities, DEFAULT_AGENT_BUNDLE_OPTIONS, type AgentAdapterId } from './modules/agent-adapters';
 import { DESKTOP_MODULES } from './modules/registry';
 import { CURATED_SKILLS, type CuratedSkillEntry } from './modules/skills-catalog';
+import FeishuTasksCard from './components/FeishuTasksCard.vue';
 import FeishuConnection, { type FeishuAction } from './components/FeishuConnection.vue';
 import OperationHistory from './components/OperationHistory.vue';
 import ConfirmActionDialog, { type ConfirmationRequest } from './components/ConfirmActionDialog.vue';
@@ -1736,6 +1737,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
           @install="handleInstallFeishuCli" @uninstall="handleUninstallFeishuCli" @check="runFeishuAction('check')"
           @open="url => openWorkspaceSourceLink(url).catch(err => showToast(String(err)))"
           @copy="url => copyText('feishu-grant', url, '授权链接')" />
+        <FeishuTasksCard v-if="sourcePage.id === 'sources-feishu'" :session="feishuSession" />
       </SourceLibraryPage>
 
       <section v-else-if="activeTab === 'plugins-hub'" class="page-content">

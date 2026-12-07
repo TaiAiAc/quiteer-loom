@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { openSystemBrowser } from './auth.mjs';
+import { openSystemBrowser, TASK_V2_SCOPES } from './auth.mjs';
 import { ensureLarkCli, findLarkCli } from './install-lark-cli.mjs';
 
 const managedConfig = path.join(os.homedir(), '.config', 'quiteer-loom', 'lark-cli');
@@ -28,7 +28,10 @@ function cliError(err, stdout, stderr, isApiCall = false) {
       if (start < 0) continue;
       const detail = JSON.parse(output.slice(start, output.lastIndexOf('}') + 1));
       const code = detail.error?.subtype || detail.error?.type || detail.code;
-      if (isApiCall && Number.isInteger(detail.code) && detail.code !== 0) return new Error(`飞书 API 返回错误（${detail.code}）。`);
+      const apiCode = Number(detail.error?.code ?? detail.code);
+      if (isApiCall && Number.isInteger(apiCode) && apiCode !== 0) {
+        return Object.assign(new Error(`飞书 API 返回错误（${apiCode}）。`), { code: apiCode });
+      }
       const reason = String(detail.error?.message || detail.msg || '');
       const message = /expired|过期/i.test(code + ' ' + reason) ? '飞书授权已过期，请重新绑定。'
         : /denied|refused|cancel|拒绝/i.test(reason) ? '飞书授权已取消或未获批准，可以重新绑定。'
@@ -42,12 +45,12 @@ function cliError(err, stdout, stderr, isApiCall = false) {
   return new Error(`飞书组件执行失败（${err.code}）。请检查网络、飞书授权和表格或文档权限。`);
 }
 
-export async function runLarkCli(args, { timeout = 60_000, cwd, input, onStderr } = {}) {
+export async function runLarkCli(args, { timeout = 60_000, signal, cwd, input, onStderr } = {}) {
   const binary = await findLarkCli();
   if (!binary) throw cliError({ code: 'ENOENT' });
   return new Promise((resolve, reject) => {
     const child = execFile(binary, args, {
-      cwd, env: cliEnvironment(), timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024,
+      cwd, env: cliEnvironment(), timeout, signal, windowsHide: true, maxBuffer: 32 * 1024 * 1024,
     }, (error, stdout, stderr) => {
       if (error) reject(cliError(error, stdout, stderr, args[0] === 'api'));
       else resolve(stdout);
@@ -127,7 +130,7 @@ export async function loginWithLarkCli({
   }
   progress({ stage: 'authorize' });
   const grant = JSON.parse(await run(['auth', 'login', '--scope',
-    'bitable:app sheets:spreadsheet wiki:wiki:readonly docx:document:readonly drive:file:download offline_access', '--no-wait', '--json']));
+    `bitable:app sheets:spreadsheet wiki:wiki:readonly docx:document:readonly drive:file:download offline_access ${TASK_V2_SCOPES}`, '--no-wait', '--json']));
   if (!grant.device_code) throw new Error('飞书未发起个人授权，请重新绑定。');
   await showVerification('authorize', grant.verification_url, options);
   const timeout = Math.min(1800, Math.max(60, Number(grant.expires_in) || 600)) * 1000 + 10_000;
@@ -141,16 +144,17 @@ export async function logoutLarkCli(run = runLarkCli) {
   if ((await getLarkCliStatus(run)).configured) await run(['auth', 'logout', '--json']);
 }
 
-export async function larkRequest(method, apiPath, { params, body, output, cwd } = {}, run = runLarkCli) {
+export async function larkRequest(method, apiPath, { params, body, output, cwd, signal, timeout } = {}, run = runLarkCli) {
   const args = ['api', method, apiPath, '--as', 'user'];
   if (params) args.push('--params', JSON.stringify(params));
   if (body) args.push('--data', '-');
   if (output) args.push('--output', output);
-  const stdout = await run(args, { cwd, input: body && JSON.stringify(body) });
+  const stdout = await run(args, { cwd, signal, timeout, input: body && JSON.stringify(body) });
   if (output) return;
   const result = JSON.parse(stdout);
   if (result.ok === false || (result.code != null && result.code !== 0)) {
-    throw new Error(`飞书 API 返回错误（${result.code ?? result.error?.type ?? 'unknown'}）：${result.error?.message || result.msg || '请求失败'}`);
+    const code = result.error?.code ?? result.code ?? result.error?.subtype ?? result.error?.type;
+    throw Object.assign(new Error(`飞书 API 返回错误（${code ?? 'unknown'}）：${result.error?.message || result.msg || '请求失败'}`), { code });
   }
   return result.data ?? result;
 }

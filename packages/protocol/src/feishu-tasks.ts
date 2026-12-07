@@ -1,0 +1,40 @@
+export const feishuTaskMethods = {
+  list: 'list_feishu_tasks',
+  show: 'get_feishu_task',
+  claim: 'claim_feishu_task',
+  report: 'report_feishu_task',
+} as const;
+
+export type FeishuTaskOperation = keyof typeof feishuTaskMethods;
+export type FeishuTaskMethod = typeof feishuTaskMethods[FeishuTaskOperation];
+export type FeishuTaskStatus = 'open' | 'completed';
+
+export interface FeishuTaskListOptions {
+  tasklist?: string;
+  status?: FeishuTaskStatus;
+  mine?: boolean;
+}
+
+export interface FeishuTaskSummary {
+  task_guid: string;
+  title: string;
+  status: FeishuTaskStatus;
+  due?: { timestamp: string; is_all_day?: boolean };
+  updated_at?: string;
+  tasklists: string[];
+}
+
+export interface FeishuTaskDetail {
+  task: Record<string, unknown> & { guid: string; summary?: string; description?: string };
+  comments: Array<{
+    id: string;
+    content: string;
+    created_at?: string;
+    creator?: { id?: string; name?: string };
+    reply_to_comment_id?: string;
+  }>;
+}
+
+export type FeishuTaskResult<T = unknown> =
+  | { ok: true; data: T }
+  | { ok: false; error: { code: string; message: string; apiCode?: number; commentId?: string } };

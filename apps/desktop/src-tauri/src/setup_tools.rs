@@ -472,6 +472,26 @@ pub fn feishu_table(action: String, url: String, payload: String, confirmed: boo
     run_feishu_args(&args, Some(&payload), None)
 }
 
+pub fn feishu_tasks_read(
+    action: &str, task_guid: Option<&str>, tasklist: Option<&str>, status: Option<&str>, allow_complete: Option<bool>,
+) -> Result<String, String> {
+    let args = match action {
+        "list" => {
+            let mut args = vec!["desktop-list"];
+            if let Some(tasklist) = tasklist { args.extend(["--tasklist", tasklist]); }
+            if let Some(status) = status { args.extend(["--status", status]); }
+            args
+        }
+        "show" => vec!["desktop-show", task_guid.ok_or("请提供 task_guid。")?],
+        "settings" => match allow_complete {
+            Some(value) => vec!["settings", "--allow-complete", if value { "true" } else { "false" }],
+            None => vec!["settings"],
+        },
+        _ => return Err("未知的飞书任务操作。".into()),
+    };
+    run_toolchain_args("feishu-tasks", &args, None, None)
+}
+
 pub fn get_feishu_session_status() -> Result<String, String> {
     run_feishu_args(&["status"], None, None)
 }

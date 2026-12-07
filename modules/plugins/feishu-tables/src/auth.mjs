@@ -15,6 +15,8 @@ export const SECRETS_PATH = path.join(
 
 export const DEFAULT_CALLBACK_PORT = 41928;
 export const DEFAULT_REDIRECT_URI = `http://127.0.0.1:${DEFAULT_CALLBACK_PORT}/feishu/callback`;
+export const TASK_V2_SCOPES = 'task:task:read task:task:write task:tasklist:read task:comment:read task:comment:write';
+const userRefreshes = new Map();
 const DEFAULT_FEISHU_API_BASE = 'https://open.feishu.cn';
 
 export function readSecrets(secretsPath = SECRETS_PATH) {
@@ -58,6 +60,7 @@ async function refreshUserAccessToken(secrets, secretsPath, apiBase = DEFAULT_FE
   }
   const resp = await fetch(`${apiBase}/open-apis/authen/v2/oauth/token`, {
     method: 'POST',
+    signal: AbortSignal.timeout(12_000),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       grant_type: 'refresh_token',
@@ -81,6 +84,12 @@ async function refreshUserAccessToken(secrets, secretsPath, apiBase = DEFAULT_FE
     expiresAt: Date.now() + Math.max(60, expiresIn - 300) * 1000,
     updatedAt: new Date().toISOString(),
   };
+  // A logout or newer login may have replaced the session during the request.
+  const current = readSecrets(secretsPath);
+  if (current.accessToken !== secrets.accessToken || current.refreshToken !== secrets.refreshToken) {
+    if (current.accessToken && (!current.expiresAt || Date.now() < Number(current.expiresAt))) return current.accessToken;
+    throw new Error('飞书个人授权已变更，请重新扫码登录。');
+  }
   writeSecrets(updated, secretsPath);
   return accessToken;
 }
@@ -120,16 +129,26 @@ export async function getTenantAccessToken(secrets, secretsPath, apiBase = DEFAU
  */
 export async function resolveAccessToken(secretsPath = SECRETS_PATH, apiBase = DEFAULT_FEISHU_API_BASE) {
   const secrets = readSecrets(secretsPath);
-  if (secrets.accessToken) {
-    if (!secrets.expiresAt || Date.now() < Number(secrets.expiresAt)) {
-      return secrets.accessToken;
-    }
-    return refreshUserAccessToken(secrets, secretsPath, apiBase);
-  }
+  if (secrets.accessToken) return resolveUserAccessToken(secretsPath, apiBase);
   if (secrets.authMode === 'self-built') {
     return getTenantAccessToken(secrets, secretsPath, apiBase);
   }
   throw new Error('飞书个人账号未绑定或授权已过期，请在「插件与任务包」点击「绑定飞书」。');
+}
+
+export async function resolveUserAccessToken(secretsPath = SECRETS_PATH, apiBase = DEFAULT_FEISHU_API_BASE) {
+  const secrets = readSecrets(secretsPath);
+  if (!secrets.accessToken) throw new Error('飞书个人账号未绑定，请重新扫码登录。');
+  if (!secrets.expiresAt || Date.now() < Number(secrets.expiresAt)) return secrets.accessToken;
+  const active = userRefreshes.get(secretsPath);
+  if (active && active.refreshToken === secrets.refreshToken) return active.promise;
+  const promise = refreshUserAccessToken(secrets, secretsPath, apiBase);
+  userRefreshes.set(secretsPath, { refreshToken: secrets.refreshToken, promise });
+  try {
+    return await promise;
+  } finally {
+    if (userRefreshes.get(secretsPath)?.promise === promise) userRefreshes.delete(secretsPath);
+  }
 }
 
 /**
@@ -164,7 +183,10 @@ export function runInteractiveOAuthLogin({
   const authParams = new URLSearchParams({
     client_id: resolvedAppId,
     response_type: 'code',
-    scope: process.env.QUITEER_FEISHU_SCOPES || 'bitable:app:readonly sheets:spreadsheet:readonly drive:drive:readonly wiki:wiki:readonly docx:document:readonly drive:file:download offline_access',
+    scope: [...new Set([
+      ...(process.env.QUITEER_FEISHU_SCOPES || 'bitable:app:readonly sheets:spreadsheet:readonly drive:drive:readonly wiki:wiki:readonly docx:document:readonly drive:file:download offline_access').split(/\s+/).filter(Boolean),
+      ...TASK_V2_SCOPES.split(' '),
+    ])].join(' '),
     redirect_uri: redirectUri,
     state,
   });

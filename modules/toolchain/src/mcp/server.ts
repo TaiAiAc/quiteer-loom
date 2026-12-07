@@ -5,6 +5,7 @@ import path, { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { feishuTaskMethods, type FeishuTaskMethod, type FeishuTaskResult } from '@shadow/protocol';
 import type { AgentCaller, DaemonHealthResult, ProjectContextSummary, TelemetrySnapshot } from '@shadow/protocol';
 import { z } from 'zod';
 import type { WorkspaceTodo } from '../tools/todos.js';
@@ -14,6 +15,7 @@ import { addWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceT
 import { asHistoryCaller } from '../../runtime/operation-history.mjs';
 import { formatSourcesCompact, listConfiguredSources, reportBackParams } from '../tools/sources-registry.js';
 import { liveSourceRule, sourceCatalog } from '../tools/source-awareness.js';
+import { FEISHU_TASK_TIMEOUT_MS, feishuTaskFailure } from '../tools/feishu-tasks.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 function parseArgValue(argv: string[], flag: string): string | undefined {
@@ -137,8 +139,35 @@ export function createShadowMcpServer(
 
   const server = new McpServer({
     name: 'quiteer-loom-toolchain',
-    version: '0.3.7',
+    version: '0.3.8',
   }, { instructions: liveSourceRule });
+
+  if (isEnabled('plugins')) {
+    const callTask = (method: FeishuTaskMethod) => async (input: object) => {
+      let result: FeishuTaskResult;
+      try {
+        result = await client.call<FeishuTaskResult>(method, { ...input, caller }, FEISHU_TASK_TIMEOUT_MS);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        result = feishuTaskFailure(new Error('无法确认飞书任务操作，请检查工作区守护进程。若请求包含写入，请先核对飞书记录。' + detail));
+      }
+      return { isError: !result.ok, content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
+    };
+    const taskGuid = z.string().describe('Feishu Task v2 task GUID');
+    server.tool(feishuTaskMethods.list, 'List compact summaries of Feishu tasks assigned to you or belonging to a tasklist.', {
+      tasklist: z.string().optional(), status: z.enum(['open', 'completed']).optional(), mine: z.boolean().optional(),
+    }, callTask(feishuTaskMethods.list));
+    server.tool(feishuTaskMethods.show, 'Read a Feishu task, its full fields, and its comments.', {
+      task_guid: taskGuid,
+    }, callTask(feishuTaskMethods.show));
+    server.tool(feishuTaskMethods.claim, 'Leave a Feishu takeover comment with the current project, Git branch and Loom snapshot.', {
+      task_guid: taskGuid, comment: z.string().optional(),
+    }, callTask(feishuTaskMethods.claim));
+    server.tool(feishuTaskMethods.report, 'Post a Feishu progress or acceptance comment. Completion requires the local completion setting.', {
+      task_guid: taskGuid, comment: z.string(), complete: z.boolean().optional(),
+      requireCleanCheck: z.boolean().optional().describe('Require a fresh strict diagnostic pass before any write.'),
+    }, callTask(feishuTaskMethods.report));
+  }
 
   // 1. 核心诊断查询接口
   server.tool(

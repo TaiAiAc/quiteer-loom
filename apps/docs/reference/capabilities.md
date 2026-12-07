@@ -1,6 +1,6 @@
 # CLI 与 MCP 对照
 
-以下命令面向 v0.3.7。示例中的 `.` 表示终端当前目录；在多个 worktree 间工作时，尽量显式传 `--project`。有些操作完全可以本地完成，有些需要当前项目的 daemon 在线。使用 `shadow-check --help` 可查看本机二进制提供的语法。
+以下命令面向 v0.3.8。示例中的 `.` 表示终端当前目录；在多个 worktree 间工作时，尽量显式传 `--project`。有些操作完全可以本地完成，有些需要当前项目的 daemon 在线。使用 `shadow-check --help` 可查看本机二进制提供的语法。
 
 ## 按意图查命令
 
@@ -17,6 +17,22 @@
 | 管理任务包归档版本或回填资料源 | — | `manage_task_version`、`report_back_source` |
 | 看锁、工作树和重叠文件 | `shadow-check locks`、`shadow-check worktrees`、`shadow-check overlaps` | `list_file_locks`、`check_branch_overlaps`；释放有 `release_file_lock` |
 | 创建快照或准备版本说明 | `shadow-check snapshot before-edit`、`shadow-check release-notes HEAD~1` | `create_snapshot`、`generate_release_notes` |
+
+## 飞书任务
+
+先在「资料源 → 飞书」绑定个人账号。已有账号遇到 `FEISHU_TASK_SCOPE_REQUIRED` 时，可用同一入口重新扫码补授权。自建应用还需要在飞书开放平台开通对应的 Task v2 权限。
+
+| 操作 | CLI 示例 | MCP 工具 |
+| --- | --- | --- |
+| 查我的未完成任务 | `shadow-check feishu-tasks list --mine --status open --json` | `list_feishu_tasks` |
+| 查指定清单 | `shadow-check feishu-tasks list --tasklist <guid> --json` | `list_feishu_tasks` |
+| 查看详情及评论 | `shadow-check feishu-tasks show <task_guid> --json` | `get_feishu_task` |
+| 记录接管 | `shadow-check feishu-tasks claim <task_guid> --comment "开始处理" --json` | `claim_feishu_task` |
+| 回填并在严格诊断通过后标记完成 | `shadow-check feishu-tasks report <task_guid> --comment "已验收" --complete --require-clean-check --json` | `report_feishu_task` |
+
+`shadow-daemon feishu-tasks` 使用同样的参数。查询、接管和回填需要当前项目的守护进程在线。接管会创建 Loom Git 安全快照，并在飞书评论中记录项目目录名、分支和快照引用。
+
+「允许 Harness 标记完成」是本机用户级开关，默认关闭。可在卡片切换，也可运行 `shadow-check feishu-tasks settings --allow-complete true --json`。回填评论成功但完结失败时，命令返回非零退出码及 `error.commentId`，可凭此核对飞书记录。
 
 ## 工作台与用户环境
 

@@ -243,6 +243,15 @@ async fn start_feishu_qr_login(
 }
 
 #[tauri::command]
+async fn feishu_tasks_read(
+    action: String, task_guid: Option<String>, tasklist: Option<String>, status: Option<String>, allow_complete: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        setup_tools::feishu_tasks_read(&action, task_guid.as_deref(), tasklist.as_deref(), status.as_deref(), allow_complete)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn feishu_table(action: String, url: String, payload: String, confirmed: bool, project_root: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || setup_tools::feishu_table(action, url, payload, confirmed, project_root))
         .await.map_err(|e| e.to_string())?
@@ -896,6 +905,7 @@ pub fn run() {
             start_feishu_qr_login,
             logout_feishu_session,
             feishu_table,
+            feishu_tasks_read,
             pick_workspace_directory,
             validate_workspace_directory,
             read_workspaces_registry,

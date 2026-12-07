@@ -1,5 +1,9 @@
 import type {
   ActivityEvent,
+  FeishuTaskDetail,
+  FeishuTaskResult,
+  FeishuTaskStatus,
+  FeishuTaskSummary,
   DaemonHealthResult,
   TriggerLintResult,
   GetDiagnosticsResult,
@@ -1045,6 +1049,30 @@ export interface FeishuSessionState {
   authMode?: 'lark-cli' | 'self-built' | 'oauth-qr';
   userName?: string;
   appId?: string;
+}
+
+type TaskCardData = { tasks: FeishuTaskSummary[]; tasklists: Array<{ guid: string; name: string }> };
+
+export function readFeishuTasks(action: 'list', options: { tasklist?: string; status?: FeishuTaskStatus }): Promise<TaskCardData>;
+export function readFeishuTasks(action: 'show', options: { taskGuid: string }): Promise<FeishuTaskDetail>;
+export function readFeishuTasks(action: 'settings', options?: { allowComplete: boolean }): Promise<{ allowComplete: boolean }>;
+export async function readFeishuTasks(action: 'list' | 'show' | 'settings', options?: Record<string, unknown>) {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('请在桌面工作台中读取飞书任务。');
+  let raw: string;
+  try {
+    raw = await invoke<string>('feishu_tasks_read', { action, ...options });
+  } catch (error) {
+    raw = String(error);
+  }
+  let result: FeishuTaskResult;
+  try {
+    result = JSON.parse(raw);
+  } catch {
+    throw new Error(raw);
+  }
+  if (!result.ok) throw new Error(result.error.message);
+  return result.data;
 }
 
 export async function getFeishuSessionStatus(): Promise<FeishuSessionState> {

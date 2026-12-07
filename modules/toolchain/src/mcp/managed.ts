@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { feishuTaskMethods } from '@shadow/protocol';
 import path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -9,7 +10,7 @@ import { createShadowMcpServer, mcpCaller } from './server.js';
 import { activeHarnessProject, harnessStateFile, readHarnessState } from '../cli/harness-state.js';
 import { liveSourceRule } from '../tools/source-awareness.js';
 
-const server = new Server({ name: 'quiteer-loom', version: '0.3.7' }, {
+const server = new Server({ name: 'quiteer-loom', version: '0.3.8' }, {
   capabilities: { tools: { listChanged: true }, prompts: { listChanged: true } }, instructions: liveSourceRule,
 });
 // Some clients start stdio servers in their own installation directory. When they
@@ -55,7 +56,7 @@ const groups: Record<string, string[]> = {
   diagnostics: ['get_diagnostics', 'get_telemetry'], 'repo-map': ['get_repo_map', 'read_code_skeleton'],
   'ipc-impact': ['get_file_impact', 'check_ipc_bridge'], snapshots: ['create_snapshot'],
   todos: ['list_todos', 'add_todo', 'update_todo', 'delete_todo', 'update_todo_status'],
-  plugins: ['list_sources', 'pull_source', 'report_back_source', 'get_task_packet', 'manage_task_version', 'summarize_feishu_table'],
+  plugins: ['list_sources', 'pull_source', 'report_back_source', 'get_task_packet', 'manage_task_version', 'summarize_feishu_table', ...Object.values(feishuTaskMethods)],
 };
 function disabledNames() {
   return new Set((readHarnessState().disabled || []).flatMap(group => groups[group] || []));

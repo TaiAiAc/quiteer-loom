@@ -15,7 +15,10 @@ export type AgentCaller =
   | 'desktop'
   | 'unknown';
 
+import type { FeishuTaskMethod } from './feishu-tasks.js';
+
 export type IpcMethod =
+  | FeishuTaskMethod
   | 'health'
   | 'get_diagnostics'
   | 'trigger_lint'
