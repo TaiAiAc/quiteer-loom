@@ -577,6 +577,27 @@ body {
   flex-shrink: 0;
 }
 
+.lanhu-tree-time {
+  font-size: 0.72rem;
+  color: hsl(var(--muted-foreground) / 0.85);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.lanhu-tree-chars {
+  font-variant-numeric: tabular-nums;
+  min-inline-size: 3.4rem;
+  text-align: end;
+}
+
+.lanhu-preview-updated {
+  font-size: 0.75rem;
+  color: hsl(var(--muted-foreground));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .lanhu-preview-bar {
   border-block-start: 1px solid hsl(var(--border));
   padding-block-start: 0.5rem;

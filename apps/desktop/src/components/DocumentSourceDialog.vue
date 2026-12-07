@@ -20,6 +20,7 @@ import {
   openWorkspaceSourceLink,
   type LanhuCatalogPage,
   type LanhuCatalogState,
+  type LanhuFailedPage,
   type LanhuQueueState,
   type WorkspaceSourceItem,
 } from '../composables/useShadowBridge';
@@ -48,17 +49,24 @@ const activeStep = ref<'select' | 'preview'>('select');
 const activePreviewUrl = ref('');
 const previewSearch = ref('');
 const nextPullAt = ref(0);
+const serviceNextPullAt = ref(0);
 const now = ref(Date.now());
 const remaining = computed(() => Math.max(0, Math.ceil((nextPullAt.value - now.value) / 60000)));
+const serviceRemaining = computed(() => Math.max(0, Math.ceil((serviceNextPullAt.value - now.value) / 60000)));
 let disposed = false;
 let timer: ReturnType<typeof setTimeout>;
 let queuePollTimer: ReturnType<typeof setTimeout>;
-function updateDeadline(value = 0) {
+function updateDeadline(value = 0, serviceValue = 0) {
   clearTimeout(timer);
   if (disposed) return;
   nextPullAt.value = value;
+  serviceNextPullAt.value = serviceValue;
   now.value = Date.now();
-  if (value > now.value) timer = setTimeout(() => updateDeadline(value), Math.min(60000, value - now.value));
+  const upcoming = [value, serviceValue].filter(ts => ts > now.value);
+  if (upcoming.length) {
+    const nearest = Math.min(...upcoming);
+    timer = setTimeout(() => updateDeadline(value, serviceValue), Math.min(60000, nearest - now.value));
+  }
 }
 onUnmounted(() => { disposed = true; clearTimeout(timer); clearTimeout(queuePollTimer); });
 
@@ -259,6 +267,47 @@ const parsedPreviewBlocks = computed(() => {
     .filter(block => !term || block.toLowerCase().includes(term));
 });
 
+const failedPages = computed<LanhuFailedPage[]>(() => {
+  if (queue.value?.running) return [];
+  if (queue.value?.failedPages?.length) return queue.value.failedPages;
+  return catalog.value?.failedPages ?? [];
+});
+
+const failedAlertDescription = computed(() => {
+  if (!failedPages.value.length) return '';
+  const base = queue.value?.lastError || `上次队列有 ${failedPages.value.length} 页未拉取成功。`;
+  const sampleNames = failedPages.value
+    .slice(0, 3)
+    .map(page => page.title.split(' / ').at(-1)?.trim() || page.title);
+  const suffix = failedPages.value.length > 3 ? ` 等 ${failedPages.value.length} 页` : '';
+  return `${base} 失败页面：${sampleNames.join('、')}${suffix}`;
+});
+
+const showSeparateError = computed(() =>
+  Boolean(error.value) &&
+  !(lanhu.value && !queue.value?.running && failedPages.value.length > 0 && error.value === queue.value?.lastError),
+);
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+function formatSyncTime(ts?: number): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const currentYear = new Date().getFullYear();
+  const mmdd = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return d.getFullYear() === currentYear ? mmdd : `${d.getFullYear()}-${mmdd}`;
+}
+
+function formatFullSyncTime(ts?: number): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
 function removeSelectedUrl(url: string) {
   selectedUrls.value = selectedUrls.value.filter(u => u !== url);
 }
@@ -296,7 +345,7 @@ function scheduleQueuePoll(autoOpenUrls?: string[]) {
       const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'get');
       if (res.catalog) catalog.value = res.catalog;
       queue.value = res.queue ?? null;
-      updateDeadline(res.nextPullAt);
+      updateDeadline(res.nextPullAt, res.serviceNextPullAt);
       if (res.queue?.running) {
         status.value = res.compactText;
         scheduleQueuePoll(autoOpenUrls);
@@ -304,6 +353,7 @@ function scheduleQueuePoll(autoOpenUrls?: string[]) {
       }
       if (res.queue?.lastError) {
         error.value = res.queue.lastError;
+        status.value = res.compactText;
       } else if (res.queue && res.queue.completed > 0) {
         status.value = `已完成队列拉取，本次同步 ${res.queue.completed} 页${res.queue.skipped ? `（跳过已缓存 ${res.queue.skipped} 页）` : ''}。`;
         if (autoOpenUrls?.length && res.catalog) {
@@ -312,6 +362,8 @@ function scheduleQueuePoll(autoOpenUrls?: string[]) {
             await previewCachedPage(firstSynced);
           }
         }
+      } else {
+        status.value = res.compactText;
       }
     } catch (e) {
       error.value = String(e);
@@ -332,7 +384,7 @@ async function loadCatalog(syncNow = false) {
       selectedUrls.value = [...res.catalog.selectedUrls];
       initExpandedFolders(res.catalog.pages);
     }
-    updateDeadline(res.nextPullAt);
+    updateDeadline(res.nextPullAt, res.serviceNextPullAt);
     status.value = res.compactText;
     if (res.queue?.running) scheduleQueuePoll();
   } catch (e) {
@@ -354,10 +406,31 @@ async function pullSelected(refresh = false) {
       selectedUrls.value = [...res.catalog.selectedUrls];
     }
     queue.value = res.queue ?? null;
-    updateDeadline(res.nextPullAt);
+    updateDeadline(res.nextPullAt, res.serviceNextPullAt);
     status.value = res.compactText;
     if (res.queue?.running) {
       scheduleQueuePoll(urls);
+    }
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function retryFailedPages() {
+  if (busy.value || queue.value?.running || !failedPages.value.length) return;
+  busy.value = true;
+  error.value = '';
+  const retryUrls = failedPages.value.map(p => p.url);
+  try {
+    const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'retry-failed');
+    if (res.catalog) catalog.value = res.catalog;
+    queue.value = res.queue ?? null;
+    updateDeadline(res.nextPullAt, res.serviceNextPullAt);
+    status.value = res.compactText;
+    if (res.queue?.running) {
+      scheduleQueuePoll(retryUrls);
     }
   } catch (e) {
     error.value = String(e);
@@ -465,7 +538,15 @@ onMounted(async () => {
         </div>
       </div>
 
-      <SAlert v-if="error" color="destructive" :description="error" role="alert" />
+      <SAlert v-if="showSeparateError" color="destructive" :description="error" role="alert" />
+      <SAlert v-if="lanhu && !queue?.running && failedPages.length" color="destructive" variant="soft"
+        :description="failedAlertDescription" role="alert">
+        <template #action>
+          <SButton size="sm" variant="outline" :disabled="busy || serviceRemaining > 0" @click="retryFailedPages">
+            {{ serviceRemaining ? `限流中（${serviceRemaining} 分钟后可重试）` : `重新拉取失败项 (${failedPages.length})` }}
+          </SButton>
+        </template>
+      </SAlert>
       <SAlert v-if="lanhu && queue?.running" color="info" variant="soft"
         :description="`串行队列拉取中（并发 1 · 已完成 ${queue.completed} / ${queue.total} 页${queue.skipped ? `，跳过已同步 ${queue.skipped} 页` : ''}）${queue.currentTitle ? `：${queue.currentTitle}` : ''}`">
         <template #action>
@@ -527,7 +608,8 @@ onMounted(async () => {
                           @click.stop="item.data.isFolder ? toggleNodeExpanded(item.value) : toggleNodeSelection(item.data)"
                         >{{ item.data.label }}</span>
                         <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
-                        <STag v-if="item.data.page?.syncedAt" color="primary" variant="soft" size="sm">已同步</STag>
+                        <STag v-if="item.data.page?.syncedAt" color="primary" variant="soft" size="sm"
+                          :title="`最后更新：${formatFullSyncTime(item.data.page.syncedAt)}`">已同步</STag>
                       </div>
                     </STreeItem>
                   </template>
@@ -568,7 +650,8 @@ onMounted(async () => {
                         <span class="lanhu-tree-label" :title="item.data.page?.title ?? item.data.label">{{ item.data.label }}</span>
                         <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
                         <div v-else-if="item.data.page" class="lanhu-pane-actions">
-                          <STag v-if="item.data.page.syncedAt" color="primary" variant="soft" size="sm">已同步</STag>
+                          <STag v-if="item.data.page.syncedAt" color="primary" variant="soft" size="sm"
+                            :title="`最后更新：${formatFullSyncTime(item.data.page.syncedAt)}`">已同步</STag>
                           <SButton v-if="item.data.page.syncedAt" size="sm" variant="pure" :disabled="busy" @click.stop="previewCachedPage(item.data.page)">预览</SButton>
                           <SButton size="sm" variant="pure" :disabled="busy" @click.stop="removeSelectedUrl(item.value)">移除</SButton>
                         </div>
@@ -620,7 +703,11 @@ onMounted(async () => {
                         <span v-else class="lanhu-expand-spacer" />
                         <span class="lanhu-tree-label" :title="item.data.label">{{ item.data.label }}</span>
                         <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
-                        <span v-else-if="item.data.page?.charCount != null" class="lanhu-tree-count">{{ item.data.page.charCount }} 字</span>
+                        <template v-else-if="item.data.page">
+                          <span v-if="item.data.page.syncedAt" class="lanhu-tree-time"
+                            :title="`最后更新：${formatFullSyncTime(item.data.page.syncedAt)}`">{{ formatSyncTime(item.data.page.syncedAt) }}</span>
+                          <span v-if="item.data.page.charCount != null" class="lanhu-tree-count lanhu-tree-chars">{{ item.data.page.charCount }} 字</span>
+                        </template>
                       </div>
                     </STreeItem>
                   </template>
@@ -637,6 +724,8 @@ onMounted(async () => {
                 <div class="lanhu-pane-head-row">
                   <span class="lanhu-pane-title">{{ activePreviewPage?.name || previewTitle || '解析内容预览' }}</span>
                   <div class="lanhu-pane-actions">
+                    <span v-if="activePreviewPage?.syncedAt" class="lanhu-preview-updated"
+                      :title="`最后更新：${formatFullSyncTime(activePreviewPage.syncedAt)}`">更新于 {{ formatSyncTime(activePreviewPage.syncedAt) }}</span>
                     <STag v-if="activePreviewPage?.charCount != null" color="primary" variant="soft" size="sm">
                       共 {{ activePreviewPage.charCount }} 字
                     </STag>

@@ -18,6 +18,7 @@ import {
   readLanhuCachedPage,
   readLanhuSnapshot,
   requestsLanhuPull,
+  retryFailedLanhuPages,
   syncLanhuCatalog,
   updateLanhuSelection,
 } from './lanhu-policy.js';
@@ -67,7 +68,7 @@ export async function manageLanhuCatalog(
   workspace: ShadowWorkspace,
   params: {
     alias: string;
-    action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'cancel' | 'page';
+    action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'retry-failed' | 'cancel' | 'page';
     selectedUrls?: string[];
     pageUrl?: string;
   },
@@ -76,9 +77,15 @@ export async function manageLanhuCatalog(
   if (!source || source.kind !== 'lanhu') throw new Error('请选择当前项目已登记的蓝湖来源。');
   if (params.action === 'get') {
     const state = getLanhuCatalogState(workspace.paths.rootDir, source.url);
+    const failedCount = state.queue?.failedPages?.length || state.catalog?.failedPages?.length || 0;
+    const syncedCount = state.catalog?.pages.filter(p => Boolean(p.syncedAt)).length ?? 0;
     const compactText = state.queue?.running
       ? `正在队列拉取：${state.queue.completed} / ${state.queue.total} 页${state.queue.currentTitle ? `（${state.queue.currentTitle}）` : ''}…`
-      : state.catalog ? `已同步 ${state.catalog.pages.length} 个目录页。` : '尚未同步蓝湖目录。';
+      : state.catalog
+        ? (failedCount > 0
+          ? `已同步 ${syncedCount} / ${state.catalog.pages.length} 页（${failedCount} 页待重试）。`
+          : `已同步 ${state.catalog.pages.length} 个目录页。`)
+        : '尚未同步蓝湖目录。';
     return { ...state, compactText };
   }
   if (params.action === 'sync') {
@@ -119,6 +126,13 @@ export async function manageLanhuCatalog(
     return {
       ...res,
       compactText: res.message || `已加入串行队列（${res.queue.total} 页），将自动控频逐页拉取…`,
+    };
+  }
+  if (params.action === 'retry-failed') {
+    const res = retryFailedLanhuPages(workspace.paths.rootDir, source.url, runBatch, params.selectedUrls);
+    return {
+      ...res,
+      compactText: res.message || `已将 ${res.queue.total} 个失败页面重新加入串行队列…`,
     };
   }
   if (params.action === 'pull' || params.action === 'refresh') {

@@ -840,6 +840,12 @@ export async function pullWorkspaceSource(projectRoot: string, alias: string): P
   }
 }
 
+export interface LanhuFailedPage {
+  title: string;
+  url: string;
+  reason?: string;
+}
+
 export interface LanhuCatalogPage {
   title: string;
   url: string;
@@ -853,6 +859,7 @@ export interface LanhuCatalogState {
   updatedAt: number;
   pages: LanhuCatalogPage[];
   selectedUrls: string[];
+  failedPages?: LanhuFailedPage[];
 }
 
 export interface LanhuCachedPage {
@@ -871,12 +878,13 @@ export interface LanhuQueueState {
   currentTitle?: string;
   lastError?: string;
   startedAt?: number;
+  failedPages?: LanhuFailedPage[];
 }
 
 export async function manageLanhuCatalog(
   projectRoot: string,
   alias: string,
-  action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'cancel' | 'page',
+  action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'retry-failed' | 'cancel' | 'page',
   opts?: { selectedUrls?: string[]; pageUrl?: string },
 ): Promise<{
   catalog?: LanhuCatalogState | null;
@@ -884,6 +892,7 @@ export async function manageLanhuCatalog(
   page?: LanhuCachedPage | null;
   pulledCount?: number;
   nextPullAt?: number;
+  serviceNextPullAt?: number;
   compactText: string;
 }> {
   const raw = await tauriInvoke<string>('manage_lanhu_catalog', {

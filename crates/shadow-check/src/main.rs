@@ -1301,7 +1301,7 @@ fn main() -> ExitCode {
         }
         if first == Some("catalog") {
             let [_, alias, action, rest @ ..] = opts.files.as_slice() else {
-                eprintln!("Usage: shadow-check sources catalog <alias> <get|sync|select|pull|refresh|page> [urls...]");
+                eprintln!("Usage: shadow-check sources catalog <alias> <get|sync|select|pull|refresh|enqueue|enqueue-refresh|retry-failed|cancel|page> [urls...]");
                 return ExitCode::from(1);
             };
             let urls_json = format!(

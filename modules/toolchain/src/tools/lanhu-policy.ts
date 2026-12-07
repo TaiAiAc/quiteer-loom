@@ -11,6 +11,11 @@ const cooldown = 10 * minute;
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 type Snapshot = { at: number; text: string };
 export type LanhuResult = { compactText: string; nextPullAt: number };
+export interface LanhuFailedPage {
+  title: string;
+  url: string;
+  reason?: string;
+}
 export interface LanhuCatalogPage {
   title: string;
   url: string;
@@ -24,6 +29,7 @@ export interface LanhuCatalogState {
   pages: LanhuCatalogPage[];
   selectedUrls: string[];
   selectionRevision?: string;
+  failedPages?: LanhuFailedPage[];
 }
 export interface LanhuCachedPage {
   title: string;
@@ -40,6 +46,7 @@ export interface LanhuQueueState {
   currentTitle?: string;
   lastError?: string;
   startedAt?: number;
+  failedPages?: LanhuFailedPage[];
 }
 const active = new Map<string, Promise<LanhuResult>>();
 const activeQueues = new Map<string, LanhuQueueState>();
@@ -135,20 +142,27 @@ function enrichCatalogPages(projectDir: string, address: string, pages: LanhuCat
 export function getLanhuCatalogState(
   projectDir: string,
   address: string,
-): { catalog: LanhuCatalogState | null; queue: LanhuQueueState | null; nextPullAt: number } {
+): { catalog: LanhuCatalogState | null; queue: LanhuQueueState | null; nextPullAt: number; serviceNextPullAt: number } {
   const { service, scope } = lanhuLimitFiles(address);
-  const nextPullAt = Math.max(deadline(scope), deadline(service));
+  const serviceNextPullAt = deadline(service);
+  const nextPullAt = Math.max(deadline(scope), serviceNextPullAt);
   const queue = activeQueues.get(sourceCatalogDir(projectDir, address)) ?? null;
   const saved = read<LanhuCatalogState>(sourceCatalogFile(projectDir, address));
-  if (!saved) return { catalog: null, queue, nextPullAt };
+  if (!saved) return { catalog: null, queue, nextPullAt, serviceNextPullAt };
+  const pages = enrichCatalogPages(projectDir, address, Array.isArray(saved.pages) ? saved.pages : []);
+  const valid = new Set(pages.map(p => p.url));
+  const failedPages = Array.isArray(saved.failedPages) ? saved.failedPages.filter(p => valid.has(p.url)) : [];
+  const { failedPages: _ignoredFailed, ...rest } = saved;
   return {
     catalog: {
-      ...saved,
-      pages: enrichCatalogPages(projectDir, address, Array.isArray(saved.pages) ? saved.pages : []),
+      ...rest,
+      pages,
       selectedUrls: Array.isArray(saved.selectedUrls) ? saved.selectedUrls : [],
+      ...(failedPages.length ? { failedPages } : {}),
     },
     queue,
     nextPullAt,
+    serviceNextPullAt,
   };
 }
 
@@ -165,6 +179,32 @@ function editCatalog(projectDir: string, address: string, edit: (previous?: Lanh
   } finally { release(); }
 }
 
+function recordCatalogFailures(
+  projectDir: string,
+  address: string,
+  succeededUrls: Set<string>,
+  failedPages: LanhuFailedPage[],
+): void {
+  try {
+    editCatalog(projectDir, address, current => {
+      if (!current) throw new Error('蓝湖目录已移除。');
+      const valid = new Set(current.pages.map(page => page.url));
+      const merged = new Map<string, LanhuFailedPage>();
+      for (const item of current.failedPages ?? []) {
+        if (valid.has(item.url) && !succeededUrls.has(item.url)) merged.set(item.url, item);
+      }
+      for (const item of failedPages) {
+        if (valid.has(item.url) && !succeededUrls.has(item.url)) merged.set(item.url, item);
+      }
+      const { failedPages: _prevFailed, ...rest } = current;
+      const nextFailed = [...merged.values()];
+      return nextFailed.length ? { ...rest, failedPages: nextFailed } : rest;
+    });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ELOCKED') throw err;
+  }
+}
+
 export function saveLanhuCatalog(
   projectDir: string,
   address: string,
@@ -173,11 +213,15 @@ export function saveLanhuCatalog(
 ): { catalog: LanhuCatalogState; nextPullAt: number } {
   const pages = enrichCatalogPages(projectDir, address, rawPages);
   const valid = new Set(pages.map(p => p.url));
-  const catalog = editCatalog(projectDir, address, previous => ({
-    url: new URL(address).href, updatedAt: Date.now(), pages,
-    selectedUrls: (selectedUrls ?? previous?.selectedUrls ?? []).filter(url => valid.has(url)),
-    selectionRevision: selectedUrls ? randomUUID() : previous?.selectionRevision,
-  }));
+  const catalog = editCatalog(projectDir, address, previous => {
+    const failedPages = previous?.failedPages?.filter(p => valid.has(p.url)) ?? [];
+    return {
+      url: new URL(address).href, updatedAt: Date.now(), pages,
+      selectedUrls: (selectedUrls ?? previous?.selectedUrls ?? []).filter(url => valid.has(url)),
+      selectionRevision: selectedUrls ? randomUUID() : previous?.selectionRevision,
+      ...(failedPages.length ? { failedPages } : {}),
+    };
+  });
   const { service, scope } = lanhuLimitFiles(address);
   return { catalog, nextPullAt: Math.max(deadline(scope), deadline(service)) };
 }
@@ -291,6 +335,7 @@ function startLanhuPull(
   projectDir: string, address: string, catalog: LanhuCatalogState,
   selected: LanhuCatalogPage[], targets: LanhuCatalogPage[], fetchBatch: LanhuBatchFetcher,
   queue?: LanhuQueueState,
+  options?: { ignoreScopeCooldown?: boolean; preserveSelection?: boolean },
 ) {
   const { shared, service, scope } = lanhuLimitFiles(address);
   fs.mkdirSync(shared, { recursive: true, mode: 0o700 });
@@ -298,33 +343,53 @@ function startLanhuPull(
   try { release = lockfile.lockSync(shared, { stale: 60_000 }); }
   catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ELOCKED') throw err;
-    return { nextPullAt: Math.max(deadline(scope), deadline(service)), message: '本机已有蓝湖拉取正在进行，请稍后重试。' };
+    const serviceUntil = deadline(service);
+    return {
+      nextPullAt: Math.max(deadline(scope), serviceUntil),
+      serviceNextPullAt: serviceUntil,
+      message: '本机已有蓝湖拉取正在进行，请稍后重试。',
+    };
   }
+  let serviceUntil: number;
   let nextPullAt: number;
+  let effectiveLimit: number;
   try {
-    nextPullAt = Math.max(deadline(scope), deadline(service));
-    if (nextPullAt <= Date.now()) {
-      const saved = queue ? updateLanhuSelection(projectDir, address, selected.map(p => p.url)).catalog : catalog;
-      const completion = fetchSelectedPages(projectDir, address, saved, selected, targets, fetchBatch, queue).finally(release);
-      return { catalog: saved, completion, nextPullAt };
+    serviceUntil = deadline(service);
+    nextPullAt = Math.max(deadline(scope), serviceUntil);
+    effectiveLimit = options?.ignoreScopeCooldown ? serviceUntil : nextPullAt;
+    if (effectiveLimit <= Date.now()) {
+      const saved = queue && !options?.preserveSelection
+        ? updateLanhuSelection(projectDir, address, selected.map(p => p.url)).catalog
+        : catalog;
+      const completion = fetchSelectedPages(
+        projectDir, address, saved, selected, targets, fetchBatch, queue,
+        { preserveSelection: options?.preserveSelection },
+      ).finally(release);
+      return { catalog: saved, completion, nextPullAt, serviceNextPullAt: serviceUntil };
     }
   } catch (err) {
     release();
     throw err;
   }
   release();
-  return { nextPullAt, message: '蓝湖冷却中，可再次拉取的时间为 ' + new Date(nextPullAt).toISOString() };
+  return {
+    nextPullAt: effectiveLimit,
+    serviceNextPullAt: serviceUntil,
+    message: (options?.ignoreScopeCooldown ? '蓝湖返回 429 限流中，可再次重试的时间为 ' : '蓝湖冷却中，可再次拉取的时间为 ') + new Date(effectiveLimit).toISOString(),
+  };
 }
 
 async function fetchSelectedPages(
   projectDir: string, address: string, existing: LanhuCatalogState,
   allTargets: LanhuCatalogPage[], targets: LanhuCatalogPage[], fetchBatch: LanhuBatchFetcher,
   queue?: LanhuQueueState,
+  options?: { preserveSelection?: boolean },
 ): Promise<LanhuPullResult> {
   const { service, scope } = lanhuLimitFiles(address);
   const next = () => Math.max(deadline(scope), deadline(service));
   const skippedCount = allTargets.length - targets.length;
   let marked = false;
+  let failuresRecorded = false;
   const persistedUrls = new Set<string>();
   const persistPage = (page: LanhuCachedPage) => {
     if (!page.body.trim()) return;
@@ -356,33 +421,67 @@ async function fetchSelectedPages(
   try {
     const fetched = await fetchBatch(targets, () => {
       marked = true;
-      atomicJson(scope, { until: Date.now() + cooldown });
+      atomicJson(scope, { until: Math.max(deadline(scope), Date.now() + cooldown) });
     }, persistPage, () => Boolean(queue?.cancelled));
     for (const page of fetched) {
       if (!persistedUrls.has(page.url)) persistPage(page);
     }
+    const reason = queue?.cancelled ? '队列已手动停止' : '未提取到正文';
+    const missedPages: LanhuFailedPage[] = targets
+      .filter(p => !persistedUrls.has(p.url))
+      .map(p => ({ title: p.title, url: p.url, reason }));
+    if (queue) queue.failedPages = missedPages.length ? missedPages : undefined;
+    recordCatalogFailures(projectDir, address, persistedUrls, missedPages);
+    failuresRecorded = true;
     if (!persistedUrls.size) {
+      if (queue?.cancelled) {
+        const updated = getLanhuCatalogState(projectDir, address);
+        return {
+          catalog: updated.catalog ?? existing,
+          pulledCount: 0,
+          skippedCount,
+          nextPullAt: next(),
+          message: `已停止队列，尚有 ${missedPages.length} 页未拉取。`,
+        };
+      }
       throw new Error('所选页面未提取到正文，已有快照已保留。');
     }
-    finishSelection();
+    if (!options?.preserveSelection) finishSelection();
     const updated = getLanhuCatalogState(projectDir, address);
-    const missed = targets.length - persistedUrls.size;
+    const missed = missedPages.length;
+    const message = missed
+      ? (queue?.cancelled
+        ? `已停止队列，已保存 ${persistedUrls.size} 页，另有 ${missed} 页未拉取。`
+        : `已保存 ${persistedUrls.size} 页，另有 ${missed} 页未提取到正文。`)
+      : undefined;
     return {
       catalog: updated.catalog ?? existing,
       pulledCount: persistedUrls.size,
       skippedCount,
       nextPullAt: next(),
-      message: missed ? `已保存 ${persistedUrls.size} 页，另有 ${missed} 页未提取到正文。` : undefined,
+      message,
     };
   } catch (err) {
+    if (!failuresRecorded) {
+      const reason = queue?.cancelled
+        ? '队列已手动停止'
+        : err instanceof LanhuRateLimit
+          ? '蓝湖限流 HTTP 429'
+          : (err instanceof Error ? err.message : String(err));
+      const missedPages: LanhuFailedPage[] = targets
+        .filter(p => !persistedUrls.has(p.url))
+        .map(p => ({ title: p.title, url: p.url, reason }));
+      if (queue) queue.failedPages = missedPages.length ? missedPages : undefined;
+      recordCatalogFailures(projectDir, address, persistedUrls, missedPages);
+    }
     if (err instanceof LanhuRateLimit) {
       const until = Math.max(next(), err.until);
       atomicJson(service, { until });
-      if (persistedUrls.size) finishSelection();
+      if (persistedUrls.size && !options?.preserveSelection) finishSelection();
       const partialNote = persistedUrls.size > 0 ? ` 已保存前 ${persistedUrls.size} 页。` : '';
       throw new Error('蓝湖返回 429，可再次手动拉取的时间为 ' + new Date(until).toISOString() + '。' + partialNote);
     }
-    if (persistedUrls.size) finishSelection();
+    if (persistedUrls.size && !options?.preserveSelection) finishSelection();
     if (err instanceof LanhuAuthError && marked && !persistedUrls.size) fs.rmSync(scope, { force: true });
     throw err;
   }
@@ -408,13 +507,13 @@ export async function pullLanhuSelectedPages(
 export function enqueueLanhuSelectedPages(
   projectDir: string, address: string, selectedUrls: string[], fetchBatch: LanhuBatchFetcher,
   options: { skipCached?: boolean } = {},
-): { catalog: LanhuCatalogState; queue: LanhuQueueState; nextPullAt: number; message?: string } {
+): { catalog: LanhuCatalogState; queue: LanhuQueueState; nextPullAt: number; serviceNextPullAt: number; message?: string } {
   const key = sourceCatalogDir(projectDir, address);
   const current = getLanhuCatalogState(projectDir, address);
   if (!current.catalog) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
   if (current.queue?.running) {
     return {
-      catalog: current.catalog, queue: current.queue, nextPullAt: current.nextPullAt,
+      catalog: current.catalog, queue: current.queue, nextPullAt: current.nextPullAt, serviceNextPullAt: current.serviceNextPullAt,
       message: `拉取队列正在执行中（${current.queue.completed} / ${current.queue.total}）。`,
     };
   }
@@ -427,7 +526,7 @@ export function enqueueLanhuSelectedPages(
   if (!targets.length) {
     const saved = updateLanhuSelection(projectDir, address, selected.map(page => page.url));
     activeQueues.set(key, queue);
-    return { ...saved, queue, message: `所选 ${queue.skipped} 页均有缓存，已跳过拉取。` };
+    return { ...saved, serviceNextPullAt: current.serviceNextPullAt, queue, message: `所选 ${queue.skipped} 页均有缓存，已跳过拉取。` };
   }
 
   const result = startLanhuPull(projectDir, address, current.catalog, selected, targets, fetchBatch, queue);
@@ -441,7 +540,72 @@ export function enqueueLanhuSelectedPages(
     queue.running = false;
     queue.currentTitle = undefined;
   });
-  return { catalog: result.catalog, queue, nextPullAt: result.nextPullAt };
+  return { catalog: result.catalog, queue, nextPullAt: result.nextPullAt, serviceNextPullAt: result.serviceNextPullAt };
+}
+
+export function retryFailedLanhuPages(
+  projectDir: string,
+  address: string,
+  fetchBatch: LanhuBatchFetcher,
+  selectedUrls?: string[],
+): { catalog: LanhuCatalogState; queue: LanhuQueueState; nextPullAt: number; serviceNextPullAt: number; message?: string } {
+  const key = sourceCatalogDir(projectDir, address);
+  const current = getLanhuCatalogState(projectDir, address);
+  if (!current.catalog) throw new Error('尚无蓝湖目录，请先点击「同步目录」。');
+  if (current.queue?.running) {
+    return {
+      catalog: current.catalog,
+      queue: current.queue,
+      nextPullAt: current.nextPullAt,
+      serviceNextPullAt: current.serviceNextPullAt,
+      message: `拉取队列正在执行中（${current.queue.completed} / ${current.queue.total}）。`,
+    };
+  }
+  const failedEntries = current.queue?.failedPages?.length
+    ? current.queue.failedPages
+    : (current.catalog.failedPages ?? []);
+  const filterSet = selectedUrls?.length ? new Set(selectedUrls) : null;
+  const pageByUrl = new Map(current.catalog.pages.map(page => [page.url, page]));
+  const targets: LanhuCatalogPage[] = [];
+  const seen = new Set<string>();
+  for (const item of failedEntries) {
+    if (filterSet && !filterSet.has(item.url)) continue;
+    if (seen.has(item.url)) continue;
+    const page = pageByUrl.get(item.url);
+    if (!page) continue;
+    seen.add(item.url);
+    targets.push(page);
+  }
+  if (!targets.length) throw new Error('当前没有可重新拉取的失败页面。');
+  const queue: LanhuQueueState = {
+    running: true,
+    cancelled: false,
+    total: targets.length,
+    completed: 0,
+    skipped: 0,
+    startedAt: Date.now(),
+  };
+  const result = startLanhuPull(
+    projectDir,
+    address,
+    current.catalog,
+    targets,
+    targets,
+    fetchBatch,
+    queue,
+    { ignoreScopeCooldown: true, preserveSelection: true },
+  );
+  if (!result.completion) throw new Error('本次未入队。' + result.message);
+  activeQueues.set(key, queue);
+  void result.completion.then(res => {
+    if (res.message) queue.lastError = res.message;
+  }).catch(err => {
+    queue.lastError = err instanceof Error ? err.message : String(err);
+  }).finally(() => {
+    queue.running = false;
+    queue.currentTitle = undefined;
+  });
+  return { catalog: result.catalog, queue, nextPullAt: result.nextPullAt, serviceNextPullAt: result.serviceNextPullAt };
 }
 
 export function cancelLanhuQueue(projectDir: string, address: string): { catalog: LanhuCatalogState | null; queue: LanhuQueueState | null; nextPullAt: number } {
