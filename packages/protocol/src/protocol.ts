@@ -173,6 +173,8 @@ export interface LoopAlert {
   repeatCount: number;
   lastCaller: AgentCaller;
   lastSeenAt: string;
+  /** Files whose streak reached the warning threshold for this caller, code and message. */
+  affectedFileCount?: number;
 }
 
 export interface ConvergencePoint {

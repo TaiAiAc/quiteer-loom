@@ -7,8 +7,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { TelemetrySnapshot } from '@shadow/protocol';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { IpcClient } from '../src/ipc/client.js';
+import { createShadowMcpServer } from '../src/mcp/server.js';
 
 test('IPC rejects disconnected and mismatched replies', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-ipc-client-'));
@@ -138,6 +141,53 @@ test('MCP stdio returns complete multiline todo records on request', async t => 
   assert.equal(records.todos[0].note, note);
   assert.equal(records.todos[0].contentHtml, html);
   assert.deepEqual(JSON.parse((result.content as Array<{text: string}>)[0].text), records);
+});
+
+test('MCP diagnostic calls and telemetry use the same filtered alerts as daemon IPC', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-mcp-telemetry-'));
+  const host = path.join(root, 'host');
+  fs.mkdirSync(host);
+  const cache = path.join(root, 'cache');
+  const daemon = new ShadowToolchainDaemon({ projectRoot: host, cacheBaseDir: cache,
+    enableWatcher: false, enableLint: false, enableTypecheck: false });
+  const client = new Client({ name: 'qa', version: '1' });
+  t.after(async () => {
+    try { await client.close(); } finally {
+      await daemon.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  await daemon.start();
+  const [frontend, backend] = InMemoryTransport.createLinkedPair();
+  await createShadowMcpServer(host, 'codex', cache).connect(backend);
+  await client.connect(frontend);
+
+  daemon.store.replaceSourceDiagnostics('ts7', ['src/a.ts', 'src/b.ts', 'node_modules/.pnpm/lib/index.d.ts'].map(file => ({
+    file, source: 'ts7', severity: 'error', line: 1, column: 1, code: 'TS2322', message: 'Type mismatch',
+  })));
+  for (let run = 0; run < 3; run++) {
+    const diagnostics = await client.callTool({ name: 'get_diagnostics' });
+    assert.equal(diagnostics.isError, false);
+    assert.match((diagnostics.content as Array<{ text: string }>)[0].text, /node_modules\/\.pnpm/);
+  }
+
+  const ipc = new IpcClient(daemon.workspace.paths.socketPath);
+  const snapshot = await ipc.call<TelemetrySnapshot>('get_telemetry', {});
+  const result = await client.callTool({ name: 'get_telemetry' });
+  assert.deepEqual(result.structuredContent, snapshot);
+  assert.deepEqual(JSON.parse((result.content as Array<{ text: string }>)[0].text), snapshot);
+  assert.deepEqual(snapshot.loopAlerts, [{
+    file: 'src/a.ts', code: 'TS2322', message: 'Type mismatch', repeatCount: 3,
+    lastCaller: 'codex', lastSeenAt: daemon.telemetry.getSnapshot(3).recentEvents[0].timestamp, affectedFileCount: 2,
+  }]);
+
+  daemon.store.removeFile('src/a.ts');
+  const absoluteFile = path.join(host, 'src', 'a.ts');
+  await ipc.getDiagnostics({ files: [absoluteFile], caller: 'codex' });
+  const scopedSnapshot = await ipc.call<TelemetrySnapshot>('get_telemetry', {});
+  assert.deepEqual(scopedSnapshot.recentEvents[0].files, [absoluteFile]);
+  assert.equal(scopedSnapshot.loopAlerts[0].file, 'src/b.ts');
+  assert.equal(scopedSnapshot.loopAlerts[0].affectedFileCount, 1);
 });
 
 test('an unresolved TypeScript preset leaves IPC online and strict diagnostics unavailable', async t => {

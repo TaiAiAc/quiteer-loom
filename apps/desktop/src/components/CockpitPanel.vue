@@ -5,6 +5,7 @@ import type { BranchOverlapEntry, FileLockEntry } from '../composables/useShadow
 import ActivityFeed from './ActivityFeed.vue';
 import AgentUsage from './AgentUsage.vue';
 import DiagnosticTrend from './DiagnosticTrend.vue';
+import LoopAlertBanner from './LoopAlertBanner.vue';
 
 defineProps<{ projectRoot: string; telemetry: TelemetrySnapshot | null; fileLocks: FileLockEntry[]; branchOverlaps: BranchOverlapEntry[]; overlapWarnings: string[] }>();
 const emit = defineEmits<{ refreshActivity: []; refreshLocks: []; unlock: [file?: string, all?: boolean] }>();
@@ -12,16 +13,7 @@ const emit = defineEmits<{ refreshActivity: []; refreshLocks: []; unlock: [file?
 
 <template>
   <section class="page-content">
-    <SAlert
-      v-if="telemetry?.loopAlerts.length"
-      color="destructive"
-      variant="soft"
-      title="死循环预警 · 检测到 Agent 在同一错误上连续打转"
-    >
-      <div v-for="a in telemetry.loopAlerts" :key="`${a.file}-${a.code}`" class="tip-body">
-        <strong>{{ a.lastCaller }}</strong> 在 <code>{{ a.file }}</code> [{{ a.code }}] 已连续重复 <strong>{{ a.repeatCount }} 次</strong>：{{ a.message }}
-      </div>
-    </SAlert>
+    <LoopAlertBanner v-if="telemetry?.loopAlerts.length" :key="projectRoot" :alerts="telemetry.loopAlerts" />
 
     <SAlert v-else-if="telemetry?.acceptanceReady" color="success" variant="soft" title="诊断已清零，可以验收" />
 
