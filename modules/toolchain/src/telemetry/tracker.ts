@@ -11,11 +11,14 @@ import type {
 const MAX_EVENTS = 150;
 const MAX_CONVERGENCE_POINTS = 24;
 const LOOP_THRESHOLD = 3;
+const DEPENDENCY_PATH = /(?:^|[\\/])(?:node_modules|\.pnpm|\.yarn|bower_components)[\\/]/i;
 
 export interface RecordCallInput {
   caller?: AgentCaller;
   tool: string;
   files?: string[];
+  /** Canonical project-relative paths covered by a scoped diagnostic call. */
+  diagnosticFiles?: string[];
   durationMs: number;
   diagnostics?: UnifiedDiagnostic[];
   errorCount: number;
@@ -38,11 +41,7 @@ export class TelemetryTracker {
   private totalTokensSaved = 0;
   private byCaller = new Map<string, number>();
 
-  /** key: "file::code" -> 连续出现次数与最近上下文 */
-  private streakMap = new Map<
-    string,
-    { file: string; code: string; message: string; count: number; caller: AgentCaller; seenAt: string }
-  >();
+  private streakMap = new Map<string, LoopAlert>();
 
   public record(input: RecordCallInput): ActivityEvent {
     const caller: AgentCaller = input.caller ?? 'unknown';
@@ -62,20 +61,22 @@ export class TelemetryTracker {
     // 更新错误连续重复计数，识别 Agent 死循环打转
     let hasLoopWarning = false;
     if (input.diagnostics) {
-      const currentKeys = new Set<string>();
+      const currentDiagnostics = new Set<string>();
       for (const d of input.diagnostics) {
-        if (d.severity !== 'error') continue;
-        const key = `${d.file}::${d.code}`;
-        currentKeys.add(key);
+        if (d.severity !== 'error' || DEPENDENCY_PATH.test(d.file)) continue;
+        const diagnosticKey = JSON.stringify([d.file, d.code, d.message]);
+        if (currentDiagnostics.has(diagnosticKey)) continue;
+        currentDiagnostics.add(diagnosticKey);
+        const key = `${caller}:${diagnosticKey}`;
         const prev = this.streakMap.get(key);
-        const nextCount = (prev?.count ?? 0) + 1;
+        const nextCount = (prev?.repeatCount ?? 0) + 1;
         this.streakMap.set(key, {
           file: d.file,
           code: d.code,
           message: d.message,
-          count: nextCount,
-          caller,
-          seenAt: now,
+          repeatCount: nextCount,
+          lastCaller: caller,
+          lastSeenAt: now,
         });
         if (nextCount >= LOOP_THRESHOLD) {
           hasLoopWarning = true;
@@ -83,11 +84,11 @@ export class TelemetryTracker {
       }
 
       // 若本次是全量检查或覆盖了某些文件，清除已修复错误的连续计数
-      const scopedFiles =
-        input.files && input.files.length > 0 ? new Set(input.files) : null;
+      const files = input.diagnosticFiles ?? input.files;
+      const scopedFiles = files?.length ? new Set(files) : null;
       for (const [key, entry] of this.streakMap.entries()) {
         const inScope = !scopedFiles || scopedFiles.has(entry.file);
-        if (inScope && !currentKeys.has(key)) {
+        if (inScope && !currentDiagnostics.has(JSON.stringify([entry.file, entry.code, entry.message]))) {
           this.streakMap.delete(key);
         }
       }
@@ -126,19 +127,19 @@ export class TelemetryTracker {
   }
 
   public getSnapshot(currentErrorCount: number): TelemetrySnapshot {
-    const loopAlerts: LoopAlert[] = [];
+    const groupedAlerts = new Map<string, LoopAlert>();
     for (const entry of this.streakMap.values()) {
-      if (entry.count >= LOOP_THRESHOLD) {
-        loopAlerts.push({
-          file: entry.file,
-          code: entry.code,
-          message: entry.message,
-          repeatCount: entry.count,
-          lastCaller: entry.caller,
-          lastSeenAt: entry.seenAt,
-        });
-      }
+      if (entry.repeatCount < LOOP_THRESHOLD) continue;
+      const key = JSON.stringify([entry.lastCaller, entry.code, entry.message]);
+      const group = groupedAlerts.get(key);
+      const representative = !group || entry.repeatCount > group.repeatCount ? entry : group;
+      groupedAlerts.set(key, {
+        ...representative,
+        lastSeenAt: group && group.lastSeenAt > entry.lastSeenAt ? group.lastSeenAt : entry.lastSeenAt,
+        affectedFileCount: (group?.affectedFileCount ?? 0) + 1,
+      });
     }
+    const loopAlerts = [...groupedAlerts.values()];
     loopAlerts.sort((a, b) => b.repeatCount - a.repeatCount);
 
     const byCallerObj: Record<string, number> = {};

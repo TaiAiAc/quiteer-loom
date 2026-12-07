@@ -331,6 +331,7 @@ export class ShadowToolchainDaemon {
           caller: params.caller ?? 'hook-cli',
           tool: 'get_diagnostics',
           files: params.files,
+          diagnosticFiles: params.files?.map(file => this.store.normalizeFilePath(file)),
           durationMs: Date.now() - t0,
           diagnostics: allMatched,
           errorCount: summary.errorCount,
