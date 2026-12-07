@@ -758,6 +758,14 @@ fn toolchain_command(command: &str) -> Result<Command, String> {
     Ok(cmd)
 }
 
+pub fn run_feishu_tasks(args: &[String]) -> Result<u8, String> {
+    let status = toolchain_command("feishu-tasks")?
+        .args(args)
+        .status()
+        .map_err(|error| format!("启动飞书任务命令失败: {error}"))?;
+    Ok(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
+}
+
 pub fn run_toolchain_command(command: &str, args: &[String]) -> Result<(), String> {
     let status = toolchain_command(command)?.args(args).status()
         .map_err(|e| format!("启动 {} 失败: {}", command, e))?;

@@ -1,7 +1,7 @@
 {
   "id": "quiteer-plugin-feishu-tables",
   "name": "飞书表格汇聚",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "kind": "custom",
   "description": "绑定个人飞书账号，拉取多维表格与电子表格，管理记录、历史版本和摘要。首次使用时自动检测并安装官方飞书 CLI。",
   "entry": "./src/cli.mjs",

@@ -100,6 +100,14 @@ async function main(opts) {
       if (opts.progress) console.log(JSON.stringify(event));
       else if (event.url && !event.qr) console.error(event.url);
     };
+    const saved = readSecrets();
+    if (saved.authMode === 'oauth-qr' && saved.appId && saved.appSecret) {
+      const session = await runInteractiveOAuthLogin({
+        onListening: ({ authorizeUrl }) => progress({ stage: 'authorize', url: authorizeUrl }),
+      });
+      console.log(JSON.stringify({ loggedIn: session.loggedIn, userName: session.userName, authMode: 'oauth-qr' }));
+      return;
+    }
     const session = await loginWithLarkCli({ progress, openBrowser: !opts.progress });
     // Record the chosen identity without duplicating tokens managed by the official CLI.
     writeSecrets({ authMode: 'lark-cli' });

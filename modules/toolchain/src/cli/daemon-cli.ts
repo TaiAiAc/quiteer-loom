@@ -252,6 +252,11 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(report));
     return;
   }
+  if (process.argv[2] === 'feishu-tasks') {
+    const { feishuTasksCli } = await import('./feishu-tasks-cli.js');
+    process.exitCode = await feishuTasksCli(process.argv.slice(3));
+    return;
+  }
   if (process.argv[2] === 'history') return runHistoryCli(process.argv.slice(3));
   if (process.argv[2] === 'workspaces') return cliWorkspaces(process.argv.slice(3));
   const args = parseArgs(process.argv.slice(2));

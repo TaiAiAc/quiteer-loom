@@ -148,3 +148,32 @@ fn snapshot_list_orders_by_capture_time_even_when_newer_ref_points_at_older_comm
     let text = String::from_utf8(listed.stdout).unwrap();
     assert!(text.find("101-second").unwrap() < text.find("100-first").unwrap());
 }
+
+#[test]
+fn feishu_tasks_preserves_json_and_nonzero_status_from_node_runtime() {
+    let fixture = tempfile::tempdir().unwrap();
+    let executable = fixture.path().join(format!("shadow-check{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_shadow-check"), &executable).unwrap();
+    let runtime = fixture.path().join("resources/toolchain/dist/cli");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::write(runtime.join("daemon-cli.js"), r#"
+const [command, action, guid, flag, comment, json] = process.argv.slice(2);
+if (command !== 'feishu-tasks' || action !== 'report' || guid !== 'task-1' ||
+    flag !== '--comment' || comment !== 'review --complete "quoted"' || json !== '--json') {
+  process.exit(2);
+}
+console.log(JSON.stringify({ok:false,error:{code:'FEISHU_TASK_SCOPE_REQUIRED',apiCode:99991672}}));
+process.exitCode = 1;
+"#).unwrap();
+    let output = Command::new(executable)
+        .current_dir(fixture.path())
+        .args(["feishu-tasks", "report", "task-1", "--comment", "review --complete \"quoted\"", "--json"])
+        .output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let payload = parse_json(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+    assert_eq!(payload.get("ok").and_then(|value| value.as_bool()), Some(false));
+    let error = payload.get("error").unwrap();
+    assert_eq!(error.get("code").and_then(|value| value.as_str()), Some("FEISHU_TASK_SCOPE_REQUIRED"));
+    assert_eq!(error.get("apiCode").and_then(|value| value.as_u64()), Some(99991672));
+}

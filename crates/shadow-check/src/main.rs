@@ -101,6 +101,7 @@ Usage:
   shadow-check workspaces [list|add <path> [name]|rename <id> <name>|remove <id> --yes]
   shadow-check history [list|export|export-file [path]|preview <id>|restore <id> [--token <token>] --yes|remove <id> --yes] [--project <dir>] [--search <text>]
   shadow-check feishu [install|uninstall --yes|login|status|logout|list|create|update|delete|pull] [options]
+  shadow-check feishu-tasks [list|show|claim|report|settings] [options] --json
   shadow-check plugins [--project <dir>]
   shadow-check telemetry [--project <dir>] [--json]
 
@@ -135,6 +136,7 @@ Subcommands (designed for AI Coding Agents — ultra-compact plain-text output):
   workspaces Manage registered workspaces
   history   Inspect, export or restore recorded operations
   feishu    Manage the Feishu integration
+  feishu-tasks  Query and report Feishu Task v2 tasks
   plugins   List plugins
   telemetry Inspect daemon activity
   version   Print the installed CLI version";
@@ -858,6 +860,16 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if env::args().nth(1).as_deref() == Some("feishu-tasks") {
+        let args: Vec<String> = env::args().skip(2).collect();
+        return match admin_ops::run_feishu_tasks(&args) {
+            Ok(status) => ExitCode::from(status),
+            Err(error) => {
+                println!(r#"{{"ok":false,"error":{{"code":"FEISHU_TASK_UNAVAILABLE","message":{}}}}}"#, escape_json_string(&error));
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(command @ ("fmt" | "build" | "dev")) = env::args().nth(1).as_deref() {
         eprintln!("shadow-check {} has been removed.", command);
         return ExitCode::from(1);

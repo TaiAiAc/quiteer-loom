@@ -63,6 +63,9 @@ test('fresh binding installs once, streams application and personal QR events be
       const scopeIdx = args.indexOf('--scope');
       assert.match(args[scopeIdx + 1], /docx:document:readonly/);
       assert.match(args[scopeIdx + 1], /drive:file:download/);
+    for (const scope of ['task:task:read', 'task:task:write', 'task:tasklist:read', 'task:comment:read', 'task:comment:write']) {
+      assert.ok(args[scopeIdx + 1].split(' ').includes(scope));
+    }
       return JSON.stringify({ verification_url: 'https://accounts.feishu.cn/authorize', device_code: 'private-device-code', expires_in: 600 });
     }
     assert.deepEqual(args, ['auth', 'login', '--device-code', 'private-device-code', '--json']);
