@@ -31,10 +31,13 @@ export interface LanhuCatalogState {
   selectionRevision?: string;
   failedPages?: LanhuFailedPage[];
 }
-export interface LanhuCachedPage {
+export interface LanhuPageContent {
   title: string;
   url: string;
   body: string;
+  blank?: true;
+}
+export interface LanhuCachedPage extends LanhuPageContent {
   at: number;
 }
 export interface LanhuQueueState {
@@ -134,7 +137,7 @@ function enrichCatalogPages(projectDir: string, address: string, pages: LanhuCat
       title: page.title,
       url: page.url,
       ...(page.playerUrl ? { playerUrl: page.playerUrl } : {}),
-      ...(cached?.body?.trim() ? { syncedAt: cached.at, charCount: cached.body.length } : {}),
+      ...(cached && (cached.blank === true || cached.body.trim()) ? { syncedAt: cached.at, charCount: cached.body.length } : {}),
     };
   });
 }
@@ -268,7 +271,7 @@ function listAllCachedPages(projectDir: string, address: string): LanhuCachedPag
   const catalog = read<LanhuCatalogState>(sourceCatalogFile(projectDir, address));
   return (catalog?.pages ?? []).flatMap(entry => {
     const page = readLanhuCachedPage(projectDir, address, entry.url);
-    return page?.body.trim() ? [page] : [];
+    return page && (page.blank === true || page.body.trim()) ? [page] : [];
   });
 }
 
@@ -392,7 +395,7 @@ async function fetchSelectedPages(
   let failuresRecorded = false;
   const persistedUrls = new Set<string>();
   const persistPage = (page: LanhuCachedPage) => {
-    if (!page.body.trim()) return;
+    if (page.blank !== true && !page.body.trim()) return;
     const at = page.at || Date.now();
     atomicJson(cachedPageFile(projectDir, address, page.url), { ...page, at });
     persistedUrls.add(page.url);

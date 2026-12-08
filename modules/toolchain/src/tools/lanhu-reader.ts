@@ -1,5 +1,5 @@
 import type { BrowserContext, Frame, Page } from 'playwright-core';
-import { LanhuAuthError, LanhuRateLimit, retryAfter } from './lanhu-policy.js';
+import { LanhuAuthError, LanhuRateLimit, retryAfter, type LanhuPageContent } from './lanhu-policy.js';
 
 // A self-hosted installation stays on its registered origin. The hosted player
 // also loads its published Axure HTML from a separate Lanhu HTTPS origin.
@@ -33,6 +33,7 @@ interface PrototypeFrame {
   title: string;
   body: string;
   denied: boolean;
+  blank: boolean;
   pages: Entry[];
 }
 
@@ -87,7 +88,12 @@ async function inspect(frame: Frame, contentFrame: boolean): Promise<PrototypeFr
       }
     }
     body = body.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 24000);
-    return {title: heading?.innerText.trim() || document.title, body, pages, denied};
+    // A published Axure page has a page-data script even when its canvas has no widgets.
+    const blank = location.hostname === 'axure-file.lanhuapp.com' && document.readyState === 'complete'
+      && !!base && !base.childElementCount && !base.textContent?.trim() && !bodyText
+      && Array.from(document.body.children).every(el => el === base || el.tagName === 'SCRIPT')
+      && !!document.querySelector('head script[data-src$="/data.js"], head script[src$="/data.js"]');
+    return {title: heading?.innerText.trim() || document.title, body, pages, denied, blank};
   }, contentFrame);
 }
 
@@ -172,7 +178,9 @@ async function inspectPlayer(
 ) {
   const end = performance.now() + timeoutMs;
   let pages: Entry[] = [];
+  let blank = false;
   do {
+    blank = false;
     const byUrl = new Map<string, Entry>();
     const bodies: (Entry & {body: string})[] = [];
     for (const frame of page.frames().slice(0, 48)) {
@@ -202,6 +210,7 @@ async function inspectPlayer(
       if (data.denied) {
         throw new LanhuAuthError('原型要求登录或人工验证，或当前分享不可访问，请在桌面端「试读 / 登录」中重新登录并确认权限。');
       }
+      if (frame === page.mainFrame()) blank = data.blank;
       for (const entry of data.pages) {
         const target = safePage(entry.url, frame.url(), source);
         if (target && !byUrl.has(target.href)) byUrl.set(target.href, { title: entry.title, url: target.href });
@@ -209,10 +218,10 @@ async function inspectPlayer(
       if (data.body) bodies.push({title: data.title, body: data.body, url: frame.url()});
     }
     pages = [...byUrl.values()];
-    if ((!requireDirectory && bodies.length) || (directoryOnly && (pages.length || hasManifestPages()))) return { pages, bodies };
+    if ((!requireDirectory && bodies.length) || (directoryOnly && (pages.length || hasManifestPages()))) return { pages, bodies, blank: false };
     await new Promise(resolve => setTimeout(resolve, 200));
   } while (performance.now() < end);
-  return { pages, bodies: [] };
+  return { pages, bodies: [], blank };
 }
 
 const HEAVY_RESOURCE_TYPES = new Set(['image', 'media', 'font']);
@@ -301,7 +310,7 @@ export async function readLanhuCatalog(context: BrowserContext, source: URL): Pr
 
 export interface LanhuBatchOptions {
   started?: () => void;
-  onPage?: (page: { title: string; url: string; body: string }) => void;
+  onPage?: (page: LanhuPageContent) => void;
   shouldAbort?: () => boolean;
   delayRangeMs?: [number, number];
 }
@@ -311,28 +320,28 @@ export async function readLanhuPagesBatch(
   source: URL,
   targets: Entry[],
   optionsOrStarted?: LanhuBatchOptions | (() => void),
-): Promise<Array<{ title: string; url: string; body: string }>> {
+): Promise<LanhuPageContent[]> {
   const options: LanhuBatchOptions = typeof optionsOrStarted === 'function' ? { started: optionsOrStarted } : (optionsOrStarted ?? {});
   const [minDelay, maxDelay] = options.delayRangeMs ?? [1200, 2200];
   return withLanhuSession(context, source, async ({ failedDocuments, getBackoff }) => {
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     options.started?.();
-    const results: Array<{ title: string; url: string; body: string }> = [];
+    const results: LanhuPageContent[] = [];
     for (let i = 0; i < targets.length; i++) {
       if (getBackoff() || options.shouldAbort?.()) break;
       const entry = targets[i];
       const target = safePage(entry.url, source.href, source);
       if (!target) continue;
       await navigate(page, target, source);
-      const { bodies } = await inspectPlayer(page, source, false);
+      const { bodies, blank } = await inspectPlayer(page, source, false);
       if (bodies.some(b => failedDocuments.has(b.url.split('#')[0])) ||
           (!bodies.length && [...failedDocuments.values()].some(status => status === 401 || status === 403))) {
         throw new LanhuAuthError('原型页面访问被拒绝，请检查分享权限并重新登录。');
       }
       const body = bodies.map(b => b.body).filter(Boolean).join('\n\n').slice(0, 24000);
       if (getBackoff()) throw getBackoff();
-      const item = { title: entry.title, url: target.href, body };
+      const item: LanhuPageContent = { title: entry.title, url: target.href, body, ...(blank ? { blank: true } : {}) };
       results.push(item);
       options.onPage?.(item);
       if (i + 1 < targets.length && !getBackoff() && !options.shouldAbort?.()) {
@@ -385,12 +394,12 @@ async function readPages(
   const matches = qualified.length ? qualified : named;
   if (matches.length > 1) throw new Error('问题匹配多个原型页面，请指定目录路径：' + matches.map(p => p.title).join('、'));
   const selected = matches[0];
-  let bodies = initial.bodies;
+  let { bodies, blank } = initial;
   if (selected && !bodies.some(item => stripUrlQuery(item.url) === stripUrlQuery(selected.url))) {
     // A second page forces navigation even for same-document hash routes.
     const detail = await context.newPage();
     await navigate(detail, new URL(selected.url), source);
-    bodies = (await inspectPlayer(detail, source, false)).bodies;
+    ({ bodies, blank } = await inspectPlayer(detail, source, false));
   }
   if (selected && bodies.some(b => stripUrlQuery(b.url) === stripUrlQuery(selected.url))) {
     bodies = bodies.filter(b => stripUrlQuery(b.url) === stripUrlQuery(selected.url));
@@ -400,6 +409,7 @@ async function readPages(
     throw new LanhuAuthError('原型页面访问被拒绝，请检查分享权限并重新登录。');
   }
   if (!bodies.length) {
+    if (blank && !directoryOnly) return ['蓝湖原型 · 空白页', selected?.title, selected?.url ?? source.href].filter(Boolean).join('\n');
     const currentUrl = safePage(page.url(), source.href, source);
     if (currentUrl && isLanhuLoginUrl(currentUrl)) {
       throw new LanhuAuthError('蓝湖需要登录，会话尚未建立或已过期，请在桌面端「资料源 → 蓝湖原型 → 试读 / 登录」中点击「登录此站点」完成后重试。');

@@ -7,7 +7,7 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { BrowserDocumentRequired, documentUrl, fetchStaticDocument, loginRequired, maxDocumentBytes, readDocument } from './document-reader.js';
 
 import { hostedLanhu, lanhuOriginAllowed, readLanhu, readLanhuCatalog, readLanhuPagesBatch } from './lanhu-reader.js';
-import { clearLanhuCooldown } from './lanhu-policy.js';
+import { clearLanhuCooldown, type LanhuPageContent } from './lanhu-policy.js';
 
 type State = Awaited<ReturnType<BrowserContext['storageState']>>;
 interface Login { browser: Browser; context: BrowserContext }
@@ -119,9 +119,9 @@ export async function fetchLanhuPagesFromSource(
   address: string,
   targets: Array<{ title: string; url: string }>,
   started?: () => void,
-  onPage?: (page: { title: string; url: string; body: string }) => void,
+  onPage?: (page: LanhuPageContent) => void,
   shouldAbort?: () => boolean,
-): Promise<Array<{ title: string; url: string; body: string }>> {
+): Promise<LanhuPageContent[]> {
   const url = documentUrl(address);
   const file = sessionFile(workspace, url, true);
   const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : undefined;

@@ -806,6 +806,46 @@ test('finishing a Lanhu pull never writes an older selection back to the catalog
   }
 });
 
+test('Lanhu retries cache confirmed blank pages while unverified empty pages still fail', async t => {
+  const {
+    getLanhuCatalogState,
+    pullLanhuSelectedPages,
+    readLanhuCachedPage,
+    retryFailedLanhuPages,
+    saveLanhuCatalog,
+    searchLanhuCachedPages,
+  } = await import('../src/tools/lanhu-policy.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lanhu-blank-'));
+  t.mock.method(os, 'homedir', () => home);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const projectDir = path.join(home, 'project');
+  const address = 'https://example.invalid/prototype';
+  const blank = { title: '空白页', url: address + '/blank' };
+  const unknown = { title: '加载异常页', url: address + '/unknown' };
+  const urls = [blank.url, unknown.url];
+  saveLanhuCatalog(projectDir, address, [blank, unknown], urls);
+  await assert.rejects(pullLanhuSelectedPages(projectDir, address, urls, async targets =>
+    targets.map(page => ({ ...page, body: '', at: 1 }))), /未提取到正文/);
+
+  const retry = retryFailedLanhuPages(projectDir, address, async (_, _started, onPage) => {
+    onPage({ ...blank, body: '', blank: true, at: 2 });
+    return [{ ...unknown, body: '', at: 2 }];
+  });
+  await new Promise<void>(resolve => setImmediate(resolve));
+
+  assert.equal(retry.queue.completed, 1);
+  assert.deepEqual(retry.queue.failedPages?.map(page => page.url), [unknown.url]);
+  const { catalog } = getLanhuCatalogState(projectDir, address);
+  assert.deepEqual(catalog?.pages[0], { ...blank, syncedAt: 2, charCount: 0 });
+  assert.deepEqual(catalog?.failedPages?.map(page => page.url), [unknown.url]);
+  assert.deepEqual(readLanhuCachedPage(projectDir, address, blank.url), { ...blank, body: '', blank: true, at: 2 });
+  assert.equal(readLanhuCachedPage(projectDir, address, unknown.url), null);
+  assert.match(searchLanhuCachedPages(projectDir, address, blank.title) ?? '', /已同步 1 页/);
+  const fetch = t.mock.fn(async () => []);
+  assert.equal((await pullLanhuSelectedPages(projectDir, address, [blank.url], fetch)).skippedCount, 1);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('partial Lanhu queue failure persists failedPages and retryFailedLanhuPages retries only failed URLs under scope cooldown while respecting 429', async t => {
   const {
     LanhuRateLimit,

@@ -21,6 +21,7 @@ import {
   retryFailedLanhuPages,
   syncLanhuCatalog,
   updateLanhuSelection,
+  type LanhuCachedPage,
 } from './lanhu-policy.js';
 import { documentUrl, relevance } from './document-reader.js';
 import {
@@ -108,7 +109,7 @@ export async function manageLanhuCatalog(
   const runBatch = async (
     targets: Array<{ title: string; url: string }>,
     started: () => void,
-    onPage: (page: { title: string; url: string; body: string; at: number }) => void,
+    onPage: (page: LanhuCachedPage) => void,
     shouldAbort: () => boolean,
   ) => {
     const fetched = await fetchLanhuPagesFromSource(

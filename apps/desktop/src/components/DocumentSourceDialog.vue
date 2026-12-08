@@ -452,12 +452,13 @@ async function cancelQueue() {
 async function previewCachedPage(page: LanhuCatalogPage) {
   error.value = '';
   activePreviewUrl.value = page.url;
+  preview.value = '';
   activeStep.value = 'preview';
   try {
     const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'page', { pageUrl: page.url });
     if (activePreviewUrl.value !== page.url) return;
     previewTitle.value = res.page?.title ?? page.title;
-    preview.value = res.page?.body || '该页面暂未提取到可见正文文本。';
+    preview.value = res.page?.body ?? '该页面尚未拉取到本地。';
   } catch (e) {
     if (activePreviewUrl.value === page.url) error.value = String(e);
   }
@@ -741,7 +742,7 @@ onMounted(async () => {
               </div>
               <div class="lanhu-pane-body">
                 <DesktopPaneEmpty v-if="!syncedPages.length || (!activePreviewPage && !preview)" description="点击左侧已同步页面即可查看解析后的原型正文" />
-                <DesktopPaneEmpty v-else-if="!parsedPreviewBlocks.length" :description="previewSearch.trim() ? '当前页没有匹配的内容片段' : '该页面暂未提取到可见文本'" />
+                <DesktopPaneEmpty v-else-if="activePreviewPage?.charCount !== 0 && !parsedPreviewBlocks.length" :description="previewSearch.trim() ? '当前页没有匹配的内容片段' : '该页面暂未提取到可见文本'" />
                 <div v-else class="lanhu-preview-article">
                   <p v-for="(block, index) in parsedPreviewBlocks" :key="index" class="lanhu-preview-block">{{ block }}</p>
                 </div>
