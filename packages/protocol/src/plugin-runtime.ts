@@ -271,7 +271,7 @@ export class PluginRuntimeManager {
   /** Adapters execute plugin code across a process boundary and honor the abort signal. */
   async execute<T>(
     id: string, toolName: string, caller: string, run: (ctx: PluginRuntimeContext) => Promise<T>,
-    options: { allowDisabled?: boolean; monitor?: boolean; timeoutMs?: number } = {},
+    options: { allowDisabled?: boolean; monitor?: boolean; timeoutMs?: number; countFailure?: (error: unknown) => boolean } = {},
   ): Promise<T> {
     const plugin = this.get(id);
     const start = performance.now();
@@ -317,9 +317,11 @@ export class PluginRuntimeManager {
     } catch (error) {
       const code = error instanceof PluginError && Object.hasOwn(messages, error.code) ? error.code : 'PLUGIN_CALL_FAILED';
       const failure = new PluginError(code, messages[code]!);
-      plugin.failures++;
-      plugin.open = code === 'PLUGIN_TIMEOUT' || code === 'PLUGIN_PROCESS_EXIT' || plugin.failures >= (this.options.threshold ?? 3);
-      plugin.lastError = failure.failure();
+      if (options.countFailure?.(error) !== false) {
+        plugin.failures++;
+        plugin.open = code === 'PLUGIN_TIMEOUT' || code === 'PLUGIN_PROCESS_EXIT' || plugin.failures >= (this.options.threshold ?? 3);
+        plugin.lastError = failure.failure();
+      }
       this.log(plugin, failure.message, code);
       if (plugin.open) this.log(plugin, 'Plugin circuit opened.', 'PLUGIN_CIRCUIT_OPEN');
       record('failed', failure.message);

@@ -596,12 +596,12 @@ export class ShadowToolchainDaemon {
     });
     this.ipcServer.register('lanhu_catalog', async raw => {
       const params = raw as { alias: string; action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'retry-failed' | 'cancel' | 'page'; selectedUrls?: string[]; pageUrl?: string };
-      return manageLanhuCatalog(this.workspace, params);
+      return manageLanhuCatalog(this.workspace, params, this.market);
     });
 
     const readLive = async (params: { query: string; question?: string; caller?: AgentCaller; feishuOnly?: boolean; taskLookup?: boolean; refresh?: boolean }) => {
       const start = Date.now();
-      const result = await pullConfiguredSource(this.workspace, params.query, params.question, { feishuOnly: params.feishuOnly, taskLookup: params.taskLookup }, params.refresh === true, this.market.runtime);
+      const result = await pullConfiguredSource(this.workspace, params.query, params.question, { feishuOnly: params.feishuOnly, taskLookup: params.taskLookup }, params.refresh === true, this.market);
       const summary = this.store.summarize();
       this.telemetry.record({ caller: params.caller ?? 'unknown', tool: 'pull_source', durationMs: Date.now() - start,
         errorCount: summary.errorCount, warningCount: summary.warningCount, note: result.source.alias,
@@ -629,7 +629,7 @@ export class ShadowToolchainDaemon {
       const params = (rawParams ?? {}) as { query?: string; question?: string; caller?: AgentCaller; refresh?: boolean };
       if (!params.query) throw new Error('Missing required param: query (source alias or keyword)');
       if (params.caller !== 'desktop') return readLive({ ...params, query: params.query });
-      const res = await pullConfiguredSource(this.workspace, params.query, params.question, undefined, params.refresh === true, this.market.runtime);
+      const res = await pullConfiguredSource(this.workspace, params.query, params.question, undefined, params.refresh === true, this.market);
       return res;
     });
 

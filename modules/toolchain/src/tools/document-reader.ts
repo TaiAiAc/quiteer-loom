@@ -1,3 +1,5 @@
+import { matchTerms, terms } from '../../runtime/text-relevance.mjs';
+export { relevance } from '../../runtime/text-relevance.mjs';
 import { parseHTML } from 'linkedom';
 import { parse as parseYaml } from 'yaml';
 
@@ -18,22 +20,6 @@ export function documentUrl(value: string): URL {
 export class BrowserDocumentRequired extends Error {}
 
 export const loginRequired = '需要登录。请在工作区链接中登录此站点，再试读。';
-
-const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
-
-function terms(text: string): string[] {
-  const segments = segmenter.segment(text.toLowerCase());
-  return [...new Set(Array.from(segments).filter(s => s.isWordLike && s.segment.length > 1).map(s => s.segment))];
-}
-
-export function relevance(query: string, text: string): number {
-  return matchTerms(terms(query), text);
-}
-
-function matchTerms(words: string[], text: string): number {
-  const target = text.toLowerCase();
-  return words.reduce((score, term) => score + (target.includes(term) ? term.length : 0), 0);
-}
 
 interface Section { title: string; text: string; url: string }
 type JsonObject = Record<string, unknown>;
