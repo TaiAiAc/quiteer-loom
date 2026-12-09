@@ -5,8 +5,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { manageCatalog } from '../../plugins/lanhu-design/dist/catalog.mjs';
-import { applyLanhuCredentials } from '../../plugins/lanhu-design/dist/adapter.mjs';
+import { manageCatalog } from '../src/tools/lanhu-catalog.js';
+import { applyLanhuCredentials } from '../../plugins/lanhu-design/src/adapter.mjs';
 import { getLanhuCatalogState, LanhuRateLimit, readLanhuCachedPage, readLanhuSnapshot, saveLanhuCatalog } from '../src/tools/lanhu-policy.js';
 import { PluginMarket } from '../src/plugins/market.js';
 import { saveConfiguredSource } from '../src/tools/sources-registry.js';
@@ -96,8 +96,8 @@ test('retry-failed keeps its immediate queue response, protects screenshots and 
     sync: async () => [page],
     fetch: async (_ctx, _targets, _started, onPage) => {
       hits++;
-      if (mode === 'limited') throw new LanhuRateLimit(Date.now() + 3_600_000);
       if (hits === 3) await pending;
+      if (mode === 'limited') throw new LanhuRateLimit(Date.now() + 3_600_000);
       const item = { ...page, body: mode === 'good' ? '页面正文' : '', screenshot: Buffer.from(mode) };
       onPage(item);
       return [item];

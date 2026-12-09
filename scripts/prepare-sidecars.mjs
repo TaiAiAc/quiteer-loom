@@ -113,18 +113,6 @@ if (fs.existsSync(builtinPluginsSrc)) {
     if (!plugin.isDirectory()) continue;
     const from = path.join(builtinPluginsSrc, plugin.name);
     const to = path.join(builtinPluginsDst, plugin.name);
-    if (plugin.name === 'lanhu-design') {
-      const dist = path.join(from, 'dist');
-      if (!fs.existsSync(path.join(dist, 'adapter.mjs'))) {
-        missingCritical = true;
-        console.error('[prepare-sidecars] Missing built Lanhu adapter; run `npm run build:ts` first.');
-        continue;
-      }
-      fs.mkdirSync(to, { recursive: true });
-      fs.copyFileSync(path.join(from, 'plugin.json'), path.join(to, 'plugin.json'));
-      copyDir(dist, path.join(to, 'dist'));
-      continue;
-    }
     if (plugin.name !== 'feishu-tables') {
       copyDir(from, to);
       continue;

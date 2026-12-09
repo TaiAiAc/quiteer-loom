@@ -17,7 +17,6 @@ on:
       - modules/toolchain/src/tools/source-awareness.ts
       - modules/toolchain/test/live-sources.test.ts
       - modules/plugins/feishu-tables/**
-      - modules/plugins/lanhu-design/**
       - packages/protocol/**
 permissions:
   contents: read
@@ -69,5 +68,5 @@ jobs:
         env:
           LOOM_TEST_LANHU_BROWSER: '1'
         run: |
-          cp -R apps/desktop/src-tauri/resources "$RUNNER_TEMP/lanhu-runtime"
-          LOOM_TEST_PACKAGED_TOOLCHAIN="$RUNNER_TEMP/lanhu-runtime/toolchain" node --import tsx --test --test-name-pattern='Lanhu stdio' modules/toolchain/test/live-sources.test.ts
+          cp -R apps/desktop/src-tauri/resources/toolchain "$RUNNER_TEMP/lanhu-toolchain"
+          LOOM_TEST_PACKAGED_TOOLCHAIN="$RUNNER_TEMP/lanhu-toolchain" node --import tsx --test --test-name-pattern='Lanhu stdio' modules/toolchain/test/live-sources.test.ts

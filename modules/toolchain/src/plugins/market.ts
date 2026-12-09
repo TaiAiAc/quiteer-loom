@@ -9,9 +9,8 @@ import type { PluginCommandName, PluginCommandResult, PluginRuntimeContext } fro
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { runPluginProcess } from './process.js';
 import { LocalPluginStorage } from './storage.js';
-
-import { doctor as doctorLanhu, migrateSnapshots } from '../../../plugins/lanhu-design/dist/adapter.mjs';
-import { LANHU_PLUGIN_ID, LanhuDeferredError, resetLanhuQueues } from '../../../plugins/lanhu-design/dist/lanhu-policy.mjs';
+import { LANHU_MANIFEST, loadLanhuAdapter, loadPluginModule } from './adapters.js';
+import { LANHU_PLUGIN_ID, LanhuDeferredError, lanhuCooldown, migrateSnapshots, resetLanhuQueues } from '../tools/lanhu-policy.js';
 import { hasLanhuSession } from '../tools/document-session.js';
 import { listConfiguredSources } from '../tools/sources-registry.js';
 
@@ -21,7 +20,6 @@ const DBHUB_BRIDGE = new URL('./src/bridge.mjs', DBHUB_MANIFEST);
 const DBHUB_CONFIG = new URL('./src/config.mjs', DBHUB_MANIFEST);
 const DBHUB_RECOMMEND = new URL('./src/recommend.mjs', DBHUB_MANIFEST);
 const databaseObjectTypes = new Set(['schema', 'table', 'view', 'column', 'procedure', 'function', 'index']);
-const LANHU_MANIFEST = new URL('../../../plugins/lanhu-design/plugin.json', import.meta.url);
 
 export const FEISHU_PLUGIN_ID = 'quiteer-plugin-feishu-tables';
 const FEISHU_MANIFEST = new URL('../../../plugins/feishu-tables/plugin.json', import.meta.url);
@@ -34,14 +32,6 @@ function readManifest(file: string): unknown {
     throw new PluginError('INVALID_PLUGIN_MANIFEST', 'Plugin manifest must be a regular JSON file up to 128 KiB.');
   }
   return JSON.parse(fs.readFileSync(file, 'utf8'));
-}
-
-async function loadPluginModule<T>(entry: URL): Promise<T> {
-  try {
-    return await import(entry.href) as T;
-  } catch {
-    throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Plugin runtime adapter could not be loaded.');
-  }
 }
 
 function projectStacks(root: string, detectDbhubStacks?: typeof import('../../../plugins/dbhub/src/recommend.mjs')['detectDbhubStacks']): Set<string> {
@@ -166,9 +156,9 @@ export class PluginMarket {
       const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(LANHU_MANIFEST)));
       if (manifest.id !== LANHU_PLUGIN_ID) throw new Error('Built-in plugin ID mismatch.');
       this.runtime.register(manifest, {
-        doctor: async ctx => doctorLanhu(ctx,
+        doctor: async ctx => (await loadLanhuAdapter()).doctor(ctx,
           listConfiguredSources(workspace).filter(source => source.kind === 'lanhu').map(source => source.url),
-          address => hasLanhuSession(workspace, address)),
+          address => hasLanhuSession(workspace, address), lanhuCooldown),
       }, true);
     } catch {
       this.invalid.add(LANHU_PLUGIN_ID);
@@ -201,7 +191,7 @@ export class PluginMarket {
   }
 
   prepareLanhuCache(): void {
-    if (!this.runtime.has(LANHU_PLUGIN_ID)) {
+    if (!this.runtime.has(LANHU_PLUGIN_ID) && fs.existsSync(LANHU_MANIFEST)) {
       throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', '蓝湖插件适配器不可用。');
     }
     this.storage.ensureCache(LANHU_PLUGIN_ID);
@@ -213,6 +203,14 @@ export class PluginMarket {
   }
 
   async runLanhu<T>(action: string, caller: string, task: (ctx: PluginRuntimeContext) => Promise<T>): Promise<T> {
+    // The standalone toolchain keeps its existing prototype reader when no plugin bundle is present.
+    if (!this.runtime.has(LANHU_PLUGIN_ID) && !fs.existsSync(LANHU_MANIFEST)) {
+      return task({
+        cachePath: this.storage.ensureCache(LANHU_PLUGIN_ID),
+        config: {},
+        signal: AbortSignal.timeout(300_000),
+      });
+    }
     let original: unknown;
     try {
       return await this.runtime.execute(LANHU_PLUGIN_ID, action, caller, async ctx => {

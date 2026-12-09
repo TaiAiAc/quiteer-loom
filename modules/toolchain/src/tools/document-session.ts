@@ -1,5 +1,5 @@
 import type { PluginRuntimeContext } from '@shadow/protocol';
-import { applyLanhuCredentials } from '../../../plugins/lanhu-design/dist/adapter.mjs';
+import { loadLanhuAdapter } from '../plugins/adapters.js';
 import type { LanhuCatalogPage } from './lanhu-policy.js';
 import type { LanhuPage } from './lanhu-reader.js';
 import fs from 'node:fs';
@@ -72,7 +72,10 @@ async function createReadContext(browser: Browser, url: URL, state?: State, plug
   const context = await browser.newContext({
     storageState: state, serviceWorkers: 'block', extraHTTPHeaders: { 'Cache-Control': 'no-cache' }, acceptDownloads: false,
   });
-  if (plugin) await applyLanhuCredentials(context, url, plugin);
+  if (plugin?.config.cookie || plugin?.config.token) {
+    const { applyLanhuCredentials } = await loadLanhuAdapter();
+    await applyLanhuCredentials(context, url, plugin);
+  }
   return context;
 }
 

@@ -1,35 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { PluginDoctorCheck, PluginRuntimeContext } from '@shadow/protocol';
-import type { BrowserContext } from 'playwright-core';
-import { lanhuCooldown, lanhuSnapshots } from './lanhu-policy.mjs';
 
-export function migrateSnapshots(projectDir: string): void {
-  const legacy = path.join(projectDir, 'lanhu-snapshots');
-  const oldRoot = fs.lstatSync(legacy, { throwIfNoEntry: false });
-  if (!oldRoot) return;
-  const destination = lanhuSnapshots(projectDir);
-  if (!oldRoot.isDirectory() || oldRoot.isSymbolicLink() || fs.existsSync(destination)) {
-    throw new Error('蓝湖快照无法迁移，请检查旧目录和插件缓存。');
-  }
-  const pending = [legacy];
-  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
-    const stat = fs.lstatSync(entry);
-    if (stat.isSymbolicLink() || (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1))) {
-      throw new Error('蓝湖旧缓存含有无法安全迁移的文件。');
-    }
-    if (stat.isDirectory()) for (const child of fs.readdirSync(entry)) pending.push(path.join(entry, child));
-  }
-  fs.renameSync(legacy, destination);
-}
-
-function credentials(config: PluginRuntimeContext['config']): Array<{ name: string; value: string }> {
+function credentials(config) {
   const cookie = typeof config.cookie === 'string' ? config.cookie.trim() : '';
   const token = typeof config.token === 'string' ? config.token.trim() : '';
   const tokenName = typeof config.tokenCookieName === 'string' ? config.tokenCookieName.trim() : '';
-  const pairs = new Map<string, string>();
-  const add = (name: string, value: string) => {
+  const pairs = new Map();
+  const add = (name, value) => {
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || !/^[\x21-\x3a\x3c-\x7e]+$/.test(value)) {
       throw new Error('蓝湖 Cookie 或 Token 格式无效。');
     }
@@ -44,7 +22,7 @@ function credentials(config: PluginRuntimeContext['config']): Array<{ name: stri
   return [...pairs].map(([name, value]) => ({ name, value }));
 }
 
-export async function applyLanhuCredentials(context: BrowserContext, url: URL, ctx: PluginRuntimeContext): Promise<void> {
+export async function applyLanhuCredentials(context, url, ctx) {
   const cookies = credentials(ctx.config);
   if (!cookies.length) return;
   if (url.protocol !== 'https:') throw new Error('蓝湖插件凭据要求 HTTPS 来源。');
@@ -57,8 +35,8 @@ export async function applyLanhuCredentials(context: BrowserContext, url: URL, c
   }
 }
 
-export function doctor(ctx: PluginRuntimeContext, addresses: string[], hasSession: (address: string) => boolean): PluginDoctorCheck[] {
-  let credential: PluginDoctorCheck;
+export function doctor(ctx, addresses, hasSession, cooldownFor) {
+  let credential;
   try {
     const configured = credentials(ctx.config).length > 0;
     const session = addresses.some(hasSession);
@@ -76,10 +54,10 @@ export function doctor(ctx: PluginRuntimeContext, addresses: string[], hasSessio
     fs.unlinkSync(probe);
     writable = true;
   } catch { /* Report the write or cleanup failure in the check. */ }
-  const cache: PluginDoctorCheck = { key: 'cache', label: '外置缓存可写性', status: writable ? 'pass' : 'fail' };
-  let cooldown: PluginDoctorCheck = { key: 'cooldown', label: '蓝湖限流冷却', status: 'pass' };
+  const cache = { key: 'cache', label: '外置缓存可写性', status: writable ? 'pass' : 'fail' };
+  let cooldown = { key: 'cooldown', label: '蓝湖限流冷却', status: 'pass' };
   try {
-    const until = addresses.reduce((latest, address) => Math.max(latest, lanhuCooldown(address)), 0);
+    const until = addresses.reduce((latest, address) => Math.max(latest, cooldownFor(address)), 0);
     if (until > Date.now()) cooldown = { ...cooldown, status: 'warn', detail: '可重试时间 ' + new Date(until).toISOString() };
   } catch {
     cooldown = { ...cooldown, status: 'fail', detail: '蓝湖冷却记录无法读取。' };

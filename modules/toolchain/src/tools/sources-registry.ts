@@ -13,8 +13,8 @@ import { isPluginId, PluginError } from '@shadow/protocol';
 import type { PluginRuntimeContext, PluginRuntimeManager } from '@shadow/protocol';
 import { runPluginProcess } from '../plugins/process.js';
 
-import { manageCatalog } from '../../../plugins/lanhu-design/dist/catalog.mjs';
-import type { LanhuCatalogParams } from '../../../plugins/lanhu-design/dist/catalog.mjs';
+import { manageCatalog } from './lanhu-catalog.js';
+import type { LanhuCatalogParams } from './lanhu-catalog.js';
 import type { PluginMarket } from '../plugins/market.js';
 import { LANHU_PLUGIN_ID, readLanhuSnapshot, requestsLanhuPull } from './lanhu-policy.js';
 import { documentUrl, relevance } from './document-reader.js';

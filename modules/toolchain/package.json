@@ -11,7 +11,7 @@
   },
   "scripts": {
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc -p ../plugins/lanhu-design/tsconfig.json && tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json",
     "test": "tsx --test test/**/*.test.ts",
     "typecheck": "tsc --noEmit"
   },

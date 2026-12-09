@@ -8,9 +8,9 @@ import {
   retryFailedLanhuPages,
   syncLanhuCatalog,
   updateLanhuSelection,
-} from './lanhu-policy.mjs';
-import type { LanhuBatchFetcher, LanhuCatalogPage, LanhuPullResult } from './lanhu-policy.mjs';
-import type { LanhuPage } from './lanhu-reader.mjs';
+} from './lanhu-policy.js';
+import type { LanhuBatchFetcher, LanhuCatalogPage, LanhuPullResult } from './lanhu-policy.js';
+import type { LanhuPage } from './lanhu-reader.js';
 
 export interface LanhuCatalogParams {
   alias: string;
