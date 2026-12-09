@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
+import { existingFeishuTasksDir, taskArchivePath } from '../../runtime/task-archive-paths.mjs';
 import { projectContext, retainArchive } from '../../runtime/operation-history.mjs';
 import type {
   AgentTaskPacket,
@@ -197,14 +198,19 @@ function resolveVersionDir(taskDir: string, version: number): string {
  * 列出项目影子目录下所有按版本归档的 Agent 任务包
  */
 export function listTaskPackets(workspace: ShadowWorkspace): VersionedTaskPacketListItem[] {
-  const root = tasksRootDir(workspace);
-  if (!fs.existsSync(root)) return [];
+  const root = workspace.paths.rootDir;
+  const ids = new Set<string>();
+  for (const directory of [tasksRootDir(workspace), existingFeishuTasksDir(root)]) {
+    if (!directory || !fs.existsSync(directory)) continue;
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) ids.add(entry.name);
+    }
+  }
 
   const items: VersionedTaskPacketListItem[] = [];
-  for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!ent.isDirectory()) continue;
-    const taskDir = path.join(root, ent.name);
-    const idx = readOrSynthesizeIndex(taskDir, ent.name);
+  for (const id of ids) {
+    const taskDir = taskArchivePath(root, id);
+    const idx = readOrSynthesizeIndex(taskDir, id);
     if (!idx || idx.versions.length === 0) continue;
 
     const latestDir = resolveVersionDir(taskDir, idx.currentVersion);
@@ -235,7 +241,7 @@ export function listTaskPackets(workspace: ShadowWorkspace): VersionedTaskPacket
 
 export function currentTaskVersion(workspace: ShadowWorkspace, taskId: string): number {
   const id = path.basename(taskId);
-  return readOrSynthesizeIndex(path.join(tasksRootDir(workspace), id), id)?.currentVersion ?? 0;
+  return readOrSynthesizeIndex(taskArchivePath(workspace.paths.rootDir, id), id)?.currentVersion ?? 0;
 }
 
 /**
@@ -247,7 +253,7 @@ export function getTaskPacket(
   version?: number,
 ): VersionedAgentTaskPacket | null {
   const safeId = path.basename(taskId);
-  const taskDir = path.join(tasksRootDir(workspace), safeId);
+  const taskDir = taskArchivePath(workspace.paths.rootDir, safeId);
   const idx = readOrSynthesizeIndex(taskDir, safeId);
   if (!idx || idx.versions.length === 0) return null;
 
@@ -312,7 +318,7 @@ export function manageTaskVersion(
   },
 ): { ok: boolean; removedVersions: number[]; freedBytes: number; remainingCount: number } {
   const safeId = path.basename(params.taskId);
-  const taskDir = path.join(tasksRootDir(workspace), safeId);
+  const taskDir = taskArchivePath(workspace.paths.rootDir, safeId);
   if (!safeId || safeId === '..' || safeId === '.' || !fs.existsSync(taskDir)) throw new Error('找不到这个任务包。');
   const unlock = lockfile.lockSync(taskDir, { stale: 120_000 });
   try {

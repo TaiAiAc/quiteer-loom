@@ -62,3 +62,16 @@ MCP 工具 `report_back_source` 支持按 `recordId` 单条回填，也可一次
 ```
 
 CLI 使用 `shadow-check feishu report-back --url <表格链接> --input -`，从标准输入读取仅含 `records` 的 JSON 对象。每批最多 500 条记录，只提交一次写请求。IPC 等待超时后，daemon 仍可能完成写入，请按记录 ID 核对原表再重试。
+
+## v0.4.0 插件管理
+
+```sh
+loom plugin list --json
+loom plugin doctor quiteer-plugin-feishu-tables --json
+loom plugin status --json
+loom plugin cache clear quiteer-plugin-feishu-tables --json
+```
+
+授权模式默认是 `auto`，继续复用现有飞书授权。工作区可通过 `loom plugin config set` 设置 `AUTH_MODE` 为 `lark-cli`、`self-built` 或 `oauth`。配置 `FEISHU_USER_TOKEN` 可直接使用个人凭据。自建应用使用 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。插件市场的配置响应会遮蔽这些凭据。Task v2 需要个人授权。
+
+新拉取的任务包、附件池和版本恢复副本保存在 `~/.cache/shadow-toolchain/<project-hash>/plugins/feishu-tables/`。已有任务包可继续查看，再次拉取时连同版本记录一起迁入。清缓存会移除插件目录内的任务包、附件和版本恢复副本，工作区凭据仍可用于再次拉取。

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { FEISHU_PLUGIN_ID, PluginMarket } from '../src/plugins/market.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 import { cliWorkspaces, historyRequest, runHistoryCli } from '../src/cli/history.js';
 import { listHistory, projectContext, traceOperation } from '../runtime/operation-history.mjs';
@@ -20,8 +21,10 @@ test('the desktop and CLI history handler restores a Feishu record once and expo
 
   let rows = [{ record_id: 'first', fields: { Title: 'private cell' } }];
   let created = 0;
+  let expectedToken = 'fixture-token';
   t.mock.method(globalThis, 'fetch', async (url: URL, options: RequestInit) => {
     assert.equal(url.origin, 'https://open.feishu.cn');
+    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer ' + expectedToken);
     const api = url.pathname;
     let data: unknown;
     if (api.endsWith('/fields')) data = { items: [{ field_name: 'Title', type: 1 }] };
@@ -35,9 +38,16 @@ test('the desktop and CLI history handler restores a Feishu record once and expo
     return Response.json({ code: 0, data });
   });
   const { writeTrackedRecord } = await import('../../plugins/feishu-tables/src/record-history.mjs');
-  const ctx = projectContext(home);
+  const project = path.join(home, 'project');
+  fs.mkdirSync(project);
+  const ctx = projectContext(project);
+  const market = new PluginMarket(new ShadowWorkspace(project));
+  const configured = await market.command({ command: 'plugin_config_set', id: FEISHU_PLUGIN_ID,
+    key: 'FEISHU_USER_TOKEN', value: 'scoped-fixture-token' });
+  assert.equal(configured.ok, true);
   await writeTrackedRecord(ctx, 'https://test.feishu.cn/base/appA?table=tblA', 'delete', { id: 'first', confirm: true });
   assert.equal(rows.length, 0);
+  expectedToken = 'scoped-fixture-token';
   const id = listHistory(ctx)[0].id;
   const preview = await historyRequest({ action: 'preview', id });
   assert.match(preview.description, /新记录/);
@@ -51,8 +61,8 @@ test('the desktop and CLI history handler restores a Feishu record once and expo
   assert.deepEqual(rows, [{ record_id: 'new-1', fields: { Title: 'private cell' } }]);
   await assert.rejects(historyRequest({ action: 'restore', id, confirmed: true }), /已恢复/);
   assert.equal(created, 1);
-  assert.ok(listHistory(ctx).some(row => row.parent === id && row.project === home));
-  const exported = await historyRequest({ action: 'export-file', search: '飞书', project: home });
+  assert.ok(listHistory(ctx).some(row => row.parent === id && row.project === ctx.project));
+  const exported = await historyRequest({ action: 'export-file', search: '飞书', project });
   const data = fs.readFileSync(exported.path, 'utf8');
   assert.equal(JSON.parse(data).length, 2);
   assert.doesNotMatch(data, /private cell|fixture-token|导出操作记录/);

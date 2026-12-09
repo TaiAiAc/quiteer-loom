@@ -107,15 +107,7 @@ export async function getTenantAccessToken(secrets, secretsPath, apiBase = DEFAU
   if (!appId || !appSecret) {
     throw new Error('尚未登录飞书。请在 Quiteer Loom 桌面端点击「飞书扫码登录」。');
   }
-  const resp = await fetch(`${apiBase}/open-apis/auth/v3/tenant_access_token/internal`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
-  });
-  const json = await resp.json();
-  if (json.code !== 0 || !json.tenant_access_token) {
-    throw new Error(`获取飞书 tenant_access_token 失败：${json.msg || JSON.stringify(json)}`);
-  }
+  const json = await requestTenantAccessToken({ appId, appSecret }, { apiBase });
   const updated = {
     ...secrets,
     tenantAccessToken: json.tenant_access_token,
@@ -123,6 +115,21 @@ export async function getTenantAccessToken(secrets, secretsPath, apiBase = DEFAU
   };
   writeSecrets(updated, secretsPath);
   return json.tenant_access_token;
+}
+
+export async function requestTenantAccessToken({ appId, appSecret }, {
+  apiBase = DEFAULT_FEISHU_API_BASE, signal = AbortSignal.timeout(12_000), fetchImpl = fetch,
+} = {}) {
+  const resp = await fetchImpl(`${apiBase}/open-apis/auth/v3/tenant_access_token/internal`, {
+    method: 'POST', signal, redirect: 'error',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+  });
+  const json = await resp.json();
+  if (!resp.ok || json.code !== 0 || !json.tenant_access_token) {
+    throw new Error(`获取飞书 tenant_access_token 失败：${Number(json.code) || resp.status}`);
+  }
+  return json;
 }
 
 /**

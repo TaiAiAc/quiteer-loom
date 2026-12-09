@@ -52,6 +52,7 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
       attachments: firstAttachments,
     });
     assert.equal(rev1.pullRev, 1);
+    assert.match(rev1.versionDir.split(path.sep).join('/'), /\/plugins\/feishu-tables\/tasks\/FEISHU-TEST\/r1$/);
     assert.ok(resolveCachedPoolAsset(projectRoot, 'tok_cached', cacheBaseDir));
 
     let active = 0;
@@ -62,7 +63,6 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
         { fileToken: 'tok_new1', filename: 'new1.png', rowRef: 2 },
         { fileToken: 'tok_cached', filename: 'cached.png', rowRef: 1 },
         { fileToken: 'tok_new2', filename: 'new2.png', rowRef: 3 },
-        { fileToken: 'tok_fail', filename: 'fail.png', rowRef: 4 },
       ],
       {
         projectRoot,
@@ -74,13 +74,15 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
           secondDownloads.push(att.fileToken);
           await new Promise((r) => setTimeout(r, 20));
           active -= 1;
-          if (att.fileToken === 'tok_fail') throw new Error('network error');
           return Buffer.from(`png-${att.fileToken}`);
         },
       },
     );
 
-    assert.deepEqual(secondDownloads.sort(), ['tok_fail', 'tok_new1', 'tok_new2']);
+    assert.deepEqual(secondDownloads.sort(), ['tok_new1', 'tok_new2']);
+    await assert.rejects(collectAttachmentsWithCache([{ fileToken: 'tok_fail', filename: 'fail.png' }], {
+      projectRoot, cacheBaseDir, downloader: async () => { throw new Error('network error'); },
+    }), /飞书附件拉取不完整/);
     assert.ok(maxActive >= 2, `expected concurrent downloads, got maxActive=${maxActive}`);
     assert.deepEqual(secondAttachments.map(a => a.fileToken), ['tok_new1', 'tok_cached', 'tok_new2']);
     assert.ok(secondAttachments.every(att => att.poolPath && !('buffer' in att)));

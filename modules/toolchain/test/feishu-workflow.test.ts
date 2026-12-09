@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { createShadowMcpServer } from '../src/mcp/server.js';
-import { getTaskPacket, manageTaskVersion } from '../src/tools/task-packet.js';
+import { getTaskPacket, listTaskPackets, manageTaskVersion } from '../src/tools/task-packet.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 import { getLarkCliStatus, larkRequest, loginWithLarkCli, logoutLarkCli, verificationLink } from '../../plugins/feishu-tables/src/lark-cli-adapter.mjs';
 import { tableOperation } from '../../plugins/feishu-tables/src/feishu-client.mjs';
@@ -166,6 +166,7 @@ test('archived revisions retain historical summaries and pinned versions, with s
   archive(['第三次拉取']);
   archive(['第四次拉取']);
   assert.equal(getTaskPacket(workspace, 'SPRINT', 2), null);
+  assert.deepEqual(listTaskPackets(workspace).map(packet => [packet.taskId, packet.currentVersion]), [['SPRINT', 4]]);
   assert.equal(getTaskPacket(workspace, 'SPRINT', 1)!.versions.find(v => v.version === 1)?.pinned, true);
   assert.deepEqual(fs.readdirSync(project), []);
 
@@ -196,12 +197,13 @@ test('pruning a flat legacy revision and retrying a busy archive preserve the ne
   fs.mkdirSync(project);
   const cache = path.join(root, 'cache');
   const workspace = new ShadowWorkspace(project, cache);
-  const task = path.join(workspace.paths.rootDir, 'tasks', 'OLD');
-  fs.mkdirSync(task, { recursive: true });
-  fs.writeFileSync(path.join(task, 'task.md'), '历史扁平版本');
+  const legacy = path.join(workspace.paths.rootDir, 'tasks', 'OLD');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'task.md'), '历史扁平版本');
   const pull = () => materializeTableArchive({ projectRoot: project, cacheBaseDir: cache,
     taskId: 'OLD', sourceUrl: baseUrl, rows: [], kind: 'bitable', maxVersions: 2 });
   assert.equal(pull().version, 2);
+  const task = path.join(workspace.paths.rootDir, 'plugins/feishu-tables/tasks/OLD');
   const index = path.join(task, 'index.json');
   const before = fs.readFileSync(index, 'utf8');
   fs.mkdirSync(task + '.lock');

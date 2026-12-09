@@ -48,6 +48,7 @@ const messages: Partial<Record<PluginErrorCode, string>> = {
   PLUGIN_TIMEOUT: 'Plugin invocation timed out.',
   PLUGIN_PROCESS_EXIT: 'Plugin process exited unexpectedly.',
   PLUGIN_CALL_FAILED: 'Plugin invocation failed.',
+  PLUGIN_RUNTIME_UNAVAILABLE: 'Plugin runtime adapter could not be loaded.',
   PLUGIN_DOCTOR_FAILED: 'One or more plugin doctor checks failed.',
 };
 

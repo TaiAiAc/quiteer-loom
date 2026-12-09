@@ -18,21 +18,26 @@ import { getTaskPacket } from '../src/tools/task-packet.js';
 async function fixture(t: TestContext, Daemon = ShadowToolchainDaemon, packaged?: string) {
   if (packaged) Daemon = (await import(pathToFileURL(path.join(packaged, 'dist/daemon/daemon.js')).href)).ShadowToolchainDaemon;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-live-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const cache = path.join(root, 'cache');
   const daemon = new Daemon({ projectRoot: project, cacheBaseDir: cache,
     enableWatcher: false, enableLint: false, enableTypecheck: false });
-  await daemon.start();
   const client = new Client({ name: 'live-query-test', version: '1' });
+  t.after(async () => {
+    try { await client.close(); }
+    finally {
+      try { await daemon.stop(); }
+      finally { fs.rmSync(root, { recursive: true, force: true }); }
+    }
+  });
+  await daemon.start();
   const entry = packaged ? [path.join(packaged, 'dist/mcp/server.js')] :
     ['--import', 'tsx', fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url))];
   await client.connect(new StdioClientTransport({
     command: packaged ? path.join(packaged, 'bin/node') : process.execPath,
     args: [...entry, '--project', project],
     env: { SHADOW_TOOLCHAIN_CACHE_DIR: cache } }));
-  t.after(async () => { await client.close(); await daemon.stop(); });
   const ipc = new IpcClient(daemon.workspace.paths.socketPath);
   return { root, project, client, ipc, ws: daemon.workspace };
 }
@@ -161,20 +166,37 @@ async function feishuFixture(t: TestContext, handler: RequestListener, Daemon = 
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const addr = server.address(); assert.ok(addr && typeof addr === 'object');
-  const preload = path.join(root, 'fixture.mjs');
-  fs.writeFileSync(preload, `const send = globalThis.fetch;
-    globalThis.fetch = (input, init) => {
+  let env: Record<string, string> = { HOME: root, USERPROFILE: root, PATH: root };
+  if (Daemon === ShadowToolchainDaemon) {
+    const send = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (input: string | URL, init?: RequestInit) => {
       const url = new URL(input);
-      if (url.origin !== 'https://open.feishu.cn') throw Error('unexpected fixture origin');
-      return send('http://127.0.0.1:${addr.port}' + url.pathname + url.search, init);
-    };`);
-  const secrets = path.join(root, '.config/quiteer-loom/secrets/feishu-session.json');
-  fs.mkdirSync(path.dirname(secrets), { recursive: true });
-  fs.writeFileSync(secrets, JSON.stringify({ accessToken: 'test-only-token' }));
-  const env = { HOME: root, USERPROFILE: root, PATH: root, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href };
+      assert.equal(url.origin, 'https://open.feishu.cn');
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-only-token');
+      return send('http://127.0.0.1:' + addr.port + url.pathname + url.search, init);
+    });
+  } else {
+    // The released daemon still launches the legacy plugin as a separate process.
+    const preload = path.join(root, 'fixture.mjs');
+    fs.writeFileSync(preload, `const send = globalThis.fetch;
+      globalThis.fetch = (input, init) => {
+        const url = new URL(input);
+        if (url.origin !== 'https://open.feishu.cn') throw Error('unexpected fixture origin');
+        return send('http://127.0.0.1:${addr.port}' + url.pathname + url.search, init);
+      };`);
+    const secrets = path.join(root, '.config/quiteer-loom/secrets/feishu-session.json');
+    fs.mkdirSync(path.dirname(secrets), { recursive: true });
+    fs.writeFileSync(secrets, JSON.stringify({ accessToken: 'test-only-token' }));
+    env = { ...env, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href };
+  }
   for (const [key, value] of Object.entries(env)) {
     const old = process.env[key]; process.env[key] = value;
     t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  if (Daemon === ShadowToolchainDaemon) {
+    const configured = await fixtureState.ipc.call<any>('plugin_command', { command: 'plugin_config_set',
+      id: 'quiteer-plugin-feishu-tables', key: 'FEISHU_USER_TOKEN', value: 'test-only-token' });
+    assert.deepEqual(configured.result.values.FEISHU_USER_TOKEN, '********');
   }
   saveConfiguredSource(ws, { alias: 'bugs', label: '缺陷表', kind: 'feishu-table', taskId: 'SPRINT', releaseVersion: 'v1',
     url: 'https://team.feishu.cn/base/appDemo?table=tblDemo', pluginId: 'quiteer-plugin-feishu-tables' });
@@ -209,9 +231,30 @@ test('Feishu workspace tasks and tables share plugin enablement and the invocati
   ]);
 });
 
+test('workspace Task v2 fetches details and sends plain text comments with the scoped token', async t => {
+  const task = { guid: 'task-1', summary: '测试任务' };
+  const content = '进度更新\n第二行 🚀';
+  const writes: unknown[] = [];
+  const { ipc } = await feishuFixture(t, async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    const route = req.url!.split('?')[0];
+    if (route.endsWith('/tasks/task-1')) return res.end(JSON.stringify({ code: 0, data: { task } }));
+    if (req.method === 'GET') return res.end(JSON.stringify({ code: 0, data: { items: [], has_more: false } }));
+    assert.equal(route, '/open-apis/task/v2/comments');
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    writes.push(JSON.parse(body));
+    res.end(JSON.stringify({ code: 0, data: { comment: { id: 'comment-1', content } } }));
+  });
+  assert.deepEqual((await ipc.call<any>('get_feishu_task', { task_guid: task.guid })).data, { task, comments: [] });
+  const reported = await ipc.call<any>('report_feishu_task', { task_guid: task.guid, comment: content });
+  assert.equal(reported.ok, true);
+  assert.deepEqual(writes, [{ resource_type: 'task', resource_id: task.guid, content }]);
+});
+
 async function verifyFeishuPulls(t: TestContext, Daemon = ShadowToolchainDaemon) {
   let remote = 'first-remote', hits = 0, failing = false;
-  const { client, ws } = await feishuFixture(t, (req, res) => {
+  const { client, ws, ipc } = await feishuFixture(t, (req, res) => {
     const records = req.url?.includes('/records');
     if (records) hits++;
     res.writeHead(failing ? 503 : 200, { 'Content-Type': 'application/json' });
@@ -234,7 +277,18 @@ async function verifyFeishuPulls(t: TestContext, Daemon = ShadowToolchainDaemon)
   assert.doesNotMatch(JSON.stringify(failed.content), /third-remote/);
   assert.match(getTaskPacket(ws, 'SPRINT')!.compactText, /third-remote/);
   assert.equal(hits, 4);
-  if (Daemon !== ShadowToolchainDaemon) {
+  if (Daemon === ShadowToolchainDaemon) {
+    const id = 'quiteer-plugin-feishu-tables';
+    const wsClient = (command: string) => ipc.call<any>('plugin_command', { command, id });
+    const status = await wsClient('plugin_status');
+    const state = status.result.plugins.find((item: any) => item.id === id);
+    assert.equal(state.cachePath, path.join(ws.paths.rootDir, 'plugins', 'feishu-tables'));
+    assert.ok(state.cacheBytes > 0);
+    assert.equal((await wsClient('plugin_cache_clear')).result.cacheBytes, 0);
+    assert.equal(getTaskPacket(ws, 'SPRINT'), null);
+    const config = await wsClient('plugin_config_get');
+    assert.equal(config.result.values.FEISHU_USER_TOKEN, '********');
+  } else {
     saveConfiguredSource(ws, { alias: 'orders', label: '订单接口', kind: 'api-doc',
       url: 'https://example.invalid', pluginId: 'builtin-document', releaseVersion: 'v1' });
     const unsupported = await client.callTool({ name: 'pull_source', arguments: { query: 'orders' } });
@@ -257,7 +311,7 @@ test('MCP waits for slow report-back and sends one Bitable batch, surfacing API 
   const writes: string[] = [];
   const rows = [{ record_id: 'recA', fields: { 进度: '待修', 说明: '' } }, { record_id: 'recB', fields: { 进度: '待修', 说明: '' } }];
   let rejectWrite = false, omitReceipt = false;
-  const { client, root, ipc } = await feishuFixture(t, async (req, res) => {
+  const { client, ws, ipc } = await feishuFixture(t, async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     const api = req.url!.split('?')[0];
     if (req.method === 'GET') {
@@ -287,7 +341,7 @@ test('MCP waits for slow report-back and sends one Bitable batch, surfacing API 
   assert.deepEqual(rows.map(row => row.fields), [{ 进度: '复测', 说明: '已修复\n顶栏' }, { 进度: '待验证', 说明: '' }]);
   const base = '/open-apis/bitable/v1/apps/appDemo/tables/tblDemo/records';
   assert.deepEqual(writes, ['PUT ' + base + '/recA', 'POST ' + base + '/batch_update']);
-  const journal = path.join(root, '.config/quiteer-loom/operation-history');
+  const journal = path.join(path.dirname(ws.paths.rootDir), 'operation-history');
   const entries = fs.readdirSync(journal).map(f => JSON.parse(fs.readFileSync(path.join(journal, f), 'utf8')));
   assert.ok(entries.some(e => e.remote?.recordId === 'recB' && e.remote?.undo === 'update' && e.remote.previous.进度 === '待修'));
 
