@@ -1,0 +1,70 @@
+{
+  "manifestVersion": 1,
+  "id": "web-electron-verify",
+  "name": "Web / Electron 验证",
+  "version": "0.4.0",
+  "description": "附着 Chromium 或 Electron 的 CDP 端口，将截图、控制台、网络错误和 DOM 现场保存到影子缓存。",
+  "category": "verify",
+  "tags": [
+    "web",
+    "electron",
+    "playwright",
+    "cdp"
+  ],
+  "recommendedForStacks": [
+    "electron",
+    "vue",
+    "react",
+    "vite",
+    "playwright"
+  ],
+  "uiSurface": "drawer",
+  "runtimeMode": "external-cli",
+  "configSchema": [
+    {
+      "key": "cdpEndpoint",
+      "label": "CDP 地址",
+      "type": "string",
+      "default": "http://127.0.0.1:9222"
+    },
+    {
+      "key": "preferCliOverMcp",
+      "label": "优先使用 Playwright CLI",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "reuseRunningInstance",
+      "label": "复用已运行的实例",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "devCommand",
+      "label": "开发启动命令（手动执行）",
+      "type": "string"
+    }
+  ],
+  "capabilities": [
+    {
+      "kind": "cli",
+      "name": "doctor"
+    },
+    {
+      "kind": "cli",
+      "name": "attach-check"
+    },
+    {
+      "kind": "cli",
+      "name": "capture-bundle"
+    },
+    {
+      "kind": "cli",
+      "name": "console-errors"
+    },
+    {
+      "kind": "cli",
+      "name": "cache-clear"
+    }
+  ]
+}

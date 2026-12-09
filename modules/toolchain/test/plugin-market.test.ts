@@ -191,7 +191,7 @@ test('catalog recommends one descriptor for both Web and Flutter without writing
   const list = await market.command({ command: 'plugin_list' });
   assert.ok(list.ok && Array.isArray(list.result));
   assert.deepEqual(list.result.map(item => [item.manifest.id, item.matchedStacks]), [
-    ['context7', ['node', 'vue', 'dart', 'flutter']], ['dbhub', []], ['fixture', ['vue', 'flutter']], ['flutter-dart', ['flutter']], ['lanhu-design', []], [FEISHU_PLUGIN_ID, []],
+    ['context7', ['node', 'vue', 'dart', 'flutter']], ['dbhub', []], ['fixture', ['vue', 'flutter']], ['flutter-dart', ['flutter']], ['lanhu-design', []], [FEISHU_PLUGIN_ID, []], ['web-electron-verify', ['vue']],
   ]);
   const doctor = await market.command({ command: 'plugin_doctor', id: 'fixture' });
   assert.ok(!doctor.ok && doctor.incomplete && doctor.doctor?.checks[0].status === 'fail');

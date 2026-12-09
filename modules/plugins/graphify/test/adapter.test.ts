@@ -53,11 +53,11 @@ test('rejects a linked cache ancestor and linked or hardlinked output files', t 
   fs.symlinkSync(project, cache, 'junction');
   assert.equal(cli(['build']).body.code, 'PLUGIN_STORAGE_UNSAFE');
   assert.equal(cli(['cache', 'clear']).body.code, 'PLUGIN_STORAGE_UNSAFE');
-  fs.rmdirSync(cache);
+  fs.unlinkSync(cache);
   fs.mkdirSync(cache);
   fs.symlinkSync(project, path.join(cache, 'current'), 'junction');
   assert.equal(cli(['status']).body.code, 'PLUGIN_STORAGE_UNSAFE');
-  fs.rmdirSync(path.join(cache, 'current'));
+  fs.unlinkSync(path.join(cache, 'current'));
   fs.linkSync(hostFile, path.join(cache, 'hardlink.json'));
   assert.equal(cli(['cache', 'clear']).body.code, 'PLUGIN_STORAGE_UNSAFE');
   assert.equal(fs.readFileSync(hostFile, 'utf8'), 'preserve');
