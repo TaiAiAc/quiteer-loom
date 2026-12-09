@@ -181,6 +181,34 @@ async function feishuFixture(t: TestContext, handler: RequestListener, Daemon = 
   return fixtureState;
 }
 
+test('Feishu workspace tasks and tables share plugin enablement and the invocation stream', async t => {
+  const requests: string[] = [];
+  const { ipc } = await feishuFixture(t, (req, res) => {
+    requests.push(req.url!);
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ code: 0, data: { items: [], has_more: false } }));
+  });
+  const id = 'quiteer-plugin-feishu-tables';
+  const pluginCommand = (command: string) => ipc.call<any>('plugin_command', { command, id });
+  const listTasks = () => ipc.call<any>('list_feishu_tasks', { caller: 'codex' }, 10_000);
+  const listTable = () => ipc.call<any>('feishu_table_command', {
+    action: 'list', caller: 'desktop', args: ['--url', 'https://team.feishu.cn/base/appDemo?table=tblDemo'],
+  }, 10_000);
+  assert.equal((await pluginCommand('plugin_disable')).result.status, 'disabled');
+  assert.equal((await listTasks()).error.code, 'PLUGIN_DISABLED');
+  assert.equal((await listTable()).code, 'PLUGIN_DISABLED');
+  assert.deepEqual(requests, []);
+  assert.equal((await pluginCommand('plugin_enable')).result.status, 'idle');
+  assert.deepEqual(await listTasks(), { ok: true, data: { tasks: [] } });
+  assert.equal((await listTable()).ok, true);
+  assert.ok(requests.some(url => url.startsWith('/open-apis/task/v2/tasks')));
+  assert.ok(requests.some(url => url.includes('/bitable/')));
+  assert.deepEqual((await pluginCommand('plugin_status')).result.recentInvocations.map((call: any) => [call.toolName, call.status]), [
+    ['list_feishu_tasks', 'blocked'], ['feishu_list', 'blocked'],
+    ['list_feishu_tasks', 'success'], ['feishu_list', 'success'],
+  ]);
+});
+
 async function verifyFeishuPulls(t: TestContext, Daemon = ShadowToolchainDaemon) {
   let remote = 'first-remote', hits = 0, failing = false;
   const { client, ws } = await feishuFixture(t, (req, res) => {

@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  parseLoomPluginManifest, parsePluginDoctorChecks, PluginError, PluginRuntimeManager, PLUGIN_SECRET_MASK,
+} from '@shadow/protocol';
+import type { LoomPluginManifest } from '@shadow/protocol';
+import { runPluginProcess } from '../src/plugins/process.js';
+import { LocalPluginStorage } from '../src/plugins/storage.js';
+import { PluginMarket, FEISHU_PLUGIN_ID } from '../src/plugins/market.js';
+import { pluginCli } from '../src/cli/plugin-cli.js';
+import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
+import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
+
+const manifest = {
+  manifestVersion: 1, id: 'fixture', name: 'Fixture', version: '1.0.0', category: 'diagnostics',
+  description: 'Fixture for plugin runtime tests', tags: ['test'], recommendedForStacks: ['vue', 'flutter'],
+  runtimeMode: 'external-cli', uiSurface: 'drawer', configSchema: [
+    { key: 'token', label: 'Token', type: 'string', secret: true },
+    { key: 'depth', label: 'Depth', type: 'number', default: 2 },
+    { key: 'strict', label: 'Strict', type: 'boolean', default: false },
+  ], capabilities: [{ kind: 'mcp', name: 'fixture' }],
+} as const satisfies LoomPluginManifest;
+
+function fixture(t: TestContext) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'loom-market-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'host');
+  const config = path.join(root, 'settings');
+  const cacheBase = path.join(root, 'cache');
+  fs.mkdirSync(project);
+  const workspace = new ShadowWorkspace(project, cacheBase);
+  const cache = path.join(workspace.paths.rootDir, 'plugins');
+  const storage = new LocalPluginStorage(project, cache, config);
+  return { root, project, config, cache, cacheBase, storage, workspace };
+}
+
+const goodDoctor = async () => [{ key: 'tool', label: 'Fixture', status: 'pass' }];
+
+test('manifest validates the three surfaces and doctor output', () => {
+  assert.deepEqual(parseLoomPluginManifest(manifest), manifest);
+  assert.equal(parseLoomPluginManifest({ ...manifest, uiSurface: 'toggle', configSchema: undefined }).uiSurface, 'toggle');
+  assert.equal(parseLoomPluginManifest({
+    ...manifest, uiSurface: 'workspace-page', workspaceRoute: { routeId: 'settings', label: 'Settings', icon: 'gear' },
+  }).uiSurface, 'workspace-page');
+  for (const change of [
+    { uiSurface: 'workspace-page' }, { configSchema: undefined }, { id: '../outside' },
+    { id: 'con' }, { version: '1.2' }, { category: 'unknown' }, { runtimeMode: 'native' },
+    { capabilities: [...manifest.capabilities, ...manifest.capabilities] },
+    { configSchema: [{ ...manifest.configSchema[0], default: 'secret' }] },
+  ]) {
+    assert.throws(() => parseLoomPluginManifest({ ...manifest, ...change }), { code: 'INVALID_PLUGIN_MANIFEST' });
+  }
+  assert.throws(() => parsePluginDoctorChecks([{ key: 'x', label: 'X', status: 'ok' }]), { code: 'PLUGIN_DOCTOR_FAILED' });
+});
+
+test('config persistence masks secrets and doctor never returns their literal values', async t => {
+  const { storage, config, project } = fixture(t);
+  const make = () => {
+    const runtime = new PluginRuntimeManager(storage);
+    runtime.register(manifest, { doctor: async ctx => [{
+      key: 'tool', label: 'Tool', status: 'warn', version: '1.2.3',
+      detail: `Found ${ctx.config.token}`, installCmd: 'install fixture',
+    }] }, true);
+    return runtime;
+  };
+  const runtime = make();
+  const secret = 'fixture-secret-200';
+  assert.equal(runtime.configSet('fixture', 'token', secret).values.token, PLUGIN_SECRET_MASK);
+  assert.equal(runtime.configSet('fixture', 'depth', '-3', true).values.depth, -3);
+  assert.equal(runtime.configSet('fixture', 'strict', 'true', true).values.strict, true);
+  assert.throws(() => runtime.configSet('fixture', 'depth', 'NaN', true), { code: 'PLUGIN_CONFIG_INVALID' });
+  assert.throws(() => runtime.configSet('fixture', 'token', PLUGIN_SECRET_MASK), { code: 'PLUGIN_CONFIG_INVALID' });
+  assert.equal(make().configGet('fixture').values.token, PLUGIN_SECRET_MASK);
+  const doctor = await runtime.doctor('fixture');
+  assert.equal(doctor.status, 'warn');
+  assert.equal(doctor.checks[0].detail, 'Found ' + PLUGIN_SECRET_MASK);
+  assert.equal(doctor.checks[0].installCmd, 'install fixture');
+  assert.deepEqual(runtime.list(new Set(['vue']))[0].doctor, { status: 'warn', pass: 0, warn: 1, fail: 0 });
+  assert.equal(JSON.stringify(runtime.status()).includes(secret), false);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(config, 'fixture.json')).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(project), []);
+});
+
+test('three failures open one circuit, recover resets it and restart runs the adapter lifecycle', async t => {
+  const { storage } = fixture(t);
+  const runtime = new PluginRuntimeManager(storage);
+  let restarts = 0;
+  runtime.register(manifest, { doctor: goodDoctor, restart: async () => { restarts++; } }, true);
+  runtime.register({ ...manifest, id: 'other' }, { doctor: goodDoctor }, true);
+  const fail = async () => { throw new Error('private plugin error'); };
+  const invoke = () => runtime.execute('fixture', 'fixture', 'codex', fail);
+  for (const status of ['degraded', 'degraded', 'circuit_open']) {
+    await assert.rejects(invoke(), { code: 'PLUGIN_CALL_FAILED', incomplete: true });
+    assert.equal(runtime.state('fixture').status, status);
+  }
+  assert.equal(runtime.state('fixture').consecutiveFailures, 3);
+  await assert.rejects(invoke(), { code: 'PLUGIN_CIRCUIT_OPEN' });
+  assert.equal(runtime.state('other').status, 'idle');
+  assert.equal(runtime.recover('fixture').consecutiveFailures, 0);
+  await assert.rejects(invoke(), { code: 'PLUGIN_CALL_FAILED' });
+  await runtime.restart('fixture');
+  assert.equal(restarts, 1);
+  assert.equal(runtime.state('fixture').status, 'idle');
+  assert.equal(runtime.enable('fixture', false).status, 'disabled');
+  await assert.rejects(invoke(), { code: 'PLUGIN_DISABLED' });
+  assert.equal(runtime.enable('fixture', true).status, 'idle');
+  for (let i = 0; i < 55; i++) await runtime.execute('other', 'other', 'codex', async () => i);
+  assert.equal(runtime.status().recentInvocations.length, 50);
+  assert.ok(runtime.status().recentInvocations.every(item => item.pluginId === 'other' && item.status === 'success'));
+  assert.equal(runtime.logs('fixture', 2).length, 2);
+  assert.deepEqual(runtime.logs('fixture', 0), []);
+  assert.equal(JSON.stringify(runtime.logs('fixture')).includes('private plugin error'), false);
+});
+
+test('real child exits and timeouts open the circuit while another plugin runs', async t => {
+  const { storage, root } = fixture(t);
+  const script = path.join(root, 'worker.mjs');
+  fs.writeFileSync(script, `
+    import fs from 'node:fs';
+    if (process.argv[2] === 'exit') process.exit(9);
+    if (process.argv[2] === 'hang') { setTimeout(() => fs.writeFileSync('late', 'late'), 5000); }
+    else fs.writeFileSync('output', 'sandbox');
+  `);
+  const runtime = new PluginRuntimeManager(storage, { timeoutMs: 1_200 });
+  runtime.register(manifest, { doctor: goodDoctor }, true);
+  runtime.register({ ...manifest, id: 'other' }, { doctor: goodDoctor }, true);
+  const runFixture = (id: string, mode: string) => runtime.execute(id, 'fixture', 'codex', ctx => runPluginProcess(script, [mode], ctx));
+  await assert.rejects(runFixture('fixture', 'exit'), { code: 'PLUGIN_PROCESS_EXIT' });
+  assert.equal(runtime.state('fixture').status, 'circuit_open');
+  runtime.recover('fixture');
+  const hanging = assert.rejects(runFixture('fixture', 'hang'), { code: 'PLUGIN_TIMEOUT' });
+  assert.equal(runtime.state('fixture').status, 'running');
+  assert.throws(() => runtime.clearCache('fixture'), { code: 'PLUGIN_BUSY' });
+  await runFixture('other', 'ok');
+  await hanging;
+  assert.equal(runtime.state('fixture').status, 'circuit_open');
+  assert.equal(fs.readFileSync(path.join(storage.cachePath('other'), 'output'), 'utf8'), 'sandbox');
+  const deadline = Date.now() + 3_000;
+  for (;;) {
+    try {
+      await runtime.restart('fixture');
+      break;
+    } catch (error) {
+      if (!(error instanceof PluginError) || error.code !== 'PLUGIN_BUSY' || Date.now() >= deadline) throw error;
+      await delay(30);
+    }
+  }
+  assert.equal(fs.existsSync(path.join(storage.cachePath('fixture'), 'late')), false);
+  assert.equal(runtime.state('fixture').status, 'idle');
+});
+
+test('cache clear rejects escaped IDs, link ancestors and nested links', t => {
+  const { storage, project } = fixture(t);
+  const file = path.join(project, 'original');
+  fs.writeFileSync(file, 'keep');
+  assert.throws(() => storage.clearCache('../host'), { code: 'PLUGIN_STORAGE_UNSAFE' });
+  const cache = storage.ensureCache('fixture');
+  const link = path.join(cache, 'link');
+  fs.symlinkSync(project, link, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => storage.clearCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
+  assert.throws(() => storage.ensureCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
+  fs.rmdirSync(link);
+  fs.rmdirSync(cache);
+  fs.symlinkSync(project, cache, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => storage.clearCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
+  fs.rmdirSync(cache);
+  fs.writeFileSync(path.join(storage.ensureCache('other'), 'output'), '123');
+  assert.equal(storage.measureCache('other'), 3);
+  storage.clearCache('other');
+  assert.equal(storage.measureCache('other'), 0);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
+});
+
+test('catalog recommends one descriptor for both Web and Flutter without writing into the host', async t => {
+  const { workspace, config, project } = fixture(t);
+  for (const [dir, file, content] of [
+    ['web', 'package.json', '{"dependencies":{"vue":"3.5.0"}}'],
+    ['mobile', 'pubspec.yaml', 'dependencies:\n  flutter:\n    sdk: flutter\n'],
+  ]) {
+    fs.mkdirSync(path.join(project, dir));
+    fs.writeFileSync(path.join(project, dir, file), content);
+  }
+  fs.mkdirSync(path.join(config, 'plugins', 'fixture'), { recursive: true });
+  fs.writeFileSync(path.join(config, 'plugins', 'fixture', 'plugin.json'), JSON.stringify(manifest));
+  const market = new PluginMarket(workspace, config);
+  const list = await market.command({ command: 'plugin_list' });
+  assert.ok(list.ok && Array.isArray(list.result));
+  assert.deepEqual(list.result.map(item => [item.manifest.id, item.matchedStacks]), [
+    ['fixture', ['vue', 'flutter']], [FEISHU_PLUGIN_ID, []],
+  ]);
+  const doctor = await market.command({ command: 'plugin_doctor', id: 'fixture' });
+  assert.ok(!doctor.ok && doctor.incomplete && doctor.doctor?.checks[0].status === 'fail');
+  assert.equal((await market.command({ command: 'plugin_enable', id: 'fixture' })).ok, false);
+  assert.deepEqual(fs.readdirSync(project, { recursive: true }).sort(), [
+    'mobile', path.join('mobile', 'pubspec.yaml'), 'web', path.join('web', 'package.json'),
+  ]);
+});
+
+test('CLI speaks the live daemon protocol and reports invalid requests as JSON', async t => {
+  const { project, cacheBase } = fixture(t);
+  const daemon = new ShadowToolchainDaemon({ projectRoot: project, cacheBaseDir: cacheBase, enableLint: false, enableTypecheck: false, enableWatcher: false });
+  await daemon.start();
+  t.after(() => daemon.stop());
+  const original = process.env.SHADOW_TOOLCHAIN_CACHE_DIR;
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (line: string) => lines.push(line));
+  process.env.SHADOW_TOOLCHAIN_CACHE_DIR = cacheBase;
+  try {
+    assert.equal(await pluginCli(['list', '--project', project, '--json']), 0);
+    assert.equal(JSON.parse(lines.at(-1)!).result.find((item: any) => item.manifest.id === FEISHU_PLUGIN_ID).manifest.uiSurface, 'workspace-page');
+    assert.equal(await pluginCli(['status', '--project', project, '--json']), 0);
+    assert.ok(JSON.parse(lines.at(-1)!).result.plugins.some((item: any) => item.id === FEISHU_PLUGIN_ID));
+    assert.equal(await pluginCli(['logs', 'absent', '--project', project, '--json']), 1);
+    assert.equal(JSON.parse(lines.at(-1)!).code, 'PLUGIN_NOT_FOUND');
+    assert.equal(await pluginCli(['logs', '--tail']), 1);
+    assert.equal(JSON.parse(lines.at(-1)!).incomplete, true);
+  } finally {
+    if (original === undefined) delete process.env.SHADOW_TOOLCHAIN_CACHE_DIR;
+    else process.env.SHADOW_TOOLCHAIN_CACHE_DIR = original;
+  }
+});

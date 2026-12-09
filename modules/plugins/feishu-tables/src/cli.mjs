@@ -86,6 +86,35 @@ function reportFields({ status, note }, opts) {
 }
 
 async function main(opts) {
+  if (opts.cmd === 'task-request') {
+    const { createTaskRequest } = await import('./task-client.mjs');
+    const { method, route, options } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    try {
+      const data = await createTaskRequest()(method, route, options);
+      console.log(JSON.stringify({ ok: true, data }));
+    } catch (error) {
+      console.log(JSON.stringify({ ok: false, error: {
+        code: error.code, message: error.message, apiCode: error.apiCode,
+      } }));
+    }
+    return;
+  }
+  if (opts.cmd === 'doctor') {
+    const installation = await getCliInstallation();
+    const authMode = readSecrets().authMode;
+    const usesCli = authMode !== 'self-built' && authMode !== 'oauth-qr';
+    console.log(JSON.stringify([
+      { key: 'node', label: 'Node.js', status: 'pass', version: process.versions.node },
+      installation
+        ? { key: 'lark-cli', label: '飞书 CLI', status: 'pass', version: installation.version }
+        : {
+            key: 'lark-cli', label: '飞书 CLI', status: usesCli ? 'warn' : 'pass',
+            detail: usesCli ? '未找到飞书 CLI。' : '当前授权模式无需飞书 CLI。',
+            ...(usesCli && { installCmd: 'shadow-check feishu install' }),
+          },
+    ]));
+    return;
+  }
 
   if (opts.cmd === 'install') {
     console.log(JSON.stringify({ executable: await ensureLarkCli() }));

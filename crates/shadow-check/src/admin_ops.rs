@@ -766,6 +766,13 @@ pub fn run_feishu_tasks(args: &[String]) -> Result<u8, String> {
     Ok(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
 }
 
+pub fn run_plugin(args: &[String]) -> Result<u8, String> {
+    let status = toolchain_command("plugin")?.args(args).status()
+        .map_err(|_| "无法启动插件运行时。".to_string())?;
+    status.code().and_then(|code| u8::try_from(code).ok())
+        .ok_or_else(|| "插件运行时进程异常退出。".to_string())
+}
+
 pub fn run_toolchain_command(command: &str, args: &[String]) -> Result<(), String> {
     let status = toolchain_command(command)?.args(args).status()
         .map_err(|e| format!("启动 {} 失败: {}", command, e))?;

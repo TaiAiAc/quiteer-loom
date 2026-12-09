@@ -10,7 +10,7 @@ import { ShadowToolchainDaemon } from '../daemon/daemon.js';
 import { IpcClient } from '../ipc/client.js';
 import { resolvePluginDir } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
-import { projectContext, traceOperation } from '../../runtime/operation-history.mjs';
+import { currentHistoryCaller, projectContext, traceOperation } from '../../runtime/operation-history.mjs';
 import { configureDeepSeek } from './deepseek-setup.js';
 import { parse as parseToml } from 'smol-toml';
 import { editConfig } from './harness-config.js';
@@ -240,6 +240,11 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === 'plugin') {
+    const { pluginCli } = await import('./plugin-cli.js');
+    process.exitCode = await pluginCli(process.argv.slice(3));
+    return;
+  }
   if (process.argv[2] === 'external-mcp') {
     console.log(JSON.stringify(externalMcpServers()));
     return;
@@ -303,6 +308,39 @@ async function main(): Promise<void> {
     if (!commands.has(sub)) throw new Error(`未知飞书操作：${sub}`);
     let command = sub === 'status' ? 'auth-status' : sub;
     if (sub === 'login' && !extraArgs.includes('--mode') && !extraArgs.includes('--app-id')) command = 'qr-login';
+    if (['list', 'create', 'update', 'delete', 'pull', 'report-back'].includes(command)) {
+      const projectIndex = extraArgs.indexOf('--project');
+      if (projectIndex !== -1 || process.env.QUITEER_HISTORY_CALLER !== 'desktop') {
+        const { connectPluginDaemon } = await import('./plugin-cli.js');
+        const { pluginFailure } = await import('../plugins/market.js');
+        const { PluginError } = await import('@shadow/protocol');
+        const userArgs = [...extraArgs];
+        const projectRoot = projectIndex === -1 ? process.cwd() : userArgs.splice(projectIndex, 2)[1];
+        try {
+          if (!projectRoot || !fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
+            throw new PluginError('INVALID_PLUGIN_REQUEST', 'Project directory does not exist.');
+          }
+          const inputIndex = userArgs.indexOf('--input');
+          const stdin = inputIndex !== -1 && userArgs[inputIndex + 1] === '-' ? fs.readFileSync(0, 'utf8') : undefined;
+          const client = await connectPluginDaemon(new ShadowWorkspace(projectRoot));
+          const result = await client.call<{ ok: true; result: string } | ReturnType<typeof pluginFailure>>(
+            'feishu_table_command', { action: command, args: userArgs, stdin, caller: currentHistoryCaller() }, 310_000,
+          );
+          if (result.ok) process.stdout.write(result.result);
+          else {
+            if (userArgs.includes('--json')) console.log(JSON.stringify(result));
+            console.error(result.message);
+            process.exitCode = 1;
+          }
+        } catch (error) {
+          const failure = pluginFailure(error);
+          if (userArgs.includes('--json')) console.log(JSON.stringify(failure));
+          console.error(failure.message);
+          process.exitCode = 1;
+        }
+        return;
+      }
+    }
     const pluginDir = resolvePluginDir('quiteer-plugin-feishu-tables');
     if (!pluginDir) throw new Error('未找到内置飞书表格插件');
     const child = spawnSync(process.execPath, [path.join(pluginDir, 'src', 'cli.mjs'), command, ...extraArgs], { stdio: 'inherit' });

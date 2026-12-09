@@ -1,0 +1,84 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { PluginError } from '@shadow/protocol';
+import type { PluginCommandName, PluginCommandResult } from '@shadow/protocol';
+import { IpcClient } from '../ipc/client.js';
+import { pluginFailure } from '../plugins/market.js';
+import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+
+const aliases = new Map<string, PluginCommandName>([
+  ['list', 'plugin_list'], ['doctor', 'plugin_doctor'],
+  ['enable', 'plugin_enable'], ['disable', 'plugin_disable'],
+  ['config get', 'plugin_config_get'], ['config set', 'plugin_config_set'],
+  ['cache clear', 'plugin_cache_clear'], ['status', 'plugin_status'],
+  ['logs', 'plugin_logs'], ['restart', 'plugin_restart'], ['recover', 'plugin_recover'],
+]);
+
+export function parsePluginArgs(argv: string[]) {
+  const args = [...argv];
+  const action = args.shift();
+  const command = aliases.get(action === 'config' || action === 'cache' ? action + ' ' + args.shift() : action ?? '');
+  const invalid = () => new PluginError('INVALID_PLUGIN_REQUEST',
+    'Usage: loom plugin list|doctor|enable|disable|config get|config set|cache clear|status|logs|restart|recover [id] [--project dir] --json');
+  if (!command) throw invalid();
+  const id = command === 'plugin_list' || command === 'plugin_status' ? undefined : args.shift();
+  if (id?.startsWith('-') || (id === undefined && command !== 'plugin_list' && command !== 'plugin_status')) throw invalid();
+
+  const flags = new Map<string, string>();
+  const allowed = new Set(['--project', '--json']);
+  if (command === 'plugin_config_set') {
+    allowed.add('--key');
+    allowed.add('--value');
+  }
+  if (command === 'plugin_logs') allowed.add('--tail');
+  while (args.length) {
+    const flag = args.shift()!;
+    if (!allowed.has(flag) || flags.has(flag)) throw invalid();
+    const value = flag === '--json' ? '' : args.shift();
+    if (value === undefined || (flag !== '--value' && flag !== '--json' && (!value || value.startsWith('--')))) throw invalid();
+    flags.set(flag, value);
+  }
+  const key = flags.get('--key');
+  const value = flags.get('--value');
+  if (command === 'plugin_config_set' && (!key || value === undefined)) throw invalid();
+  const tail = flags.get('--tail');
+  if (tail !== undefined && !/^\d+$/.test(tail)) throw invalid();
+  return {
+    projectRoot: flags.get('--project') ?? process.cwd(),
+    params: { command, id, key, value, textValue: value !== undefined, tail: tail === undefined ? undefined : Number(tail) },
+  };
+}
+
+export async function connectPluginDaemon(workspace: ShadowWorkspace): Promise<IpcClient> {
+  const client = new IpcClient(workspace.paths.socketPath, { timeoutMs: 1_000 });
+  if (await client.isDaemonRunning()) return client;
+  const child = spawn(process.execPath, [process.argv[1], 'start', '--project', workspace.paths.projectRoot], {
+    detached: true, stdio: 'ignore', windowsHide: true,
+  });
+  let failed = false;
+  child.on('error', () => { failed = true; });
+  child.unref();
+  const deadline = Date.now() + 15_000;
+  while (!failed && Date.now() < deadline) {
+    await delay(100);
+    if (await client.isDaemonRunning()) return client;
+  }
+  throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Could not connect to the workspace daemon.');
+}
+
+export async function pluginCli(argv: string[]): Promise<number> {
+  let result: PluginCommandResult<PluginCommandName>;
+  try {
+    const { projectRoot, params } = parsePluginArgs(argv);
+    if (!fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new PluginError('INVALID_PLUGIN_REQUEST', 'Project directory does not exist.');
+    }
+    const client = await connectPluginDaemon(new ShadowWorkspace(projectRoot));
+    result = await client.call('plugin_command', params, 310_000);
+  } catch (error) {
+    result = pluginFailure(error);
+  }
+  console.log(JSON.stringify(result));
+  return result.ok ? 0 : 1;
+}

@@ -68,6 +68,10 @@ try {
   }
   $TargetBin = Join-Path $InstallDir "shadow-check.exe"
   Move-Item -Force (Join-Path $TmpDir "shadow-check.exe") $TargetBin
+  $LoomBin = Join-Path $TmpDir "loom.exe"
+  if (Test-Path -LiteralPath $LoomBin -PathType Leaf) {
+    Move-Item -Force -LiteralPath $LoomBin -Destination (Join-Path $InstallDir "loom.exe")
+  }
 
   $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
   if ($UserPath -notlike "*$InstallDir*") {

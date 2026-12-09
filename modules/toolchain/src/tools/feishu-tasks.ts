@@ -247,6 +247,7 @@ interface OperationContext {
   requireCleanCheck: () => Promise<void>;
   openApi?: () => Promise<FeishuTaskApi>;
   completionAllowed?: () => Promise<boolean>;
+  signal?: AbortSignal;
 }
 
 export async function runFeishuTask(operation: FeishuTaskOperation, raw: unknown, context: OperationContext): Promise<FeishuTaskResult> {
@@ -270,8 +271,10 @@ export async function runFeishuTask(operation: FeishuTaskOperation, raw: unknown
       const { task_guid, comment: note } = feishuTaskInputs.claim.parse(input);
       const api = await openApi();
       await api.get(task_guid);
+      context.signal?.throwIfAborted();
       const git = promisify(execFile);
       const { stdout } = await git('git', ['-C', context.projectRoot, 'rev-parse', '--abbrev-ref', 'HEAD']);
+      context.signal?.throwIfAborted();
       const snapshot = await createGitSafetySnapshot(context.projectRoot, 'feishu-task-claim');
       const content = JSON.stringify({
         action: 'claim', project: path.basename(context.projectRoot), branch: stdout.trim(),

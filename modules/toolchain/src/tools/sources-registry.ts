@@ -9,6 +9,9 @@ import { z } from 'zod';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
+import { isPluginId, PluginError } from '@shadow/protocol';
+import type { PluginRuntimeManager } from '@shadow/protocol';
+import { runPluginProcess } from '../plugins/process.js';
 
 import {
   cancelLanhuQueue,
@@ -200,6 +203,7 @@ export function resolveSource(sources: ConfiguredDataSource[], query: string): C
 }
 
 export function resolvePluginDir(pluginId: string): string | null {
+  if (!isPluginId(pluginId)) return null;
   const shortAlias = pluginId.replace(/^quiteer-plugin-/, '');
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
   const builtin = [
@@ -302,6 +306,7 @@ export async function pullConfiguredSource(
   question?: string,
   live?: { feishuOnly?: boolean; taskLookup?: boolean },
   refresh = false,
+  runtime?: PluginRuntimeManager,
 ): Promise<{
   source: ConfiguredDataSource;
   packet: VersionedAgentTaskPacket | null;
@@ -316,7 +321,7 @@ export async function pullConfiguredSource(
     const explicit = !live?.taskLookup && (refresh || requestsLanhuPull(intent));
     const result = await readLanhuSnapshot(workspace.paths.rootDir, matched.url, explicit, async started => {
       if (isDocumentSource(matched)) return readSourceDocument(workspace, matched.url, question || query, true, started);
-      return (await pullPlugin(workspace, matched, true, started)).compactText;
+      return (await pullPlugin(workspace, matched, true, started, runtime)).compactText;
     }, intent);
     return { source: matched, packet: null, pluginStdout: '', ...result };
   }
@@ -326,11 +331,11 @@ export async function pullConfiguredSource(
     return { source: matched, packet: null, pluginStdout: '', compactText: verified(compactText) };
   }
 
-  const result = await pullPlugin(workspace, matched, Boolean(live));
+  const result = await pullPlugin(workspace, matched, Boolean(live), undefined, runtime);
   return { ...result, compactText: verified(result.compactText) };
 }
 
-async function pullPlugin(workspace: ShadowWorkspace, matched: ConfiguredDataSource, live: boolean, started?: () => void) {
+async function pullPlugin(workspace: ShadowWorkspace, matched: ConfiguredDataSource, live: boolean, started?: () => void, runtime?: PluginRuntimeManager) {
   const pluginDir = resolvePluginDir(matched.pluginId);
   if (!pluginDir) {
     throw new Error(
@@ -345,48 +350,40 @@ async function pullPlugin(workspace: ShadowWorkspace, matched: ConfiguredDataSou
 
   const previousVersion = live ? currentTaskVersion(workspace, taskId) : 0;
   const requestId = live ? randomUUID() : undefined;
-  started?.();
-  const { stdout } = await execFileAsync(
-    process.execPath,
-    [
-      entryPath,
-      'pull',
-      '--url',
-      matched.url,
-      '--project',
-      workspace.paths.projectRoot,
-      '--release',
-      matched.releaseVersion,
-      '--task-id',
-      taskId,
-      '--title',
-      matched.label,
-    ],
-    { timeout: SOURCE_PLUGIN_TIMEOUT_MS, windowsHide: true, env: { ...process.env, QUITEER_PULL_REQUEST_ID: requestId, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } },
-  );
-
-  let revision: number | undefined;
-  if (live) {
-    // Bind the result to this invocation even when two processes pull the same task concurrently.
-    let receipt;
-    try { receipt = JSON.parse(stdout.trim()); } catch { /* Older plugins only print a status line. */ }
-    if (receipt?.requestId !== requestId || receipt?.taskId !== taskId || !Number.isSafeInteger(receipt?.version) || receipt.version <= previousVersion) {
-      throw new Error('插件未返回本次拉取的有效回执，无法核实最新内容。请更新来源插件。');
+  const args = [
+    'pull', '--url', matched.url, '--project', workspace.paths.projectRoot,
+    '--release', matched.releaseVersion, '--task-id', taskId, '--title', matched.label,
+  ];
+  const env = { QUITEER_PULL_REQUEST_ID: requestId, QUITEER_HISTORY_CALLER: currentHistoryCaller(),
+    SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) };
+  const parsed = (stdout: string) => {
+    let revision: number | undefined;
+    if (live) {
+      // Bind the result to this invocation even when two processes pull the same task concurrently.
+      let receipt;
+      try { receipt = JSON.parse(stdout.trim()); } catch { /* Older plugins only print a status line. */ }
+      if (receipt?.requestId !== requestId || receipt?.taskId !== taskId || !Number.isSafeInteger(receipt?.version) || receipt.version <= previousVersion) {
+        throw new Error('插件未返回本次拉取的有效回执，无法核实最新内容。请更新来源插件。');
+      }
+      revision = receipt.version;
     }
-    revision = receipt.version;
-  }
-  const packet = getTaskPacket(workspace, taskId, revision);
-  if (live && !packet) throw new Error('找不到本次拉取生成的版本，请重试。');
-  const compactText = packet
-    ? packet.compactText
-    : `OK: pulled ${matched.alias}\n${stdout.trim()}`;
-
-  return {
-    source: matched,
-    packet,
-    pluginStdout: stdout.trim(),
-    compactText,
+    const packet = getTaskPacket(workspace, taskId, revision);
+    if (live && !packet) throw new Error('找不到本次拉取生成的版本，请重试。');
+    return {
+      source: matched, packet, pluginStdout: stdout.trim(),
+      compactText: packet?.compactText ?? `OK: pulled ${matched.alias}\n${stdout.trim()}`,
+    };
   };
+  if (runtime?.has(matched.pluginId)) {
+    return runtime.execute(matched.pluginId, 'pull_source', currentHistoryCaller(), async ctx => {
+      started?.();
+      return parsed(await runPluginProcess(entryPath, args, ctx, { env, expectedFailurePrefix: '[feishu-tables]' }));
+    });
+  }
+  started?.();
+  return parsed((await execFileAsync(process.execPath, [entryPath, ...args], {
+    timeout: SOURCE_PLUGIN_TIMEOUT_MS, windowsHide: true, env: { ...process.env, ...env },
+  })).stdout);
 }
 
 
@@ -404,12 +401,25 @@ export const reportBackParams = z.object({
 });
 export type ReportBackInput = z.infer<typeof reportBackParams>;
 
+function feishuReportFailure(stderr: string): string | undefined {
+  const line = stderr.trimEnd().split(/\r?\n/).at(-1)!
+    .replace(/。请先核对原表再重试。$/, '');
+  if (line === '[feishu-tables] 飞书知识库文档目前仅支持读取和归档，不支持修改或回填记录。') {
+    return '飞书知识库文档仅支持读取和归档。';
+  }
+  const apiFailure = /^\[feishu-tables\] (飞书 API[^\d\r\n]{0,15}\d{3,12}[)）：:\s]+[A-Za-z][A-Za-z0-9_]{0,60})$/.exec(line);
+  if (apiFailure) return apiFailure[1];
+  const missing = /^\[feishu-tables\] 飞书回执缺少记录 ([A-Za-z0-9_-]+(?:, [A-Za-z0-9_-]+){0,29})$/.exec(line);
+  if (missing) return '飞书回执缺少记录 ' + missing[1] + '，请先核对原表再重试。';
+}
+
 /**
  * 供 Codex / 反重力在修复完成后通过预配置数据源回填外部表格状态与备注（全程凭据隔离 + 驾驶舱留痕）
  */
 export async function reportBackConfiguredSource(
   workspace: ShadowWorkspace,
   input: ReportBackInput,
+  runtime?: PluginRuntimeManager,
 ): Promise<{ source: ConfiguredDataSource; compactText: string }> {
   const { records, recordId, status, note } = input;
   if (records && [recordId, status, note].some(value => value !== undefined)) {
@@ -450,11 +460,44 @@ export async function reportBackConfiguredSource(
   if (input.statusField) args.push('--status-field', input.statusField);
   if (input.noteField) args.push('--note-field', input.noteField);
 
+  const verify = (stdout: string) => {
+    if (records) {
+      let ids: unknown;
+      try { ids = JSON.parse(stdout).recordIds; } catch { /* An old or interrupted plugin may not produce a receipt. */ }
+      const confirmed = new Set(Array.isArray(ids) ? ids : []);
+      const missing = records.filter(row => !confirmed.has(row.recordId));
+      if (missing.length) throw new Error('批量回填缺少回执，请先核对记录 ' + missing.map(row => row.recordId).join(', '));
+      return { source: matched, compactText: `OK: 已回填 ${records.length} 条记录 (${records.map(row => row.recordId).join(', ')})` };
+    }
+    return { source: matched, compactText: stdout.trim() || `OK: reported back ${input.recordId} on ${matched.alias}` };
+  };
+  const options = {
+    env: {
+      QUITEER_HISTORY_CALLER: currentHistoryCaller(),
+      SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir),
+    },
+    input: records ? JSON.stringify({ records }) : undefined,
+  };
+  if (runtime?.has(matched.pluginId)) {
+    let reported: string | undefined;
+    try {
+      return await runtime.execute(matched.pluginId, 'report_back_source', currentHistoryCaller(), async ctx =>
+        verify(await runPluginProcess(entryPath, args.slice(1), ctx, {
+          ...options, expectedFailurePrefix: '[feishu-tables]',
+          reportFailure: stderr => { reported = feishuReportFailure(stderr); return reported; },
+        })));
+    } catch (error) {
+      if (error instanceof PluginError && ['PLUGIN_TIMEOUT', 'PLUGIN_PROCESS_EXIT', 'PLUGIN_CALL_FAILED'].includes(error.code)) {
+        throw new PluginError(error.code, reported ?? '回填未确认，请先核对原表再重试。');
+      }
+      throw error;
+    }
+  }
   const execution = execFileAsync(process.execPath, args, { timeout: SOURCE_PLUGIN_TIMEOUT_MS, windowsHide: true,
-    env: { ...process.env, QUITEER_HISTORY_CALLER: currentHistoryCaller(), SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(workspace.paths.rootDir) } });
+    env: { ...process.env, ...options.env } });
   if (records) {
     execution.child.stdin?.on('error', () => {}); // Early plugin exit is reported by execFile.
-    execution.child.stdin?.end(JSON.stringify({ records }));
+    execution.child.stdin?.end(options.input);
   }
   let stdout: string;
   try {
@@ -465,16 +508,5 @@ export async function reportBackConfiguredSource(
     // execFile's message also contains the full command, including the URL and note.
     throw new Error(failure.stderr?.trim() || `回填插件执行失败（${failure.code ?? 'unknown'}）。请核对原表。`, { cause: error });
   }
-  if (records) {
-    let ids: unknown;
-    try { ids = JSON.parse(stdout).recordIds; } catch { /* An old or interrupted plugin may not produce a receipt. */ }
-    const confirmed = new Set(Array.isArray(ids) ? ids : []);
-    const missing = records.filter(row => !confirmed.has(row.recordId));
-    if (missing.length) throw new Error('批量回填缺少回执，请先核对记录 ' + missing.map(row => row.recordId).join(', '));
-    return { source: matched, compactText: `OK: 已回填 ${records.length} 条记录 (${records.map(row => row.recordId).join(', ')})` };
-  }
-  return {
-    source: matched,
-    compactText: stdout.trim() || `OK: reported back ${input.recordId} on ${matched.alias}`,
-  };
+  return verify(stdout);
 }

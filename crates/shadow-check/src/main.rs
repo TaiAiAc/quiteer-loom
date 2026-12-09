@@ -102,6 +102,7 @@ Usage:
   shadow-check history [list|export|export-file [path]|preview <id>|restore <id> [--token <token>] --yes|remove <id> --yes] [--project <dir>] [--search <text>]
   shadow-check feishu [install|uninstall --yes|login|status|logout|list|create|update|delete|pull] [options]
   shadow-check feishu-tasks [list|show|claim|report|settings] [options] --json
+  shadow-check plugin [list|doctor|enable|disable|config|cache|status|logs|restart|recover] [options] --json
   shadow-check plugins [--project <dir>]
   shadow-check telemetry [--project <dir>] [--json]
 
@@ -137,6 +138,7 @@ Subcommands (designed for AI Coding Agents — ultra-compact plain-text output):
   history   Inspect, export or restore recorded operations
   feishu    Manage the Feishu integration
   feishu-tasks  Query and report Feishu Task v2 tasks
+  plugin        Manage the workspace plugin market
   plugins   List plugins
   telemetry Inspect daemon activity
   version   Print the installed CLI version";
@@ -860,6 +862,18 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if env::args().nth(1).as_deref() == Some("plugin") {
+        let args: Vec<String> = env::args().skip(2).collect();
+        return match admin_ops::run_plugin(&args) {
+            Ok(status) => ExitCode::from(status),
+            Err(message) => {
+                println!("{}", serde_json::json!({
+                    "ok": false, "code": "PLUGIN_RUNTIME_UNAVAILABLE", "message": message, "incomplete": true
+                }));
+                ExitCode::FAILURE
+            }
+        };
+    }
     if env::args().nth(1).as_deref() == Some("feishu-tasks") {
         let args: Vec<String> = env::args().skip(2).collect();
         return match admin_ops::run_feishu_tasks(&args) {

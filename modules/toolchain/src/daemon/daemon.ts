@@ -15,13 +15,15 @@ import type {
 import { ensureShadowOxlintConfig } from '../config/oxlint-migrator.js';
 import { generateShadowTsconfig } from '../config/tsconfig-generator.js';
 import { inspectProjectContext } from '../context/project-context.js';
-import { feishuTaskMethods, type FeishuTaskOperation } from '@shadow/protocol';
+import { feishuTaskMethods, PluginError, type FeishuTaskOperation, type FeishuTaskResult } from '@shadow/protocol';
 import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
 import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
 import { FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
+import { FEISHU_PLUGIN_ID, feishuEntry, PluginMarket, pluginFailure } from '../plugins/market.js';
+import { runPluginProcess } from '../plugins/process.js';
 import { TelemetryTracker } from '../telemetry/tracker.js';
 import { analyzeFileImpact } from '../tools/file-impact.js';
 import { checkIpcBridge } from '../tools/ipc-bridge.js';
@@ -119,6 +121,7 @@ export class ShadowToolchainDaemon {
   private unlock?: () => Promise<void>;
   private readonly options: DaemonOptions;
   private readonly ipcServer: IpcServer;
+  private pluginMarket?: PluginMarket;
   private readonly oxlintEngine: OxlintEngine;
   private typecheckConfigError?: string;
   private typecheckEngine: TypecheckEngine | null = null;
@@ -128,6 +131,10 @@ export class ShadowToolchainDaemon {
   private configReloadTimer: NodeJS.Timeout | null = null;
   private startedAt = 0;
   private running = false;
+
+  private get market(): PluginMarket {
+    return this.pluginMarket ??= new PluginMarket(this.workspace);
+  }
 
   constructor(options: DaemonOptions) {
     this.options = options;
@@ -208,6 +215,7 @@ export class ShadowToolchainDaemon {
       this.watcherClose = null;
     }
 
+    this.pluginMarket?.runtime.abortActive();
     await closeDocumentLogins(this.workspace);
     this.oxlintEngine.stop();
     this.typecheckEngine?.stop();
@@ -266,6 +274,14 @@ export class ShadowToolchainDaemon {
 
   private registerIpcHandlers(): void {
     this.ipcServer.register('health', () => this.getHealth());
+    this.ipcServer.register('plugin_command', async (raw) => {
+      try {
+        return await this.market.command(raw);
+      } catch (error) {
+        return pluginFailure(error);
+      }
+    });
+    this.ipcServer.register('feishu_table_command', (raw) => this.market.feishuTable(raw));
 
     const getDiagnostics = async (rawParams: unknown) => {
       const t0 = Date.now();
@@ -385,15 +401,45 @@ export class ShadowToolchainDaemon {
 
     for (const [operation, method] of Object.entries(feishuTaskMethods)) {
       this.ipcServer.register(method, async raw => {
-        const { runFeishuTask, requireCleanFeishuCheck } = await import('../tools/feishu-tasks.js');
+        const { runFeishuTask, requireCleanFeishuCheck, FeishuTaskApi, feishuTaskFailure } = await import('../tools/feishu-tasks.js');
         const caller = (raw as { caller?: AgentCaller } | undefined)?.caller;
-        return runFeishuTask(operation as FeishuTaskOperation, raw, {
-          projectRoot: this.workspace.paths.projectRoot, caller,
-          requireCleanCheck: () => requireCleanFeishuCheck(
-            () => triggerLint({ caller }),
-            lintFailure => getDiagnostics({ fresh: true, freshTimeoutMs: 12_000, lintFailure, caller, maxItems: 10 }),
-          ),
-        });
+        let result: FeishuTaskResult | undefined;
+        try {
+          return await this.market.runtime.execute(FEISHU_PLUGIN_ID, method, caller ?? 'cli', async ctx => {
+            let transportFailure: unknown;
+            const api = new FeishuTaskApi(async (httpMethod, route, options) => {
+              ctx.signal.throwIfAborted();
+              let stdout: string;
+              try {
+                stdout = await runPluginProcess(feishuEntry, ['task-request'], ctx, {
+                  input: JSON.stringify({ method: httpMethod, route, options }),
+                });
+              } catch (error) {
+                transportFailure = error;
+                throw error;
+              }
+              const reply = JSON.parse(stdout);
+              if (!reply.ok) throw Object.assign(new Error(reply.error.message), reply.error);
+              return reply.data;
+            });
+            result = await runFeishuTask(operation as FeishuTaskOperation, raw, {
+              projectRoot: this.workspace.paths.projectRoot, caller, openApi: async () => api, signal: ctx.signal,
+              requireCleanCheck: () => requireCleanFeishuCheck(
+                () => triggerLint({ caller }),
+                lintFailure => getDiagnostics({ fresh: true, freshTimeoutMs: 12_000, lintFailure, caller, maxItems: 10 }),
+              ),
+            });
+            if (transportFailure) throw transportFailure;
+            if (!result.ok && !['FEISHU_TASK_INVALID_INPUT', 'FEISHU_TASK_DIAGNOSTICS_FAILED',
+              'FEISHU_TASK_COMPLETION_DISABLED'].includes(result.error.code)) {
+              throw new PluginError('PLUGIN_CALL_FAILED', 'Feishu task operation failed.');
+            }
+            return result;
+          }, { timeoutMs: 65_000 });
+        } catch (error) {
+          if (result && error instanceof PluginError && error.code === 'PLUGIN_CALL_FAILED') return result;
+          return feishuTaskFailure(error, error instanceof PluginError ? error.code : undefined);
+        }
       });
     }
 
@@ -555,7 +601,7 @@ export class ShadowToolchainDaemon {
 
     const readLive = async (params: { query: string; question?: string; caller?: AgentCaller; feishuOnly?: boolean; taskLookup?: boolean; refresh?: boolean }) => {
       const start = Date.now();
-      const result = await pullConfiguredSource(this.workspace, params.query, params.question, { feishuOnly: params.feishuOnly, taskLookup: params.taskLookup }, params.refresh === true);
+      const result = await pullConfiguredSource(this.workspace, params.query, params.question, { feishuOnly: params.feishuOnly, taskLookup: params.taskLookup }, params.refresh === true, this.market.runtime);
       const summary = this.store.summarize();
       this.telemetry.record({ caller: params.caller ?? 'unknown', tool: 'pull_source', durationMs: Date.now() - start,
         errorCount: summary.errorCount, warningCount: summary.warningCount, note: result.source.alias,
@@ -583,7 +629,7 @@ export class ShadowToolchainDaemon {
       const params = (rawParams ?? {}) as { query?: string; question?: string; caller?: AgentCaller; refresh?: boolean };
       if (!params.query) throw new Error('Missing required param: query (source alias or keyword)');
       if (params.caller !== 'desktop') return readLive({ ...params, query: params.query });
-      const res = await pullConfiguredSource(this.workspace, params.query, params.question, undefined, params.refresh === true);
+      const res = await pullConfiguredSource(this.workspace, params.query, params.question, undefined, params.refresh === true, this.market.runtime);
       return res;
     });
 
@@ -591,7 +637,7 @@ export class ShadowToolchainDaemon {
       const t0 = Date.now();
       const params = reportBackParams.parse(rawParams);
       const { caller } = rawParams as { caller?: AgentCaller };
-      const res = await reportBackConfiguredSource(this.workspace, params);
+      const res = await reportBackConfiguredSource(this.workspace, params, this.market.runtime);
       if (caller !== 'desktop') {
         const summary = this.store.summarize();
         this.telemetry.record({

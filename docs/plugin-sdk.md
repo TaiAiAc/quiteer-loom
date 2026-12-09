@@ -1,5 +1,7 @@
 # Quiteer Loom 外部业务插件接入规范（Plugin SDK v0.1）
 
+插件市场使用 [Loom 插件市场协议 v1](./plugin-market.md)。本页描述既有来源插件和任务包的兼容契约。
+
 Quiteer Loom 核心保持**零业务耦合、零预置第三方厂商**。你可以将飞书 Bug 表、MasterGo 设计图、蓝湖原型等数据源做成独立外部插件，放入 `~/.config/quiteer-loom/plugins/<plugin-id>/` 即可被桌面端自动发现。
 
 ## 1. 插件目录结构

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import type { IpcMethod, IpcRequest, IpcResponse } from '@shadow/protocol';
+import { PluginError } from '@shadow/protocol';
 import { asHistoryCaller } from '../../runtime/operation-history.mjs';
 
 export type IpcHandler = (params: unknown) => Promise<unknown> | unknown;
@@ -119,7 +120,7 @@ export class IpcServer {
       this.writeResponse(socket, {
         id: req.id,
         ok: false,
-        error: {
+        error: err instanceof PluginError ? err.failure() : {
           code: 'INTERNAL_ERROR',
           message: err instanceof Error ? err.message : String(err),
         },
