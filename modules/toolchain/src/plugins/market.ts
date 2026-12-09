@@ -13,6 +13,7 @@ import { LocalPluginStorage } from './storage.js';
 export const FEISHU_PLUGIN_ID = 'quiteer-plugin-feishu-tables';
 const FEISHU_MANIFEST = new URL('../../../plugins/feishu-tables/plugin.json', import.meta.url);
 export const feishuEntry = fileURLToPath(new URL('./src/cli.mjs', FEISHU_MANIFEST));
+const CONTEXT7_MANIFEST = new URL('../../../plugins/context7/plugin.json', import.meta.url);
 
 function readManifest(file: string): unknown {
   const stat = fs.lstatSync(file);
@@ -29,10 +30,12 @@ function projectStacks(root: string): Set<string> {
     const children = fs.readdirSync(entry.dir, { withFileTypes: true });
     const files = new Set(children.filter((child) => child.isFile()).map((child) => child.name));
     if (files.has('Cargo.toml')) stacks.add('rust');
+    if (files.has('pubspec.yaml')) stacks.add('dart');
     if (files.has('pubspec.yaml') && /^\s+sdk:\s+flutter\s*$/m.test(fs.readFileSync(path.join(entry.dir, 'pubspec.yaml'), 'utf8'))) {
       stacks.add('flutter');
     }
     if (files.has('package.json')) {
+      stacks.add('node');
       try {
         const pkg = JSON.parse(fs.readFileSync(path.join(entry.dir, 'package.json'), 'utf8'));
         const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies };
@@ -93,11 +96,24 @@ export class PluginMarket {
       this.invalid.add(FEISHU_PLUGIN_ID);
     }
 
+    try {
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(CONTEXT7_MANIFEST)));
+      if (manifest.id !== 'context7') throw new Error('Built-in plugin ID mismatch.');
+      const entry = fileURLToPath(new URL('./src/cli.mjs', CONTEXT7_MANIFEST));
+      this.runtime.register(manifest, {
+        doctor: async ctx => JSON.parse(await runPluginProcess(entry, ['doctor-checks'], ctx, {
+          env: { CONTEXT7_API_KEY: String(ctx.config.CONTEXT7_API_KEY || process.env.CONTEXT7_API_KEY || '') },
+        })),
+      });
+    } catch {
+      this.invalid.add('context7');
+    }
+
     const catalog = path.join(configRoot, 'plugins');
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const folder of fs.readdirSync(catalog, { withFileTypes: true })) {
       const id = folder.name;
-      if (!folder.isDirectory() || !isPluginId(id) || id === FEISHU_PLUGIN_ID) continue;
+      if (!folder.isDirectory() || !isPluginId(id) || id === FEISHU_PLUGIN_ID || id === 'context7') continue;
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
       try {
