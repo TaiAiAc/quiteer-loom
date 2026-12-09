@@ -1,0 +1,21 @@
+{
+  "manifestVersion": 1,
+  "id": "graphify",
+  "name": "Graphify",
+  "version": "0.1.0",
+  "description": "用本地 AST 和 Leiden 聚类构建代码知识图谱。",
+  "category": "code-intel",
+  "tags": ["ast", "graph", "tree-sitter"],
+  "recommendedForStacks": ["rust", "vue", "electron", "tauri", "flutter", "typescript", "javascript", "python", "go", "java", "c", "cpp"],
+  "runtimeMode": "external-cli",
+  "uiSurface": "drawer",
+  "configSchema": [],
+  "capabilities": [
+    { "kind": "cli", "name": "graphify doctor" },
+    { "kind": "cli", "name": "graphify build" },
+    { "kind": "cli", "name": "graphify query" },
+    { "kind": "cli", "name": "graphify god-nodes" },
+    { "kind": "cli", "name": "graphify status" },
+    { "kind": "cli", "name": "graphify cache clear" }
+  ]
+}

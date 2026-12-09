@@ -1,0 +1,8 @@
+{
+  "name": "@shadow/plugin-graphify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "loom-graphify": "./src/cli.mjs" },
+  "scripts": { "test": "tsx --test test/*.test.ts" }
+}
