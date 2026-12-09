@@ -56,7 +56,7 @@ const groups: Record<string, string[]> = {
   diagnostics: ['get_diagnostics', 'get_telemetry'], 'repo-map': ['get_repo_map', 'read_code_skeleton'],
   'ipc-impact': ['get_file_impact', 'check_ipc_bridge'], snapshots: ['create_snapshot'],
   todos: ['list_todos', 'add_todo', 'update_todo', 'delete_todo', 'update_todo_status'],
-  plugins: ['list_sources', 'pull_source', 'report_back_source', 'get_task_packet', 'manage_task_version', 'summarize_feishu_table', ...Object.values(feishuTaskMethods)],
+  plugins: ['dbhub_schema', 'list_sources', 'pull_source', 'report_back_source', 'get_task_packet', 'manage_task_version', 'summarize_feishu_table', ...Object.values(feishuTaskMethods)],
 };
 function disabledNames() {
   return new Set((readHarnessState().disabled || []).flatMap(group => groups[group] || []));

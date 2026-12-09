@@ -145,6 +145,7 @@ type ById = { id: string };
 /** Pass projectRoot alongside args to the Tauri command named by each key. */
 export interface PluginCommands {
   plugin_list: PluginCommand<Record<never, never>, readonly PluginListItem[]>;
+  plugin_schema: PluginCommand<ById & { objectType?: string; pattern?: string }, { results: Record<string, string>[]; truncated: boolean }>;
   plugin_doctor: PluginCommand<ById, PluginDoctorResult>;
   plugin_enable: PluginCommand<ById, PluginRuntimeState>;
   plugin_disable: PluginCommand<ById, PluginRuntimeState>;

@@ -10,6 +10,13 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { runPluginProcess } from './process.js';
 import { LocalPluginStorage } from './storage.js';
 
+const DBHUB_ID = 'dbhub';
+const DBHUB_MANIFEST = new URL('../../../plugins/dbhub/plugin.json', import.meta.url);
+const DBHUB_BRIDGE = new URL('./src/bridge.mjs', DBHUB_MANIFEST);
+const DBHUB_CONFIG = new URL('./src/config.mjs', DBHUB_MANIFEST);
+const DBHUB_RECOMMEND = new URL('./src/recommend.mjs', DBHUB_MANIFEST);
+const databaseObjectTypes = new Set(['schema', 'table', 'view', 'column', 'procedure', 'function', 'index']);
+
 export const FEISHU_PLUGIN_ID = 'quiteer-plugin-feishu-tables';
 const FEISHU_MANIFEST = new URL('../../../plugins/feishu-tables/plugin.json', import.meta.url);
 export const feishuEntry = fileURLToPath(new URL('./src/cli.mjs', FEISHU_MANIFEST));
@@ -23,7 +30,15 @@ function readManifest(file: string): unknown {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-function projectStacks(root: string): Set<string> {
+async function loadPluginModule<T>(entry: URL): Promise<T> {
+  try {
+    return await import(entry.href) as T;
+  } catch {
+    throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Plugin runtime adapter could not be loaded.');
+  }
+}
+
+function projectStacks(root: string, detectDbhubStacks?: typeof import('../../../plugins/dbhub/src/recommend.mjs')['detectDbhubStacks']): Set<string> {
   const stacks = new Set<string>();
   const pending = [{ dir: root, depth: 0 }];
   for (let entry = pending.pop(); entry; entry = pending.pop()) {
@@ -34,11 +49,13 @@ function projectStacks(root: string): Set<string> {
     if (files.has('pubspec.yaml') && /^\s+sdk:\s+flutter\s*$/m.test(fs.readFileSync(path.join(entry.dir, 'pubspec.yaml'), 'utf8'))) {
       stacks.add('flutter');
     }
+    let dependencies: Record<string, unknown> | undefined;
     if (files.has('package.json')) {
       stacks.add('node');
       try {
         const pkg = JSON.parse(fs.readFileSync(path.join(entry.dir, 'package.json'), 'utf8'));
         const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies };
+        dependencies = deps;
         if (deps.vue || deps.nuxt) stacks.add('vue');
         if (deps.electron || deps['electron-vite']) stacks.add('electron');
         if (deps.pg || deps.postgres) stacks.add('postgres');
@@ -47,6 +64,7 @@ function projectStacks(root: string): Set<string> {
         if (!(error instanceof SyntaxError)) throw error;
       }
     }
+    detectDbhubStacks?.(stacks, entry.dir, files, dependencies);
     if (entry.depth >= 3) continue;
     for (const child of children) {
       if (!child.isDirectory() || child.name.startsWith('.') ||
@@ -78,6 +96,7 @@ export class PluginMarket {
       workspace.paths.projectRoot,
       path.join(workspace.paths.rootDir, 'plugins'),
       path.join(configRoot, 'plugin-settings', workspace.paths.projectHash),
+      new Map([[DBHUB_ID, path.join(configRoot, 'secrets', workspace.paths.projectHash)]]),
     ), { timeoutMs: 300_000 });
 
     try {
@@ -109,11 +128,23 @@ export class PluginMarket {
       this.invalid.add('context7');
     }
 
+    try {
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(DBHUB_MANIFEST)));
+      if (manifest.id !== DBHUB_ID || !manifest.configSchema?.some(field => field.key === 'dsn' && field.secret)) {
+        throw new Error('Invalid DBHub secret configuration.');
+      }
+      this.runtime.register(manifest, {
+        doctor: async ctx => (await loadPluginModule<typeof import('../../../plugins/dbhub/src/bridge.mjs')>(DBHUB_BRIDGE)).doctor(ctx),
+      });
+    } catch {
+      this.invalid.add(DBHUB_ID);
+    }
+
     const catalog = path.join(configRoot, 'plugins');
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const folder of fs.readdirSync(catalog, { withFileTypes: true })) {
       const id = folder.name;
-      if (!folder.isDirectory() || !isPluginId(id) || id === FEISHU_PLUGIN_ID || id === 'context7') continue;
+      if (!folder.isDirectory() || !isPluginId(id) || [FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify'].includes(id)) continue;
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
       try {
@@ -138,21 +169,46 @@ export class PluginMarket {
   async command(raw: unknown): Promise<PluginCommandResult<PluginCommandName>> {
     try {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) badRequest();
-      const { command, id, key, value, textValue, tail } = raw as Record<string, unknown>;
-      const listed = await import(new URL('../../../plugins/graphify/src/market.mjs', import.meta.url).href).then(module => module.connectGraphify(this.runtime, this.workspace.paths.projectRoot, command, id, projectStacks, runPluginProcess)).catch(() => undefined); if (command === 'plugin_list') return { ok: true, result: listed ?? this.runtime.list(projectStacks(this.workspace.paths.projectRoot)) };
+      const { command, id, key, value, textValue, tail, objectType, pattern, caller } = raw as Record<string, unknown>;
+      const recommend = command === 'plugin_list' && this.runtime.has(DBHUB_ID) && fs.existsSync(DBHUB_RECOMMEND)
+        ? (await loadPluginModule<typeof import('../../../plugins/dbhub/src/recommend.mjs')>(DBHUB_RECOMMEND)).detectDbhubStacks
+        : undefined;
+      const stacksFor = (root: string) => projectStacks(root, recommend);
+      const graphify = await import(new URL('../../../plugins/graphify/src/market.mjs', import.meta.url).href)
+        .then(module => module.connectGraphify(this.runtime, this.workspace.paths.projectRoot, command, id, stacksFor, runPluginProcess))
+        .catch(() => undefined);
+      if (command === 'plugin_list') return { ok: true, result: graphify ?? this.runtime.list(stacksFor(this.workspace.paths.projectRoot)) };
       if (command === 'plugin_status') return { ok: true, result: this.runtime.status() };
       if (!isPluginId(id)) badRequest();
       if (this.invalid.has(id)) throw new PluginError('INVALID_PLUGIN_MANIFEST', 'Plugin manifest could not be loaded.');
       switch (command) {
+        case 'plugin_schema': {
+          if (id !== DBHUB_ID || (objectType !== undefined && (typeof objectType !== 'string' || !databaseObjectTypes.has(objectType)))
+            || (pattern !== undefined && (typeof pattern !== 'string' || pattern.length > 128))) badRequest();
+          const { probeSchema } = await loadPluginModule<typeof import('../../../plugins/dbhub/src/bridge.mjs')>(DBHUB_BRIDGE);
+          const result = await this.runtime.execute(id, 'dbhub_schema', caller === 'mcp' ? 'mcp' : 'cli',
+            ctx => probeSchema(ctx, { objectType, pattern }));
+          return { ok: true, result };
+        }
         case 'plugin_doctor': return { ok: true, result: await this.runtime.doctor(id) };
         case 'plugin_enable':
           if (this.descriptorsOnly.has(id)) throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Plugin runtime adapter is unavailable.');
           return { ok: true, result: this.runtime.enable(id, true) };
         case 'plugin_disable': return { ok: true, result: this.runtime.enable(id, false) };
         case 'plugin_config_get': return { ok: true, result: this.runtime.configGet(id) };
-        case 'plugin_config_set':
+        case 'plugin_config_set': {
           if (typeof key !== 'string') badRequest();
+          if (id === DBHUB_ID) {
+            const { parseDsn, validDbType, validTimeout } =
+              await loadPluginModule<typeof import('../../../plugins/dbhub/src/config.mjs')>(DBHUB_CONFIG);
+            if ((key === 'dsn' && !parseDsn(value)) ||
+              (key === 'dbType' && !validDbType(value)) ||
+              (key === 'queryTimeoutMs' && !validTimeout(textValue === true && typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value))) {
+              throw new PluginError('PLUGIN_CONFIG_INVALID', 'Invalid DBHub configuration value.');
+            }
+          }
           return { ok: true, result: this.runtime.configSet(id, key, value, textValue === true) };
+        }
         case 'plugin_cache_clear': return { ok: true, result: this.runtime.clearCache(id) };
         case 'plugin_logs':
           if (tail !== undefined && typeof tail !== 'number') badRequest();

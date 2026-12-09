@@ -143,6 +143,17 @@ export function createShadowMcpServer(
   }, { instructions: liveSourceRule });
 
   if (isEnabled('plugins')) {
+    server.tool('dbhub_schema', 'Inspect database object names through the DBHub read-only Schema probe.', {
+      objectType: z.enum(['schema', 'table', 'view', 'column', 'procedure', 'function', 'index']).optional(),
+      pattern: z.string().max(128).optional().describe('SQL LIKE pattern for matching object names'),
+    }, async (input) => {
+      const result = await client.call<{ ok: boolean }>('plugin_command', {
+        command: 'plugin_schema', id: 'dbhub', caller: 'mcp', ...input,
+      }, 310_000).catch(() => ({
+        ok: false, code: 'PLUGIN_RUNTIME_UNAVAILABLE', message: 'Workspace daemon is unavailable.', incomplete: true,
+      }));
+      return { isError: !result.ok, content: [{ type: 'text', text: JSON.stringify(result) }] };
+    });
     const callTask = (method: FeishuTaskMethod) => async (input: object) => {
       let result: FeishuTaskResult;
       try {

@@ -8,6 +8,7 @@ import { pluginFailure } from '../plugins/market.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 const aliases = new Map<string, PluginCommandName>([
+  ['schema', 'plugin_schema'],
   ['list', 'plugin_list'], ['doctor', 'plugin_doctor'],
   ['enable', 'plugin_enable'], ['disable', 'plugin_disable'],
   ['config get', 'plugin_config_get'], ['config set', 'plugin_config_set'],
@@ -20,7 +21,7 @@ export function parsePluginArgs(argv: string[]) {
   const action = args.shift();
   const command = aliases.get(action === 'config' || action === 'cache' ? action + ' ' + args.shift() : action ?? '');
   const invalid = () => new PluginError('INVALID_PLUGIN_REQUEST',
-    'Usage: loom plugin list|doctor|enable|disable|config get|config set|cache clear|status|logs|restart|recover [id] [--project dir] --json');
+    'Usage: loom plugin list|schema|doctor|enable|disable|config get|config set|cache clear|status|logs|restart|recover [id] [--project dir] --json');
   if (!command) throw invalid();
   const id = command === 'plugin_list' || command === 'plugin_status' ? undefined : args.shift();
   if (id?.startsWith('-') || (id === undefined && command !== 'plugin_list' && command !== 'plugin_status')) throw invalid();
@@ -30,23 +31,33 @@ export function parsePluginArgs(argv: string[]) {
   if (command === 'plugin_config_set') {
     allowed.add('--key');
     allowed.add('--value');
+    allowed.add('--stdin');
+  }
+  if (command === 'plugin_schema') {
+    allowed.add('--object-type');
+    allowed.add('--pattern');
   }
   if (command === 'plugin_logs') allowed.add('--tail');
   while (args.length) {
     const flag = args.shift()!;
     if (!allowed.has(flag) || flags.has(flag)) throw invalid();
-    const value = flag === '--json' ? '' : args.shift();
-    if (value === undefined || (flag !== '--value' && flag !== '--json' && (!value || value.startsWith('--')))) throw invalid();
+    const value = (flag === '--json' || flag === '--stdin') ? '' : args.shift();
+    if (value === undefined || (flag !== '--value' && flag !== '--json' && flag !== '--stdin' && (!value || value.startsWith('--')))) throw invalid();
     flags.set(flag, value);
   }
   const key = flags.get('--key');
   const value = flags.get('--value');
-  if (command === 'plugin_config_set' && (!key || value === undefined)) throw invalid();
+  const fromStdin = flags.has('--stdin');
+  const dbhubSecret = id === 'dbhub' && key === 'dsn';
+  if (command === 'plugin_config_set' && (!key ||
+    (dbhubSecret ? !fromStdin || value !== undefined : fromStdin || value === undefined))) throw invalid();
   const tail = flags.get('--tail');
   if (tail !== undefined && !/^\d+$/.test(tail)) throw invalid();
   return {
     projectRoot: flags.get('--project') ?? process.cwd(),
-    params: { command, id, key, value, textValue: value !== undefined, tail: tail === undefined ? undefined : Number(tail) },
+    fromStdin,
+    params: { command, id, key, value, textValue: value !== undefined, tail: tail === undefined ? undefined : Number(tail),
+      objectType: flags.get('--object-type'), pattern: flags.get('--pattern') },
   };
 }
 
@@ -70,9 +81,18 @@ export async function connectPluginDaemon(workspace: ShadowWorkspace): Promise<I
 export async function pluginCli(argv: string[]): Promise<number> {
   let result: PluginCommandResult<PluginCommandName>;
   try {
-    const { projectRoot, params } = parsePluginArgs(argv);
+    const { projectRoot, params, fromStdin } = parsePluginArgs(argv);
     if (!fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
       throw new PluginError('INVALID_PLUGIN_REQUEST', 'Project directory does not exist.');
+    }
+    if (fromStdin) {
+      let input = '';
+      process.stdin.setEncoding('utf8');
+      for await (const chunk of process.stdin) {
+        input += chunk;
+        if (input.length > 16_386) throw new PluginError('PLUGIN_CONFIG_INVALID', 'DBHub DSN exceeds the input limit.');
+      }
+      params.value = input.replace(/\r?\n$/, '');
     }
     const client = await connectPluginDaemon(new ShadowWorkspace(projectRoot));
     result = await client.call('plugin_command', params, 310_000);

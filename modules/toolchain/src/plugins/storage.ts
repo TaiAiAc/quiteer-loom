@@ -31,6 +31,7 @@ export class LocalPluginStorage implements PluginStorage {
     private readonly projectRoot: string,
     private readonly cacheRoot: string,
     private readonly settingsRoot: string,
+    private readonly privateSettings: ReadonlyMap<string, string> = new Map(),
   ) {}
 
   private directory(dir: string, create = false): string {
@@ -54,7 +55,7 @@ export class LocalPluginStorage implements PluginStorage {
 
   private settingsFile(id: string, create = false): string {
     if (!isPluginId(id)) unsafe();
-    const file = path.join(this.directory(this.settingsRoot, create), id + '.json');
+    const file = path.join(this.directory(this.privateSettings.get(id) ?? this.settingsRoot, create), id + '.json');
     const info = stat(file);
     if (info && (!info.isFile() || info.nlink !== 1)) unsafe();
     return file;
