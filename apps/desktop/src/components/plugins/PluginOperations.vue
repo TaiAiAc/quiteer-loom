@@ -41,7 +41,6 @@ const rows = computed(() => {
       .map(plugin => ({ plugin, state: runtimeStates[state], status: state, action: runtimeAction(plugin) })),
   );
 });
-const latestCall = computed(() => props.snapshot.calls[0]);
 const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 function formatTime(timestamp: string) {
   const date = new Date(timestamp);
@@ -53,24 +52,10 @@ function duration(ms: number | null) {
 </script>
 
 <template>
-  <div class="marketplace-operations-status">
-    <div v-if="snapshot.isolationProtected !== undefined" class="marketplace-isolation"
-      :data-protected="snapshot.isolationProtected">
-      <SIcon :icon="pluginIcon(snapshot.isolationProtected ? 'lucide:shield-check' : 'lucide:triangle-alert')" aria-hidden="true" />
-      <strong>{{ snapshot.isolationProtected ? '核心内核隔离保护中' : '核心内核隔离状态待确认' }}</strong>
-      <small v-if="snapshot.isolationProtected">单插件异常自动熔断</small>
-    </div>
-    <div class="marketplace-latest-call">
-      <span>最近调用</span>
-      <template v-if="latestCall">
-        <time :datetime="latestCall.timestamp">{{ formatTime(latestCall.timestamp) }}</time>
-        <code :title="latestCall.tool">{{ latestCall.tool }}</code>
-        <STag size="sm" :color="latestCall.status === 'success' ? 'success' : 'destructive'" variant="soft">
-          {{ latestCall.status === 'success' ? '成功' : latestCall.status === 'blocked' ? '已拦截' : '失败' }}
-        </STag>
-      </template>
-      <small v-else>暂无记录</small>
-    </div>
+  <div class="marketplace-isolation" :data-protected="snapshot.isolationProtected === true">
+    <SIcon :icon="pluginIcon(snapshot.isolationProtected ? 'lucide:shield-check' : 'lucide:triangle-alert')" aria-hidden="true" />
+    <strong>{{ snapshot.isolationProtected ? '核心内核隔离保护中' : '核心内核隔离状态待确认' }}</strong>
+    <small v-if="snapshot.isolationProtected">单插件异常自动熔断，不影响主程序与其他插件</small>
   </div>
 
   <div class="marketplace-kpis">

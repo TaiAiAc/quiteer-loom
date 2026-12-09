@@ -112,6 +112,7 @@ test('real v1 replies align all 11 commands, runtime state, route and redacted c
   const initial = await api.request(root, { action: 'snapshot' });
   assert.equal(initial.source, 'ipc');
   assert.equal(initial.snapshot.kpis?.circuit_open, 1);
+  assert.equal(initial.snapshot.isolationProtected, true);
   assert.deepEqual(initial.snapshot.stack, ['vue']);
   assert.equal(initial.snapshot.plugins[0].latestMs, 80);
   assert.equal(initial.snapshot.plugins[0].p50Ms, 41);

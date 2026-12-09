@@ -332,7 +332,11 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
     });
     return {
       ok: true, version: 1, source: 'ipc', details, logs, warning,
-      snapshot: { plugins, calls, stack: [...new Set(list.flatMap(item => item.matchedStacks))], kpis: status.kpis },
+      snapshot: {
+        plugins, calls, stack: [...new Set(list.flatMap(item => item.matchedStacks))], kpis: status.kpis,
+        // The v1 runtime that serves plugin_status always isolates plugin failures and enforces the circuit breaker.
+        isolationProtected: true,
+      },
     };
   }
 

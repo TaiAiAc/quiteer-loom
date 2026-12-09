@@ -168,7 +168,15 @@ export function createMarketplaceMock(): MarketplaceMockTransport {
         break;
       case 'doctor':
         if (entry.id === 'dbhub' && !details.config.connection) {
-          entry.doctor = [{ id: 'mcp', label: '数据库连接', status: 'missing', message: '配置只读连接后重新体检。' }];
+          const runtimePath = `C:/fixtures/quiteer-loom/.cache/shadow-toolchain/${'b7cd7288'.repeat(8)}/plugins/dbhub/runtime`;
+          entry.doctor = [
+            {
+              id: 'dbhub', label: '@bytebase/dbhub', status: 'missing',
+              message: `请将 DBHub 安装到当前插件的运行目录：${runtimePath}`,
+              installCommand: `npm --prefix '${runtimePath}' install --no-save --package-lock=false @bytebase/dbhub@2.1.0`,
+            },
+            { id: 'mcp', label: '数据库连接', status: 'missing', message: '配置只读连接后重新体检。' },
+          ];
         }
         log = '环境体检已完成。';
         break;

@@ -62,9 +62,33 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
       ['postgres', 'mysql', 'sqlite', 'sqlserver']);
     assert.equal(await databaseDrawer.getByRole('switch', { name: '只读模式' }).getAttribute('aria-checked'), 'true');
     const saveDatabase = databaseDrawer.getByRole('button', { name: '保存配置' });
+    const command = databaseDrawer.getByText(/^npm --prefix /);
+    const copyCommand = databaseDrawer.getByRole('button', { name: '复制命令' });
+    const drawerContent = databaseDrawer.locator('.marketplace-drawer-content');
+    await databaseDrawer.getByRole('button', { name: '重新体检' }).waitFor();
+    await page.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running'
+      && animation.effect?.target?.matches('.marketplace-drawer')));
+    assert.equal(Math.round((await databaseDrawer.boundingBox()).width), 520);
+    assert.equal(await drawerContent.evaluate(el => el.scrollWidth - el.clientWidth), 0, 'drawer content overflows horizontally');
+    const { x, width } = await drawerContent.boundingBox();
+    for (const control of [
+      databaseDrawer.getByRole('button', { name: '重新体检' }),
+      saveDatabase,
+      databaseDrawer.getByRole('button', { name: '显示只读连接字符串' }),
+      databaseDrawer.getByRole('switch', { name: '只读模式' }),
+      copyCommand,
+      databaseDrawer.getByRole('button', { name: '复制路径' }),
+    ]) {
+      const bounds = await control.boundingBox();
+      assert.ok(bounds && bounds.x >= x && bounds.x + bounds.width <= x + width + 1,
+        `drawer control outside the content bounds: ${await control.getAttribute('aria-label') ?? await control.textContent()}`);
+    }
+    await copyCommand.click();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await command.textContent());
     assert.equal(await saveDatabase.isDisabled(), true);
     await databaseType.selectOption('sqlite');
     assert.equal(await saveDatabase.isEnabled(), true);
+    await capture('drawer-overflow');
     await page.keyboard.press('Escape');
     await databaseDrawer.waitFor({ state: 'hidden' });
     await categories.getByRole('button', { name: /全部/ }).click();
@@ -74,6 +98,9 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
       badges => badges.map(badge => badge.dataset.status),
     ), ['circuit-open', 'degraded', 'running', 'running', 'idle', 'disabled', 'disabled', 'disabled']);
     await center.getByText('核心内核隔离保护中', { exact: true }).waitFor();
+    await center.getByText('单插件异常自动熔断，不影响主程序与其他插件', { exact: true }).waitFor();
+    assert.equal(await center.getByText('最近调用', { exact: true }).count(), 0);
+    await center.getByRole('heading', { name: '最近 AI 工具调用流' }).waitFor();
     await capture('operations');
     await center.getByText('插件市场', { exact: true }).click();
     await center.getByRole('button', { name: '快速启用 Vue 语言工具' }).click();
