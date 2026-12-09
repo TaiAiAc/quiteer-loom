@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   isPluginId, parseLoomPluginManifest, PluginDoctorError, PluginError, PluginRuntimeManager,
 } from '@shadow/protocol';
-import type { PluginCommandName, PluginCommandResult, PluginRuntimeContext } from '@shadow/protocol';
+import type { PluginCommandName, PluginCommandResult, PluginDoctorCheck, PluginRuntimeContext } from '@shadow/protocol';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { runPluginProcess } from './process.js';
 import { LocalPluginStorage } from './storage.js';
@@ -54,6 +54,9 @@ function projectStacks(root: string, detectDbhubStacks?: typeof import('../../..
         dependencies = deps;
         if (deps.vue || deps.nuxt) stacks.add('vue');
         if (deps.electron || deps['electron-vite']) stacks.add('electron');
+        if (deps.react) stacks.add('react');
+        if (deps.vite) stacks.add('vite');
+        if (deps.playwright || deps['playwright-core'] || deps['@playwright/test'] || deps['@playwright/cli']) stacks.add('playwright');
         if (deps.pg || deps.postgres) stacks.add('postgres');
         if (deps['@tauri-apps/api']) stacks.add('tauri');
       } catch (error) {
@@ -164,11 +167,28 @@ export class PluginMarket {
       this.invalid.add(LANHU_PLUGIN_ID);
     }
 
+    const verifyManifest = new URL('../../../plugins/web-electron-verify/plugin.json', import.meta.url);
+    try {
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(verifyManifest)));
+      if (manifest.id !== 'web-electron-verify') throw new Error('Built-in plugin ID mismatch.');
+      const entry = new URL('./src/doctor.mjs', verifyManifest);
+      this.runtime.register(manifest, {
+        doctor: async ctx => {
+          const { doctor } = await loadPluginModule<{
+            doctor(config: PluginRuntimeContext['config'], options: { cwd: string; signal: AbortSignal }): Promise<PluginDoctorCheck[]>;
+          }>(entry);
+          return doctor(ctx.config, { cwd: ctx.cachePath, signal: ctx.signal });
+        },
+      });
+    } catch {
+      this.invalid.add('web-electron-verify');
+    }
+
     const catalog = path.join(configRoot, 'plugins');
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const folder of fs.readdirSync(catalog, { withFileTypes: true })) {
       const id = folder.name;
-      if (!folder.isDirectory() || !isPluginId(id) || [FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart', LANHU_PLUGIN_ID].includes(id)) continue;
+      if (!folder.isDirectory() || !isPluginId(id) || [FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart', LANHU_PLUGIN_ID, 'web-electron-verify'].includes(id)) continue;
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
       try {

@@ -1,0 +1,9 @@
+{
+  "name": "@shadow/plugin-web-electron-verify",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  }
+}
