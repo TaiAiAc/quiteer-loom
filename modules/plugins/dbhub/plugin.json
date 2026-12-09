@@ -1,0 +1,22 @@
+{
+  "manifestVersion": 1,
+  "id": "dbhub",
+  "name": "DBHub",
+  "version": "1.0.0",
+  "description": "只读探查 PostgreSQL、MySQL、SQLite 和 SQL Server 的数据库结构。",
+  "category": "database",
+  "tags": ["sql", "schema", "readonly"],
+  "recommendedForStacks": ["prisma", "drizzle", "typeorm", "sqlalchemy", "sqlite", "database-config"],
+  "runtimeMode": "mcp-bridge",
+  "uiSurface": "drawer",
+  "configSchema": [
+    { "key": "dsn", "label": "数据库连接串（DSN）", "type": "string", "required": true, "secret": true },
+    { "key": "dbType", "label": "数据库类型（postgres / mysql / sqlite / sqlserver）", "type": "string", "required": true },
+    { "key": "readonly", "label": "只读模式", "type": "boolean", "default": true },
+    { "key": "queryTimeoutMs", "label": "探查超时（毫秒）", "type": "number", "default": 10000 }
+  ],
+  "capabilities": [
+    { "kind": "cli", "name": "plugin schema dbhub" },
+    { "kind": "mcp", "name": "dbhub_schema" }
+  ]
+}

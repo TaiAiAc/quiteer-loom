@@ -1,0 +1,7 @@
+{
+  "name": "@quiteer/plugin-dbhub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "tsx --test test/dbhub.test.ts" }
+}
