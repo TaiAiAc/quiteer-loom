@@ -1,0 +1,21 @@
+{
+  "manifestVersion": 1,
+  "id": "context7",
+  "name": "Context7 依赖文档",
+  "version": "0.4.0",
+  "description": "扫描项目依赖并通过 Context7 查询库文档。",
+  "category": "docs",
+  "tags": ["dependencies", "documentation"],
+  "recommendedForStacks": ["node", "vue", "electron", "tauri", "dart", "flutter", "rust"],
+  "uiSurface": "toggle",
+  "runtimeMode": "mcp-bridge",
+  "configSchema": [
+    { "key": "CONTEXT7_API_KEY", "label": "Context7 API Key", "type": "string", "secret": true, "required": false }
+  ],
+  "capabilities": [
+    { "kind": "cli", "name": "scan" },
+    { "kind": "mcp", "name": "context7_scan_dependencies" },
+    { "kind": "mcp", "name": "resolve-library-id" },
+    { "kind": "mcp", "name": "query-docs" }
+  ]
+}
