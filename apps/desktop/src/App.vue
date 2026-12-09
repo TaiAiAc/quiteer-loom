@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { version as desktopVersion } from "../package.json";
-import type { DaemonHealthResult, GetDiagnosticsResult, QuiteerPluginManifest, TelemetrySnapshot } from '@shadow/protocol';
+import type { DaemonHealthResult, GetDiagnosticsResult, TelemetrySnapshot } from '@shadow/protocol';
+import { usePluginMarketplace } from './composables/usePluginMarketplace';
+import type { WorkspacePage } from './services/pluginMarketplaceApi';
 import SourceLibraryPage from './components/SourceLibraryPage.vue';
 import { sourcePages } from './modules/source-pages';
 import { SAlert, SAppShell, SIcon, SButton, SCard, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SLayoutTrigger, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
@@ -9,7 +11,6 @@ import {
   createSafetySnapshot,
   detectInstalledAgents,
   configureDeepSeek,
-  discoverExternalPlugins,
   installCuratedSkill,
   uninstallSkill,
   isTauriRuntime,
@@ -92,6 +93,7 @@ import type { TodoSubmission } from './components/TodoComposerModal.vue';
 import WorkspaceTodoList, { type TodoViewMode } from './components/WorkspaceTodoList.vue';
 
 const urlParams = new URLSearchParams(window.location.search);
+const PluginMarketplace = defineAsyncComponent(() => import('./components/plugins/PluginMarketplace.vue'));
 const TodoComposerModal = defineAsyncComponent(() => import('./components/TodoComposerModal.vue'));
 const activeTab = ref('overview');
 const sidebarOpen = ref(true);
@@ -152,7 +154,11 @@ const installingSkillIds = ref<string[]>([]);
 function isInstallingSkill(id: string): boolean {
   return installingSkillIds.value.includes(id);
 }
-const externalPlugins = ref<QuiteerPluginManifest[]>([]);
+const marketplace = usePluginMarketplace(() => projectRoot.value);
+const marketplacePages = new Set<string>(['sources-feishu', 'sources-lanhu'] as const satisfies WorkspacePage[]);
+const visibleSourcePages = computed(() => sourcePages.filter(page =>
+  !marketplacePages.has(page.id) || marketplace.workspaceTabs.value.some(id => id === page.id),
+));
 
 const loading = ref(false);
 const errorMsg = ref<string | null>(null);
@@ -173,7 +179,7 @@ let unlistenTray: (() => void) | null = null;
 const activeModule = computed(
   () => DESKTOP_MODULES.find((m) => m.id === activeTab.value) ?? DESKTOP_MODULES[0],
 );
-const navigation = [
+const navigation = computed(() => [
   { title: '工作台', icon: 'lucide:layout-grid', tabs: [['overview', '工作台', 'lucide:layout-grid']] },
   { title: '托管驾驶舱', icon: 'lucide:activity', tabs: [['cockpit', '托管驾驶舱', 'lucide:activity']] },
   { title: '待办', icon: 'lucide:check-square', tabs: [['todos', '待办', 'lucide:check-square']] },
@@ -186,7 +192,7 @@ const navigation = [
       ['git-safety', 'Git 安全', 'lucide:git-branch'],
     ],
   },
-  { title: '资料源', icon: 'lucide:library', tabs: sourcePages.map(p => [p.id, p.label, p.icon]) },
+  { title: '资料源', icon: 'lucide:library', tabs: visibleSourcePages.value.map(p => [p.id, p.label, p.icon]) },
   {
     title: '工具链',
     icon: 'lucide:wrench',
@@ -204,9 +210,9 @@ const navigation = [
       ['skills-hub', 'Skills', 'lucide:sparkles'],
     ],
   },
-];
+]);
 const appShellMenuItems = computed(() =>
-  navigation.map((group) =>
+  navigation.value.map((group) =>
     group.tabs.length === 1
       ? { value: group.tabs[0][0], label: group.title, icon: group.icon }
       : {
@@ -526,14 +532,6 @@ async function runLintNow(): Promise<void> {
   const message = diagnosticNotice.value || `增量 Lint 扫描完成，${diagResult.value?.summary.errorCount} 个错误`;
   showToast(message);
   await updateTrayStatus(message);
-}
-
-async function refreshPlugins(): Promise<void> {
-  try {
-    externalPlugins.value = await discoverExternalPlugins();
-  } catch (err) {
-    showToast(String(err));
-  }
 }
 
 const portFilterMode = ref<'dev' | 'all'>('dev');
@@ -1193,7 +1191,7 @@ async function handleDeleteTodo(id: string): Promise<void> {
   });
 }
 
-const sourcePage = computed(() => sourcePages.find(page => page.id === activeTab.value));
+const sourcePage = computed(() => visibleSourcePages.value.find(page => page.id === activeTab.value));
 const pageDetails: Record<string, { title: string; description: string }> = {
   ...Object.fromEntries(sourcePages.map(page => [page.id, { title: page.label, description: page.description }])),
   cockpit: { title: '托管驾驶舱', description: 'Agent 调用、诊断趋势和跨会话文件锁' },
@@ -1201,7 +1199,7 @@ const pageDetails: Record<string, { title: string; description: string }> = {
   workspaces: { title: '工作区配置', description: '按项目组织仓库与主要目录' },
   history: { title: '操作记录', description: '查看本机操作，导出记录或恢复历史数据' },
   todos: { title: '工作区待办', description: '任务、截图与处理进度' },
-  'plugins-hub': { title: '插件', description: '查看已发现的插件' },
+  'plugins-hub': { title: '插件', description: '管理内置与外部插件，统一环境体检并同步至 AI 工具' },
   'port-radar': { title: '端口与进程', description: '查看本机监听端口和占用端口的进程' },
   'skills-hub': { title: '精选 Skills', description: '管理技能安装范围与上下文占用' },
   'git-safety': { title: 'Git 安全', description: '管理当前仓库的安全快照与工作树' },
@@ -1219,18 +1217,26 @@ const cameFromOverview = ref(false);
 
 function switchTab(id: string, fromOverview = false): void {
   if (id !== 'overview' && !Object.hasOwn(pageDetails, id)) return;
+  if (marketplacePages.has(id) && marketplace.result.value && !visibleSourcePages.value.some(page => page.id === id)) {
+    id = 'plugins-hub';
+  }
   cameFromOverview.value = id !== 'overview' && fromOverview;
   activeTab.value = id;
   if (sourcePage.value) expandedNavGroups.value = ['group:资料源'];
   if (id === 'todos') void refreshTodos();
   if (id === 'cockpit') void refreshShieldState();
   if (id === 'workspaces') void initWorkspaces().then(() => refreshWorkspaceFoldersHealth(selectedWorkspace.value));
-  if (id === 'plugins-hub') void refreshPlugins();
   if (id === 'port-radar') void refreshPorts();
   if (id === 'skills-hub') void refreshInstalledSkills();
   if (id === 'setup') void loadRules();
   if (id === 'git-safety') void refreshGitSafety();
 }
+
+watch(marketplace.result, result => {
+  if (!result || !marketplacePages.has(activeTab.value)) return;
+  if (sourcePage.value) expandedNavGroups.value = ['group:资料源'];
+  else switchTab('plugins-hub');
+});
 
 let preferencesReady = false;
 const loadPreference: Array<(saved: Record<string, string>) => void> = [];
@@ -1753,32 +1759,9 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         <FeishuTasksCard v-if="sourcePage.id === 'sources-feishu'" :session="feishuSession" />
       </SourceLibraryPage>
 
-      <section v-else-if="activeTab === 'plugins-hub'" class="page-content">
-        <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }">
-          <template #header>
-            <div>
-              <h2 class="panel-title">已发现插件 ({{ externalPlugins.length }})</h2>
-              <div class="muted">内置飞书表格模块随安装包自动加载，更多插件可放入 ~/.config/quiteer-loom/plugins/</div>
-            </div>
-            <SButton variant="pure" size="sm" @click="refreshPlugins">刷新插件</SButton>
-          </template>
-          <SEmpty v-if="externalPlugins.length === 0" size="sm" description="暂未发现外部插件，点击右上角刷新，可在「资料源 → 飞书」管理授权" />
-          <SList size="sm" class="record-list">
-            <SListItem v-for="plg in externalPlugins" :key="plg.id">
-              <div class="record-row">
-                <div class="grow-field">
-                  <div class="inline-group">
-                    <strong>{{ plg.name }}</strong>
-                    <code>{{ plg.id }}</code>
-                    <STag color="primary" variant="soft" size="sm">v{{ plg.version }}</STag>
-                  </div>
-                  <div class="todo-rich-body">{{ plg.description }}</div>
-                </div>
-              </div>
-            </SListItem>
-          </SList>
-        </SCard>
-      </section>
+      <PluginMarketplace v-else-if="activeTab === 'plugins-hub'" :key="projectRoot" :marketplace="marketplace"
+        @workspace="switchTab" @confirm="requestConfirm" @notify="showToast"
+        @copy="(value, label) => copyText('marketplace', value, label)" />
 
       <section v-else-if="activeTab === 'port-radar'" class="page-content">
         <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }">
