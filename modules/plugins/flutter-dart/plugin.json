@@ -1,0 +1,61 @@
+{
+  "manifestVersion": 1,
+  "id": "flutter-dart",
+  "name": "Flutter / Dart 调试",
+  "version": "1.0.0",
+  "description": "检查 Flutter SDK 与 Dart MCP，读取已选调试会话的状态和运行时异常。",
+  "category": "verify",
+  "tags": [
+    "flutter",
+    "dart",
+    "mcp"
+  ],
+  "recommendedForStacks": [
+    "flutter"
+  ],
+  "runtimeMode": "mcp-bridge",
+  "uiSurface": "drawer",
+  "configSchema": [
+    {
+      "key": "flutterBin",
+      "label": "Flutter 可执行文件",
+      "type": "string",
+      "default": "flutter"
+    },
+    {
+      "key": "targetDeviceId",
+      "label": "目标设备 ID",
+      "type": "string"
+    },
+    {
+      "key": "vmServiceUri",
+      "label": "VM Service URI",
+      "type": "string",
+      "secret": true
+    },
+    {
+      "key": "autoHotReload",
+      "label": "允许客户端请求热重载",
+      "type": "boolean",
+      "default": true
+    }
+  ],
+  "capabilities": [
+    {
+      "kind": "cli",
+      "name": "devices"
+    },
+    {
+      "kind": "cli",
+      "name": "session-status"
+    },
+    {
+      "kind": "cli",
+      "name": "runtime-errors"
+    },
+    {
+      "kind": "cli",
+      "name": "mcp-snippet"
+    }
+  ]
+}
