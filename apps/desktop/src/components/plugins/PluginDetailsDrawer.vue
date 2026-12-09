@@ -3,6 +3,7 @@ import { pluginIcon } from './pluginIcons';
 import { computed, nextTick, reactive, shallowRef, useId, useTemplateRef, watch } from 'vue';
 import { SAlert, SButton, SEmpty, SIcon, SInput, SSelect, SSheet, SSwitch, STag } from '@vean/ui';
 import type { ConfigField, PluginConfig, PluginDetails, PluginEntry } from '../../services/pluginMarketplaceApi';
+import { PLUGIN_SECRET_MASK } from '@shadow/protocol';
 import { formatBytes, inputType } from '../../modules/pluginMarketplace';
 
 const props = defineProps<{
@@ -42,6 +43,7 @@ const toolState = {
 watch(() => props.details?.config, async config => {
   if (!config) return;
   for (const key of Object.keys(draft)) delete draft[key];
+  for (const key of Object.keys(revealed)) delete revealed[key];
   Object.assign(draft, config);
   if (!initialized.value && props.initialView === 'config') {
     await nextTick();
@@ -76,6 +78,7 @@ function save() {
         return;
       }
     }
+    if (field.type === 'string' && field.secret && value === PLUGIN_SECRET_MASK) continue;
     if (value !== undefined && value !== props.details?.config[field.key]) config[field.key] = value;
   }
   emit('save', config);
@@ -177,7 +180,7 @@ function save() {
           <SButton size="sm" variant="outline" color="secondary" :disabled="busy || !plugin.cacheBytes" @click="emit('clear')">一键清理缓存</SButton>
         </section>
 
-        <section class="marketplace-drawer-section">
+        <section v-if="details.aiTools" class="marketplace-drawer-section">
           <div class="marketplace-section-heading">
             <h3>同步至 AI 工具</h3>
             <SButton size="sm" color="primary" :disabled="busy || !details.aiTools.some(tool => tool.status === 'pending')" @click="emit('sync')">立即同步配置</SButton>
@@ -192,11 +195,11 @@ function save() {
         </section>
 
         <section class="marketplace-drawer-section">
-          <h3>暴露能力 <small>只读</small></h3>
-          <ul v-if="details.readOnlyTools.length" class="marketplace-capabilities">
-            <li v-for="tool in details.readOnlyTools" :key="tool"><code>{{ tool }}</code></li>
+          <h3>声明能力</h3>
+          <ul v-if="details.capabilities.length" class="marketplace-capabilities">
+            <li v-for="tool in details.capabilities" :key="tool"><code>{{ tool }}</code></li>
           </ul>
-          <p v-else>该插件未声明只读工具。</p>
+          <p v-else>该插件未声明工具。</p>
         </section>
       </template>
     </div>

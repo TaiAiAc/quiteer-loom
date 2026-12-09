@@ -7,6 +7,7 @@ export const pluginSurfaces = {
 } as const satisfies Record<UiSurface, { level: string; actions: string }>;
 
 export const runtimeStates = {
+  disabled: { label: '已停用', color: 'secondary' },
   running: { label: '运行中', color: 'success' },
   idle: { label: '空闲', color: 'secondary' },
   degraded: { label: '降级', color: 'warning' },
@@ -14,7 +15,7 @@ export const runtimeStates = {
 } as const satisfies Record<RuntimeStatus, { label: string; color: string }>;
 
 export function workspacePageTabs(plugins: readonly PluginEntry[]) {
-  return plugins.flatMap(plugin => plugin.enabled && plugin.uiSurface === 'workspace-page'
+  return plugins.flatMap(plugin => plugin.enabled && plugin.uiSurface === 'workspace-page' && plugin.workspacePage
     ? [plugin.workspacePage]
     : []);
 }

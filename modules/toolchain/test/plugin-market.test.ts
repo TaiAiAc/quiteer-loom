@@ -163,11 +163,12 @@ test('cache clear rejects escaped IDs, link ancestors and nested links', t => {
   fs.symlinkSync(project, link, process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(() => storage.clearCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
   assert.throws(() => storage.ensureCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
-  fs.rmdirSync(link);
+  const removeLink = process.platform === 'win32' ? fs.rmdirSync : fs.unlinkSync;
+  removeLink(link);
   fs.rmdirSync(cache);
   fs.symlinkSync(project, cache, process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(() => storage.clearCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
-  fs.rmdirSync(cache);
+  removeLink(cache);
   fs.writeFileSync(path.join(storage.ensureCache('other'), 'output'), '123');
   assert.equal(storage.measureCache('other'), 3);
   storage.clearCache('other');

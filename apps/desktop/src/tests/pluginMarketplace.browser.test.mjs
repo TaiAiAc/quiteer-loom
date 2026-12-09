@@ -63,6 +63,7 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     const drawer = page.getByRole('dialog', { name: '插件详情' });
     const secret = drawer.getByLabel('访问令牌', { exact: true });
     await secret.waitFor();
+    assert.equal(await secret.inputValue(), '********');
     assert.equal(Math.round((await drawer.boundingBox()).width), 520);
     assert.equal(await secret.getAttribute('type'), 'password');
     await capture('drawer');
@@ -78,6 +79,7 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     await drawer.getByRole('button', { name: '立即同步配置' }).click();
     assert.equal(await secret.inputValue(), 'another-fixture-token');
     await drawer.getByRole('button', { name: '保存配置' }).click();
+    await page.waitForFunction(() => document.querySelector('input[autocomplete="new-password"]')?.value === '********');
     await drawer.getByRole('button', { name: '一键清理缓存' }).click();
     const confirm = page.getByRole('alertdialog', { name: '清理 Graphify 代码图谱 的外部缓存？' });
     await confirm.getByRole('button', { name: '清理缓存', exact: true }).click();

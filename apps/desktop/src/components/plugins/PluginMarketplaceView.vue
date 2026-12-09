@@ -24,7 +24,7 @@ const filtered = computed(() => {
 const recommendations = computed(() => props.snapshot.plugins.filter(plugin => plugin.recommended));
 
 function openWorkspace(plugin: PluginEntry) {
-  if (plugin.uiSurface === 'workspace-page' && plugin.enabled) emit('workspace', plugin.workspacePage);
+  if (plugin.uiSurface === 'workspace-page' && plugin.workspacePage && plugin.enabled) emit('workspace', plugin.workspacePage);
 }
 </script>
 

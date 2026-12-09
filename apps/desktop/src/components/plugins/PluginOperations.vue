@@ -14,21 +14,22 @@ const emit = defineEmits<{
 const search = shallowRef('');
 const status = shallowRef('all');
 const mode = shallowRef('all');
+const kpis = computed(() => props.snapshot.kpis);
 const enabled = computed(() => props.snapshot.plugins.filter(plugin => plugin.enabled));
 const healthy = computed(() => enabled.value.filter(plugin => plugin.status === 'running' || plugin.status === 'idle').length);
 const cacheTotal = computed(() => props.snapshot.plugins.reduce((total, plugin) => total + plugin.cacheBytes, 0));
 const cards = computed(() => [
-  { label: '已启用插件', value: enabled.value.length, note: `目录内共 ${props.snapshot.plugins.length} 个插件`, icon: 'lucide:plug', tone: 'neutral' },
-  { label: '健康运行', value: healthy.value, note: '运行中及空闲', icon: 'lucide:circle-check', tone: 'success' },
-  { label: '异常 / 熔断', value: enabled.value.length - healthy.value, note: '降级及已熔断', icon: 'lucide:triangle-alert', tone: 'warning' },
-  { label: '外部缓存总占用', value: formatBytes(cacheTotal.value), note: '全部插件', icon: 'lucide:database', tone: 'neutral' },
+  { label: '已启用插件', value: kpis.value ? kpis.value.total - kpis.value.disabled : enabled.value.length, note: `目录内共 ${kpis.value?.total ?? props.snapshot.plugins.length} 个插件`, icon: 'lucide:plug', tone: 'neutral' },
+  { label: '健康运行', value: kpis.value ? kpis.value.idle + kpis.value.running : healthy.value, note: '运行中及空闲', icon: 'lucide:circle-check', tone: 'success' },
+  { label: '异常 / 熔断', value: kpis.value ? kpis.value.degraded + kpis.value.circuit_open : enabled.value.length - healthy.value, note: '降级及已熔断', icon: 'lucide:triangle-alert', tone: 'warning' },
+  { label: '外部缓存总占用', value: formatBytes(kpis.value?.cacheBytes ?? cacheTotal.value), note: '全部插件', icon: 'lucide:database', tone: 'neutral' },
 ]);
 const statusOptions = [{ label: '全部状态', value: 'all' }, ...Object.entries(runtimeStates).map(([value, info]) => ({ label: info.label, value }))];
 const modeOptions = [
   { label: '全部模式', value: 'all' },
   ...['in-process', 'external-cli', 'mcp-bridge', 'daemon-sidecar'].map(value => ({ label: value, value })),
 ];
-const rows = computed(() => enabled.value.filter(plugin =>
+const rows = computed(() => props.snapshot.plugins.filter(plugin =>
   (status.value === 'all' || plugin.status === status.value)
   && (mode.value === 'all' || plugin.mode === mode.value)
   && plugin.name.toLowerCase().includes(search.value.trim().toLowerCase()),
@@ -108,19 +109,19 @@ function duration(ms: number | null) {
           <tr><th scope="col">时间</th><th scope="col">调用方</th><th scope="col">插件</th><th scope="col">工具</th><th scope="col">耗时</th><th scope="col">状态</th></tr>
         </thead>
         <tbody>
-          <tr v-for="call in snapshot.calls" :key="call.id">
+          <tr v-for="call in snapshot.calls" :key="call.id" :title="call.summary">
             <td><time :datetime="call.timestamp">{{ formatTime(call.timestamp) }}</time></td>
             <td><STag size="md" color="secondary" variant="soft">{{ call.caller }}</STag></td>
             <td>{{ call.pluginName }}</td>
             <td><code>{{ call.tool }}</code></td>
             <td>{{ duration(call.durationMs) }}</td>
-            <td><STag size="md" :color="call.status === 'success' ? 'success' : 'destructive'" variant="soft">{{ call.status === 'success' ? '成功' : '失败' }}</STag></td>
+            <td><STag size="md" :color="call.status === 'success' ? 'success' : 'destructive'" variant="soft">{{ call.status === 'success' ? '成功' : call.status === 'blocked' ? '已拦截' : '失败' }}</STag></td>
           </tr>
         </tbody>
       </table>
     </div>
   </SCard>
-  <SAlert class="marketplace-isolation" :data-protected="snapshot.isolationProtected"
+  <SAlert v-if="snapshot.isolationProtected !== undefined" class="marketplace-isolation" :data-protected="snapshot.isolationProtected"
     size="sm" :color="snapshot.isolationProtected ? 'success' : 'warning'"
     :icon="pluginIcon(snapshot.isolationProtected ? 'lucide:shield-check' : 'lucide:triangle-alert')"
     :title="snapshot.isolationProtected ? '核心内核隔离保护中' : '核心内核隔离状态待确认'"

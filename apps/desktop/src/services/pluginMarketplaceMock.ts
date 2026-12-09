@@ -1,5 +1,6 @@
+import { PLUGIN_SECRET_MASK } from '@shadow/protocol';
 import type {
-  MarketplacePlugin, MarketplaceRequest, MarketplaceSnapshot, MarketplaceTransport,
+  MarketplacePlugin, MarketplaceRequest, MarketplaceSnapshot, MarketplaceMockTransport,
   PluginDetails, PluginEntry, PluginLog,
 } from './pluginMarketplaceApi';
 
@@ -82,14 +83,14 @@ function sampleDetails(plugin: PluginEntry, cacheWorkspace: string): PluginDetai
 
   return {
     configSchema,
-    config: plugin.id === 'dbhub' ? {} : { timeout: 45, token: 'demo-readonly-token', localOnly: true },
+    config: plugin.id === 'dbhub' ? {} : { timeout: 45, token: PLUGIN_SECRET_MASK, localOnly: true },
     cachePath: `~/.cache/shadow-toolchain/${cacheWorkspace}/plugins/${plugin.id}/`,
     aiTools: [
       { name: 'Codex', status: 'synced' },
       { name: 'Claude Code', status: 'synced' },
       { name: 'Cursor MCP', status: 'pending' },
     ],
-    readOnlyTools: {
+    capabilities: {
       graphify: ['graphify query', 'graphify path', 'graphify explain'],
       playwright: ['browser_snapshot', 'browser_console_messages'],
       dbhub: ['describe_schema', 'query_read_only'],
@@ -127,7 +128,7 @@ function createWorkspace(projectRoot: string): MockWorkspace {
   };
 }
 
-export function createMarketplaceMock(): MarketplaceTransport {
+export function createMarketplaceMock(): MarketplaceMockTransport {
   const workspaces = new Map<string, MockWorkspace>();
 
   return async (request: MarketplaceRequest) => {
@@ -168,6 +169,11 @@ export function createMarketplaceMock(): MarketplaceTransport {
         break;
       case 'save-config':
         details.config = { ...details.config, ...request.config };
+        for (const field of details.configSchema) {
+          if (field.type === 'string' && field.secret && Object.hasOwn(details.config, field.key)) {
+            details.config[field.key] = PLUGIN_SECRET_MASK;
+          }
+        }
         if (entry.id === 'dbhub' && details.config.connection) {
           entry.doctor = [{ id: 'mcp', label: '数据库连接', status: 'pass', message: '演示连接已配置。' }];
           entry.status = 'idle';
@@ -180,7 +186,7 @@ export function createMarketplaceMock(): MarketplaceTransport {
         log = '已清理外部缓存。';
         break;
       case 'sync-ai-tools':
-        details.aiTools = details.aiTools.map(tool => tool.status === 'unavailable' ? tool : { ...tool, status: 'synced' });
+        details.aiTools = details.aiTools?.map(tool => tool.status === 'unavailable' ? tool : { ...tool, status: 'synced' });
         log = '已同步 AI 工具配置。';
         break;
       case 'recover':

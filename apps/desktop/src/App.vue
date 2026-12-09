@@ -157,7 +157,11 @@ function isInstallingSkill(id: string): boolean {
 const marketplace = usePluginMarketplace(() => projectRoot.value);
 const marketplacePages = new Set<string>(['sources-feishu', 'sources-lanhu'] as const satisfies WorkspacePage[]);
 const visibleSourcePages = computed(() => sourcePages.filter(page =>
-  !marketplacePages.has(page.id) || marketplace.workspaceTabs.value.some(id => id === page.id),
+  !marketplacePages.has(page.id) || marketplace.workspaceTabs.value.some(id => id === page.id)
+  // Keep the existing Lanhu source page until the installed catalog supplies its L3 manifest.
+  || (page.id === 'sources-lanhu' && !marketplace.plugins.value.some(
+    plugin => plugin.uiSurface === 'workspace-page' && plugin.workspacePage === page.id,
+  )),
 ));
 
 const loading = ref(false);
@@ -1199,7 +1203,7 @@ const pageDetails: Record<string, { title: string; description: string }> = {
   workspaces: { title: '工作区配置', description: '按项目组织仓库与主要目录' },
   history: { title: '操作记录', description: '查看本机操作，导出记录或恢复历史数据' },
   todos: { title: '工作区待办', description: '任务、截图与处理进度' },
-  'plugins-hub': { title: '插件', description: '管理内置与外部插件，统一环境体检并同步至 AI 工具' },
+  'plugins-hub': { title: '插件', description: '发现插件、体检依赖并查看运行状态' },
   'port-radar': { title: '端口与进程', description: '查看本机监听端口和占用端口的进程' },
   'skills-hub': { title: '精选 Skills', description: '管理技能安装范围与上下文占用' },
   'git-safety': { title: 'Git 安全', description: '管理当前仓库的安全快照与工作树' },

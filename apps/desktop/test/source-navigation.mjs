@@ -53,7 +53,7 @@ try {
   assert.equal(await page.getByText('新增接口', { exact: true }).count(), 0);
   await page.getByText('接入', { exact: true }).first().click();
   await page.getByText('插件', { exact: true }).first().click();
-  await page.getByRole('heading', { name: '插件', exact: true }).waitFor();
+  await page.getByRole('region', { name: '插件中心' }).getByText('插件市场', { exact: true }).waitFor();
   await page.getByRole('button', { name: '刷新插件', exact: true }).click();
   await page.getByRole('heading', { name: '已发现插件 (2)' }).waitFor();
   assert.equal(await page.getByRole('heading', { name: /任务包列表/ }).count(), 0);

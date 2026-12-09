@@ -15,10 +15,13 @@ const emit = defineEmits<{
 const surface = computed(() => pluginSurfaces[props.plugin.uiSurface]);
 const missing = computed(() => installChecks(props.plugin));
 const status = computed(() => {
-  if (props.plugin.doctor.some(check => check.status === 'missing') && (props.plugin.enabled || missing.value.length)) {
+  if (props.plugin.doctorStatus === 'fail' || props.plugin.doctor.some(check => check.status === 'missing') && (props.plugin.enabled || missing.value.length)) {
     return { label: '缺依赖', color: 'warning' } as const;
   }
   if (!props.plugin.enabled) return { label: '未启用', color: 'secondary' } as const;
+  if (props.plugin.doctorStatus === 'warn' && (props.plugin.status === 'idle' || props.plugin.status === 'running')) {
+    return { label: '体检警告', color: 'warning' } as const;
+  }
   if (props.plugin.status === 'idle' || props.plugin.status === 'running') return { label: '正常', color: 'success' } as const;
   return runtimeStates[props.plugin.status];
 });
@@ -52,7 +55,7 @@ const status = computed(() => {
       <SButton size="sm" variant="outline" color="secondary" :disabled="busy" @click="emit('open', 'doctor')">环境体检</SButton>
       <SButton size="sm" variant="outline" color="secondary" :disabled="busy" @click="emit('open', 'config')">配置与详情</SButton>
     </div>
-    <div v-else-if="surface.actions === 'workspace'" class="marketplace-actions">
+    <div v-else-if="plugin.uiSurface === 'workspace-page' && plugin.workspacePage" class="marketplace-actions">
       <SButton size="sm" variant="outline" color="secondary" :disabled="!plugin.enabled" @click="emit('workspace')">进入管理页</SButton>
     </div>
   </SCard>

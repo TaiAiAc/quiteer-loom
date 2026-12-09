@@ -25,6 +25,7 @@ export function usePluginMarketplace(projectRoot: () => string) {
       const response = await api.request(projectRoot(), operation);
       if (current !== generation) return;
       result.value = { source: response.source, snapshot: response.snapshot };
+      error.value = response.warning ?? '';
       return response;
     } catch (cause) {
       if (current === generation) error.value = cause instanceof Error ? cause.message : String(cause);
@@ -34,6 +35,7 @@ export function usePluginMarketplace(projectRoot: () => string) {
   }
 
   function refresh() {
+    if (api.native && !projectRoot().trim()) return;
     return run({ action: 'snapshot' });
   }
 
@@ -58,10 +60,11 @@ export function usePluginMarketplace(projectRoot: () => string) {
     generation++;
     busy.value = false;
     result.value = null;
+    error.value = '';
     void refresh();
   }, { immediate: true, flush: 'sync' });
 
-  return { result, plugins, workspaceTabs, busy, error, run, refresh, poll };
+  return { result, plugins, workspaceTabs, busy, error, run, refresh, poll, needsProject: computed(() => api.native && !projectRoot().trim()) };
 }
 
 export type PluginMarketplace = ReturnType<typeof usePluginMarketplace>;

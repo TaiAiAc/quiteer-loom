@@ -20,7 +20,7 @@ const emit = defineEmits<{
   notify: [message: string];
 }>();
 
-const { result, plugins, busy, error, run, refresh, poll } = props.marketplace;
+const { result, plugins, busy, error, run, refresh, poll, needsProject } = props.marketplace;
 const view = shallowRef('market');
 const views = [
   { value: 'market', label: '插件市场' },
@@ -50,7 +50,7 @@ async function refreshView() {
 
 async function runAndNotify(operation: MarketplaceOperation, message: string) {
   const response = await run(operation);
-  if (response) emit('notify', response.source === 'mock' ? `演示 · ${message}` : message);
+  if (response && !response.warning) emit('notify', response.source === 'mock' ? `演示 · ${message}` : message);
   return response;
 }
 
@@ -67,8 +67,8 @@ async function loadDetails(target = detailsTarget.value) {
 async function openDetails(id: string, initialView: 'doctor' | 'config') {
   const target = { id, view: initialView };
   detailsTarget.value = target;
-  if (initialView === 'doctor' && !await run({ action: 'doctor', pluginId: id })) return;
   if (detailsTarget.value === target) await loadDetails(target);
+  if (initialView === 'doctor' && detailsTarget.value === target) await run({ action: 'doctor', pluginId: id });
 }
 
 function closeDetails() {
@@ -150,7 +150,7 @@ watch(() => result.value?.source, (source, previous) => {
         <SButton size="sm" variant="outline" color="secondary" :disabled="busy || !plugins.length" @click="runAndNotify({ action: 'doctor' }, '全部插件体检完成')">
           <SIcon :icon="pluginIcon('lucide:activity')" aria-hidden="true" /> 全部体检
         </SButton>
-        <SButton size="sm" variant="outline" color="primary" :disabled="busy" @click="refreshView">
+        <SButton size="sm" variant="outline" color="primary" :disabled="busy || needsProject" @click="refreshView">
           <SIcon :icon="pluginIcon('lucide:refresh-cw')" aria-hidden="true" /> {{ activeView }}
         </SButton>
       </div>
@@ -158,6 +158,7 @@ watch(() => result.value?.source, (source, previous) => {
 
     <SAlert v-if="error && !detailsPlugin" title="插件中心操作失败" color="destructive" :description="error" role="alert" />
     <p v-if="busy && !result" role="status">正在读取插件目录…</p>
+    <SEmpty v-else-if="needsProject" description="请先选择工作区，再管理插件。" />
     <template v-if="result">
       <template v-if="view === 'market'">
         <PluginMarketplaceView :snapshot="result.snapshot" :busy="busy" @toggle="setEnabled" @open="openDetails"
@@ -197,7 +198,7 @@ watch(() => result.value?.source, (source, previous) => {
         <li v-for="row in logTarget.rows" :key="row.id">
           <time :datetime="row.timestamp">{{ new Date(row.timestamp).toLocaleString('zh-CN') }}</time>
           <STag size="md" variant="soft" :color="row.level === 'error' ? 'destructive' : row.level === 'warning' ? 'warning' : 'secondary'">{{ row.level }}</STag>
-          <span>{{ row.message }}</span>
+          <span><code v-if="row.code">{{ row.code }} </code>{{ row.message }}</span>
         </li>
       </ul>
       <SEmpty v-else description="暂无运行日志。" />
