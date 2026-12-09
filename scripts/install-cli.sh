@@ -123,6 +123,14 @@ bin_stage="$(mktemp "$INSTALL_DIR/.shadow-check-XXXXXX")"
 cp "${TMP_DIR}/shadow-check" "$bin_stage"
 chmod +x "$bin_stage"
 mv -f "$bin_stage" "${INSTALL_DIR}/shadow-check"
+bin_stage=''
+if [ -f "${TMP_DIR}/loom" ]; then
+  bin_stage="$(mktemp "$INSTALL_DIR/.loom-XXXXXX")"
+  cp "${TMP_DIR}/loom" "$bin_stage"
+  chmod +x "$bin_stage"
+  mv -f "$bin_stage" "${INSTALL_DIR}/loom"
+  bin_stage=''
+fi
 
 echo "安装完成: ${INSTALL_DIR}/shadow-check"
 

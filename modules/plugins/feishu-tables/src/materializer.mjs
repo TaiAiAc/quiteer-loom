@@ -7,6 +7,10 @@ import { projectContext, retainArchive } from '../../../toolchain/runtime/operat
 
 const DEFAULT_MAX_VERSIONS = 5;
 
+function attachmentPool(shadowDir) {
+  return path.join(process.env.QUITEER_PLUGIN_CACHE_DIR || shadowDir, 'assets-pool');
+}
+
 export function resolveShadowProjectDir(projectRoot, cacheBaseDir) {
   const abs = path.resolve(projectRoot);
   let canonical = abs;
@@ -89,7 +93,8 @@ export async function collectAttachmentsWithCache(
   { projectRoot, cacheBaseDir, downloader, concurrency = 6 },
 ) {
   if (!pendingAttachments.length) return [];
-  const poolDir = path.join(resolveShadowProjectDir(projectRoot, cacheBaseDir), 'assets-pool');
+  const shadowDir = resolveShadowProjectDir(projectRoot, cacheBaseDir);
+  const poolDir = attachmentPool(shadowDir);
   const results = [];
   const uniquePending = new Map();
 
@@ -110,7 +115,8 @@ export async function collectAttachmentsWithCache(
     while (cursor < queue.length) {
       const idx = cursor++;
       const { primary, copies } = queue[idx];
-      let poolPath = primary.fileToken && cachedAsset(poolDir, primary.fileToken);
+      let poolPath = primary.fileToken && (cachedAsset(poolDir, primary.fileToken)
+        || (process.env.QUITEER_PLUGIN_CACHE_DIR && resolveCachedPoolAsset(projectRoot, primary.fileToken, cacheBaseDir)));
       if (!poolPath) {
         let buffer;
         try {
@@ -206,7 +212,7 @@ export function materializeTableArchive({
   const staging = fs.mkdtempSync(path.join(taskDir, '.pull-'));
   let unlock;
   try {
-    const poolDir = path.join(shadowDir, 'assets-pool');
+    const poolDir = attachmentPool(shadowDir);
     for (const att of attachments) {
       const poolPath = att.poolPath || storePoolBuffer(poolDir, att.filename, att.buffer);
       if (!att.poolPath && att.fileToken) saveTokenEntry(poolDir, att.fileToken, path.basename(poolPath));

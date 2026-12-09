@@ -19,5 +19,21 @@
     "reportBack": true,
     "reportBackBatch": true,
     "hasCustomView": true
+  },
+  "market": {
+    "manifestVersion": 1,
+    "category": "requirements",
+    "tags": ["feishu", "tables", "tasks"],
+    "recommendedForStacks": [],
+    "uiSurface": "workspace-page",
+    "workspaceRoute": { "routeId": "feishu-tables", "label": "飞书", "icon": "table" },
+    "runtimeMode": "external-cli",
+    "configSchema": [],
+    "capabilities": [
+      { "kind": "cli", "name": "feishu" },
+      { "kind": "cli", "name": "feishu-tasks" },
+      { "kind": "mcp", "name": "pull_source" },
+      { "kind": "mcp", "name": "report_back_source" }
+    ]
   }
 }

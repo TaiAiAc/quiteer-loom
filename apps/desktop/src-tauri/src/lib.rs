@@ -3,6 +3,7 @@ mod daemon_manager;
 mod db;
 mod desktop_update;
 mod modules_ops;
+mod plugin_market;
 mod setup_tools;
 
 use daemon_manager::{
@@ -888,6 +889,17 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            plugin_market::plugin_list,
+            plugin_market::plugin_doctor,
+            plugin_market::plugin_enable,
+            plugin_market::plugin_disable,
+            plugin_market::plugin_config_get,
+            plugin_market::plugin_config_set,
+            plugin_market::plugin_cache_clear,
+            plugin_market::plugin_status,
+            plugin_market::plugin_logs,
+            plugin_market::plugin_restart,
+            plugin_market::plugin_recover,
             desktop_update::check_desktop_update,
             desktop_update::download_desktop_update,
             desktop_update::restart_desktop_update,

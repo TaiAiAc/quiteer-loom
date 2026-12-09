@@ -1,0 +1,335 @@
+import type {
+  LoomPluginManifest, PluginConfigResult, PluginConfigValue, PluginDoctorResult, PluginErrorCode, PluginFailure,
+  PluginInvocation, PluginListItem, PluginLogEntry, PluginRuntimeState, PluginStatusResult,
+} from './plugin-market.js';
+import {
+  isPluginConfigValue, parseLoomPluginManifest, parsePluginDoctorChecks, PLUGIN_SECRET_MASK, PluginError,
+} from './plugin-validation.js';
+
+export interface PluginRuntimeContext {
+  cachePath: string;
+  config: Readonly<Record<string, PluginConfigValue>>;
+  signal: AbortSignal;
+}
+
+export interface PluginRuntimeAdapter {
+  doctor(ctx: PluginRuntimeContext): Promise<unknown>;
+  restart?(ctx: PluginRuntimeContext): Promise<void>;
+}
+
+export interface PluginSettings {
+  enabled: boolean;
+  values: Readonly<Record<string, PluginConfigValue>>;
+}
+
+export interface PluginStorage {
+  read(id: string, enabledByDefault: boolean): PluginSettings;
+  write(id: string, settings: PluginSettings): void;
+  cachePath(id: string): string;
+  ensureCache(id: string): string;
+  measureCache(id: string): number;
+  clearCache(id: string): void;
+}
+
+interface Runtime {
+  manifest: LoomPluginManifest;
+  adapter: PluginRuntimeAdapter;
+  enabledByDefault: boolean;
+  active?: AbortController;
+  open: boolean;
+  failures: number;
+  lastError: PluginFailure | null;
+  doctor: PluginListItem['doctor'];
+  latencies: number[];
+  logs: PluginLogEntry[];
+}
+
+const messages: Partial<Record<PluginErrorCode, string>> = {
+  PLUGIN_TIMEOUT: 'Plugin invocation timed out.',
+  PLUGIN_PROCESS_EXIT: 'Plugin process exited unexpectedly.',
+  PLUGIN_CALL_FAILED: 'Plugin invocation failed.',
+  PLUGIN_DOCTOR_FAILED: 'One or more plugin doctor checks failed.',
+};
+
+export class PluginDoctorError extends PluginError {
+  constructor(readonly doctor: PluginDoctorResult) {
+    super('PLUGIN_DOCTOR_FAILED', 'One or more plugin doctor checks failed.');
+  }
+}
+
+function append<T>(buffer: T[], entry: T, limit: number): void {
+  if (buffer.length === limit) buffer.shift();
+  buffer.push(entry);
+}
+
+export class PluginRuntimeManager {
+  private readonly plugins = new Map<string, Runtime>();
+  private readonly invocations: PluginInvocation[] = [];
+
+  constructor(
+    private readonly storage: PluginStorage,
+    private readonly options: { threshold?: number; timeoutMs?: number } = {},
+  ) {}
+
+  register(manifest: unknown, adapter: PluginRuntimeAdapter, enabledByDefault = false): void {
+    const parsed = parseLoomPluginManifest(manifest);
+    if (this.plugins.has(parsed.id)) throw new PluginError('INVALID_PLUGIN_MANIFEST', 'Duplicate plugin id.');
+    this.plugins.set(parsed.id, {
+      manifest: parsed, adapter, enabledByDefault, open: false, failures: 0, lastError: null,
+      doctor: null, latencies: [], logs: [],
+    });
+  }
+
+  has(id: string): boolean {
+    return this.plugins.has(id);
+  }
+
+  abortActive(): void {
+    for (const plugin of this.plugins.values()) plugin.active?.abort();
+  }
+
+  private get(id: string): Runtime {
+    const plugin = this.plugins.get(id);
+    if (!plugin) throw new PluginError('PLUGIN_NOT_FOUND', 'Plugin is not registered.');
+    return plugin;
+  }
+
+  private settings(plugin: Runtime): PluginSettings {
+    return this.storage.read(plugin.manifest.id, plugin.enabledByDefault);
+  }
+
+  private config(plugin: Runtime, publicView: boolean): Record<string, PluginConfigValue> {
+    const { values } = this.settings(plugin);
+    const config: Record<string, PluginConfigValue> = Object.create(null);
+    for (const field of plugin.manifest.configSchema ?? []) {
+      const value = Object.hasOwn(values, field.key) ? values[field.key] : field.default;
+      if (!isPluginConfigValue(field.type, value)) continue;
+      config[field.key] = publicView && field.secret ? PLUGIN_SECRET_MASK : value;
+    }
+    return config;
+  }
+
+  configGet(id: string): PluginConfigResult {
+    return { id, values: this.config(this.get(id), true) };
+  }
+
+  configSet(id: string, key: string, value: unknown, parseText = false): PluginConfigResult {
+    const plugin = this.get(id);
+    this.assertIdle(plugin);
+    const field = plugin.manifest.configSchema?.find((item) => item.key === key);
+    if (!field) throw new PluginError('PLUGIN_CONFIG_INVALID', 'Unknown configuration field.');
+    if (parseText && typeof value === 'string') {
+      if (field.type === 'boolean' && ['true', 'false'].includes(value)) value = value === 'true';
+      else if (field.type === 'number' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)) value = Number(value);
+    }
+    if (!isPluginConfigValue(field.type, value) || (field.required && value === '')) {
+      throw new PluginError('PLUGIN_CONFIG_INVALID', 'Value does not match the configuration schema.');
+    }
+    if (field.secret && value === PLUGIN_SECRET_MASK) {
+      throw new PluginError('PLUGIN_CONFIG_INVALID', 'Enter the actual secret value.');
+    }
+    const settings = this.settings(plugin);
+    this.storage.write(id, { ...settings, values: { ...settings.values, [key]: value } });
+    plugin.doctor = null;
+    return this.configGet(id);
+  }
+
+  list(stacks: ReadonlySet<string>): PluginListItem[] {
+    return [...this.plugins.keys()].sort().map((id) => {
+      const plugin = this.get(id);
+      const matchedStacks = plugin.manifest.recommendedForStacks.filter((stack) => stacks.has(stack));
+      return {
+        manifest: structuredClone(plugin.manifest), enabled: this.settings(plugin).enabled,
+        doctor: plugin.doctor && { ...plugin.doctor }, recommended: matchedStacks.length > 0, matchedStacks,
+      };
+    });
+  }
+
+  state(id: string): PluginRuntimeState {
+    const plugin = this.get(id);
+    const ordered = [...plugin.latencies].sort((a, b) => a - b);
+    return {
+      id,
+      status: !this.settings(plugin).enabled ? 'disabled' : plugin.open ? 'circuit_open'
+        : plugin.active ? 'running' : plugin.failures ? 'degraded' : 'idle',
+      runtimeMode: plugin.manifest.runtimeMode, lastLatencyMs: plugin.latencies.at(-1) ?? null,
+      p50LatencyMs: ordered[Math.ceil(ordered.length / 2) - 1] ?? null,
+      cacheBytes: this.storage.measureCache(id), cachePath: this.storage.cachePath(id),
+      consecutiveFailures: plugin.failures, lastError: plugin.lastError && { ...plugin.lastError },
+    };
+  }
+
+  status(): PluginStatusResult {
+    const plugins = [...this.plugins.keys()].sort().map((id) => {
+      try {
+        return this.state(id);
+      } catch (error) {
+        if (!(error instanceof PluginError)) throw error;
+        const plugin = this.get(id);
+        return {
+          id, status: 'degraded' as const, runtimeMode: plugin.manifest.runtimeMode,
+          lastLatencyMs: plugin.latencies.at(-1) ?? null, p50LatencyMs: null,
+          cacheBytes: 0, cachePath: this.storage.cachePath(id), consecutiveFailures: plugin.failures,
+          lastError: error.failure(),
+        };
+      }
+    });
+    const kpis: PluginStatusResult['kpis'] = {
+      total: plugins.length, idle: 0, running: 0, degraded: 0, circuit_open: 0, disabled: 0, cacheBytes: 0,
+    };
+    for (const plugin of plugins) {
+      kpis[plugin.status]++;
+      kpis.cacheBytes += plugin.cacheBytes;
+    }
+    return { kpis, plugins, recentInvocations: structuredClone(this.invocations) };
+  }
+
+  logs(id: string, tail = 100): PluginLogEntry[] {
+    if (!Number.isInteger(tail) || tail < 0 || tail > 500) {
+      throw new PluginError('INVALID_PLUGIN_REQUEST', 'Log tail must be between 0 and 500.');
+    }
+    const logs = this.get(id).logs;
+    return tail ? structuredClone(logs.slice(-tail)) : [];
+  }
+
+  private log(plugin: Runtime, message: string, code?: PluginErrorCode): void {
+    append(plugin.logs, { timestamp: new Date().toISOString(), level: code ? 'error' : 'info', message, code }, 500);
+  }
+
+  private assertIdle(plugin: Runtime): void {
+    if (plugin.active) throw new PluginError('PLUGIN_BUSY', 'Plugin already has an invocation in progress.');
+  }
+
+  enable(id: string, enabled: boolean): PluginRuntimeState {
+    const plugin = this.get(id);
+    this.assertIdle(plugin);
+    this.storage.write(id, { ...this.settings(plugin), enabled });
+    this.log(plugin, enabled ? 'Plugin enabled.' : 'Plugin disabled.');
+    return this.state(id);
+  }
+
+  clearCache(id: string): PluginRuntimeState {
+    const plugin = this.get(id);
+    this.assertIdle(plugin);
+    this.storage.clearCache(id);
+    this.log(plugin, 'Plugin cache cleared.');
+    return this.state(id);
+  }
+
+  private reset(plugin: Runtime): void {
+    plugin.open = false;
+    plugin.failures = 0;
+    plugin.lastError = null;
+  }
+
+  recover(id: string): PluginRuntimeState {
+    const plugin = this.get(id);
+    this.assertIdle(plugin);
+    this.reset(plugin);
+    this.log(plugin, 'Plugin circuit reset.');
+    return this.state(id);
+  }
+
+  async restart(id: string): Promise<PluginRuntimeState> {
+    const plugin = this.get(id);
+    this.assertIdle(plugin);
+    if (!this.settings(plugin).enabled) throw new PluginError('PLUGIN_DISABLED', 'Plugin is disabled.');
+    this.reset(plugin);
+    plugin.latencies = [];
+    plugin.doctor = null;
+    if (plugin.adapter.restart) {
+      await this.execute(id, 'restart', 'runtime', plugin.adapter.restart.bind(plugin.adapter), { monitor: false });
+    }
+    this.log(plugin, 'Plugin runtime restarted.');
+    return this.state(id);
+  }
+
+  async doctor(id: string): Promise<PluginDoctorResult> {
+    const plugin = this.get(id);
+    return this.execute(id, 'doctor', 'operator', async (ctx) => {
+      const secrets = (plugin.manifest.configSchema ?? []).filter((field) => field.secret)
+        .map((field) => ctx.config[field.key]).filter((value): value is string => typeof value === 'string' && Boolean(value))
+        .sort((a, b) => b.length - a.length);
+      const mask = (text: string) => secrets.reduce((value, secret) => value.replaceAll(secret, PLUGIN_SECRET_MASK), text);
+      const output = await plugin.adapter.doctor(ctx);
+      ctx.signal.throwIfAborted();
+      const checks = parsePluginDoctorChecks(output).map((check) => ({
+        key: mask(check.key), label: mask(check.label), status: check.status,
+        version: check.version && mask(check.version), detail: check.detail && mask(check.detail),
+        installCmd: check.installCmd && mask(check.installCmd),
+      }));
+      const summary = { pass: 0, warn: 0, fail: 0 };
+      for (const check of checks) summary[check.status]++;
+      const status = summary.fail ? 'fail' : summary.warn ? 'warn' : 'pass';
+      plugin.doctor = { status, ...summary };
+      const result = { id, status, checks } satisfies PluginDoctorResult;
+      if (status === 'fail') throw new PluginDoctorError(result);
+      return result;
+    }, { allowDisabled: true, monitor: false });
+  }
+
+  /** Adapters execute plugin code across a process boundary and honor the abort signal. */
+  async execute<T>(
+    id: string, toolName: string, caller: string, run: (ctx: PluginRuntimeContext) => Promise<T>,
+    options: { allowDisabled?: boolean; monitor?: boolean; timeoutMs?: number } = {},
+  ): Promise<T> {
+    const plugin = this.get(id);
+    const start = performance.now();
+    const timestamp = new Date().toISOString();
+    const record = (status: PluginInvocation['status'], summary: string) => {
+      if (options.monitor === false) return;
+      append(this.invocations, {
+        timestamp, pluginId: id, toolName, caller, durationMs: Math.round(performance.now() - start), status, summary,
+      }, 50);
+    };
+    try {
+      if (!options.allowDisabled && !this.settings(plugin).enabled) throw new PluginError('PLUGIN_DISABLED', 'Plugin is disabled.');
+      if (plugin.open) throw new PluginError('PLUGIN_CIRCUIT_OPEN', 'Plugin circuit is open. Recover or restart it before retrying.');
+      this.assertIdle(plugin);
+    } catch (error) {
+      if (error instanceof PluginError) record('blocked', error.message);
+      throw error;
+    }
+
+    const config = this.config(plugin, false);
+    if (!options.allowDisabled && plugin.manifest.configSchema?.some((field) =>
+      field.required && (!Object.hasOwn(config, field.key) || config[field.key] === ''))) {
+      throw new PluginError('PLUGIN_CONFIG_INVALID', 'Required plugin configuration is missing.');
+    }
+    const cachePath = this.storage.ensureCache(id);
+    const controller = new AbortController();
+    plugin.active = controller;
+    const operation = Promise.resolve().then(() => run({ config, cachePath, signal: controller.signal }));
+    const release = () => { plugin.active = undefined; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new PluginError('PLUGIN_TIMEOUT', messages.PLUGIN_TIMEOUT!));
+          controller.abort();
+        }, options.timeoutMs ?? this.options.timeoutMs ?? 30_000);
+      });
+      const result = await Promise.race([timeout, operation]);
+      this.reset(plugin);
+      this.log(plugin, 'Plugin invocation completed.');
+      record('success', 'Plugin invocation completed.');
+      return result;
+    } catch (error) {
+      const code = error instanceof PluginError && Object.hasOwn(messages, error.code) ? error.code : 'PLUGIN_CALL_FAILED';
+      const failure = new PluginError(code, messages[code]!);
+      plugin.failures++;
+      plugin.open = code === 'PLUGIN_TIMEOUT' || code === 'PLUGIN_PROCESS_EXIT' || plugin.failures >= (this.options.threshold ?? 3);
+      plugin.lastError = failure.failure();
+      this.log(plugin, failure.message, code);
+      if (plugin.open) this.log(plugin, 'Plugin circuit opened.', 'PLUGIN_CIRCUIT_OPEN');
+      record('failed', failure.message);
+      throw error instanceof PluginDoctorError ? error : failure;
+    } finally {
+      clearTimeout(timer);
+      // A timed-out process still owns its cache until the adapter confirms it has stopped.
+      if (controller.signal.aborted) void operation.then(release, release);
+      else release();
+      append(plugin.latencies, Math.round(performance.now() - start), 100);
+    }
+  }
+}

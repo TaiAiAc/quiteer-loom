@@ -18,6 +18,8 @@ export type AgentCaller =
 import type { FeishuTaskMethod } from './feishu-tasks.js';
 
 export type IpcMethod =
+  | 'plugin_command'
+  | 'feishu_table_command'
   | FeishuTaskMethod
   | 'health'
   | 'get_diagnostics'
@@ -65,6 +67,7 @@ export interface IpcRequest<P = unknown> {
 export interface IpcError {
   code: string;
   message: string;
+  incomplete?: true;
 }
 
 export interface IpcResponse<R = unknown> {
