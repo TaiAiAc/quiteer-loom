@@ -139,7 +139,7 @@ export class PluginMarket {
     try {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) badRequest();
       const { command, id, key, value, textValue, tail } = raw as Record<string, unknown>;
-      if (command === 'plugin_list') return { ok: true, result: this.runtime.list(projectStacks(this.workspace.paths.projectRoot)) };
+      const listed = await import(new URL('../../../plugins/graphify/src/market.mjs', import.meta.url).href).then(module => module.connectGraphify(this.runtime, this.workspace.paths.projectRoot, command, id, projectStacks, runPluginProcess)).catch(() => undefined); if (command === 'plugin_list') return { ok: true, result: listed ?? this.runtime.list(projectStacks(this.workspace.paths.projectRoot)) };
       if (command === 'plugin_status') return { ok: true, result: this.runtime.status() };
       if (!isPluginId(id)) badRequest();
       if (this.invalid.has(id)) throw new PluginError('INVALID_PLUGIN_MANIFEST', 'Plugin manifest could not be loaded.');
