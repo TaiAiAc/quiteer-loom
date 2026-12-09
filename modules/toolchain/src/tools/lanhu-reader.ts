@@ -216,6 +216,7 @@ async function inspectPlayer(
 }
 
 const HEAVY_RESOURCE_TYPES = new Set(['image', 'media', 'font']);
+const SCREENSHOT_BLOCKED_TYPES = new Set(['media']);
 
 async function withLanhuSession<T>(
   context: BrowserContext,
@@ -226,14 +227,14 @@ async function withLanhuSession<T>(
     manifestTasks: Promise<void>[];
     getBackoff: () => LanhuRateLimit | undefined;
   }) => Promise<T>,
-  blockHeavyAssets = false,
+  blockedTypes?: ReadonlySet<string>,
 ): Promise<T> {
   let backoff: LanhuRateLimit | undefined;
   await context.route('**/*', async route => {
     const request = route.request();
     const rawUrl = request.url();
     if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) return route.continue();
-    if (blockHeavyAssets && HEAVY_RESOURCE_TYPES.has(request.resourceType())) return route.abort();
+    if (blockedTypes?.has(request.resourceType())) return route.abort();
     let target: URL;
     try { target = new URL(rawUrl); } catch { return route.abort(); }
     if (backoff || !isLanhuAssetRequest(source, target, request.method())) return route.abort();
@@ -263,8 +264,13 @@ async function withLanhuSession<T>(
       );
     }
   });
-  try { return await run({ failedDocuments, manifestPages, manifestTasks, getBackoff: () => backoff }); }
-  finally { if (backoff) throw backoff; }
+  try {
+    const result = await run({ failedDocuments, manifestPages, manifestTasks, getBackoff: () => backoff });
+    if (backoff) throw backoff;
+    return result;
+  } catch (error) {
+    throw backoff ?? error;
+  }
 }
 
 export async function readLanhu(context: BrowserContext, source: URL, query: string, started?: () => void): Promise<string> {
@@ -299,9 +305,17 @@ export async function readLanhuCatalog(context: BrowserContext, source: URL): Pr
   });
 }
 
+export interface LanhuPage {
+  title: string;
+  url: string;
+  body: string;
+  screenshot?: Buffer;
+}
+
 export interface LanhuBatchOptions {
+  captureScreenshot?: boolean;
   started?: () => void;
-  onPage?: (page: { title: string; url: string; body: string }) => void;
+  onPage?: (page: LanhuPage) => void;
   shouldAbort?: () => boolean;
   delayRangeMs?: [number, number];
 }
@@ -311,14 +325,14 @@ export async function readLanhuPagesBatch(
   source: URL,
   targets: Entry[],
   optionsOrStarted?: LanhuBatchOptions | (() => void),
-): Promise<Array<{ title: string; url: string; body: string }>> {
+): Promise<LanhuPage[]> {
   const options: LanhuBatchOptions = typeof optionsOrStarted === 'function' ? { started: optionsOrStarted } : (optionsOrStarted ?? {});
   const [minDelay, maxDelay] = options.delayRangeMs ?? [1200, 2200];
   return withLanhuSession(context, source, async ({ failedDocuments, getBackoff }) => {
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     options.started?.();
-    const results: Array<{ title: string; url: string; body: string }> = [];
+    const results: LanhuPage[] = [];
     for (let i = 0; i < targets.length; i++) {
       if (getBackoff() || options.shouldAbort?.()) break;
       const entry = targets[i];
@@ -333,8 +347,13 @@ export async function readLanhuPagesBatch(
       const body = bodies.map(b => b.body).filter(Boolean).join('\n\n').slice(0, 24000);
       if (getBackoff()) throw getBackoff();
       const item = { title: entry.title, url: target.href, body };
-      results.push(item);
-      options.onPage?.(item);
+      const screenshot = options.captureScreenshot && body.trim()
+        ? await page.screenshot({ timeout: 5_000 })
+        : undefined;
+      if (getBackoff()) throw getBackoff();
+      if (screenshot && !options.onPage) results.push({ ...item, screenshot });
+      else results.push(item);
+      options.onPage?.({ ...item, screenshot });
       if (i + 1 < targets.length && !getBackoff() && !options.shouldAbort?.()) {
         const span = Math.max(0, maxDelay - minDelay);
         const jitterDelay = minDelay + Math.floor(Math.random() * (span + 1));
@@ -345,7 +364,7 @@ export async function readLanhuPagesBatch(
       }
     }
     return results;
-  }, true);
+  }, options.captureScreenshot ? SCREENSHOT_BLOCKED_TYPES : HEAVY_RESOURCE_TYPES);
 }
 
 function stripUrlQuery(rawUrl: string): string {

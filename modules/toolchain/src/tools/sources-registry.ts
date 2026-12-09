@@ -10,21 +10,13 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from './task-packet.js';
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 import { isPluginId, PluginError } from '@shadow/protocol';
-import type { PluginRuntimeManager } from '@shadow/protocol';
+import type { PluginRuntimeContext, PluginRuntimeManager } from '@shadow/protocol';
 import { runPluginProcess } from '../plugins/process.js';
 
-import {
-  cancelLanhuQueue,
-  enqueueLanhuSelectedPages,
-  getLanhuCatalogState,
-  pullLanhuSelectedPages,
-  readLanhuCachedPage,
-  readLanhuSnapshot,
-  requestsLanhuPull,
-  retryFailedLanhuPages,
-  syncLanhuCatalog,
-  updateLanhuSelection,
-} from './lanhu-policy.js';
+import { manageCatalog } from './lanhu-catalog.js';
+import type { LanhuCatalogParams } from './lanhu-catalog.js';
+import type { PluginMarket } from '../plugins/market.js';
+import { LANHU_PLUGIN_ID, readLanhuSnapshot, requestsLanhuPull } from './lanhu-policy.js';
 import { documentUrl, relevance } from './document-reader.js';
 import {
   documentSession,
@@ -58,7 +50,8 @@ export interface ConfiguredDataSource {
 
 export function isDocumentSource(source: ConfiguredDataSource): boolean {
   return source.kind === 'api-doc' || source.kind === 'scenario' ||
-    (source.kind === 'lanhu' && source.pluginId === 'quiteer-plugin-lanhu' && !resolvePluginDir(source.pluginId));
+    (source.kind === 'lanhu' && (source.pluginId === LANHU_PLUGIN_ID ||
+      (source.pluginId === 'quiteer-plugin-lanhu' && !resolvePluginDir(source.pluginId))));
 }
 
 export async function manageDocumentLogin(workspace: ShadowWorkspace, alias: string, action: LoginAction) {
@@ -67,85 +60,16 @@ export async function manageDocumentLogin(workspace: ShadowWorkspace, alias: str
   return { compactText: await documentSession(workspace, source.url, action, source.kind === 'lanhu') };
 }
 
-export async function manageLanhuCatalog(
-  workspace: ShadowWorkspace,
-  params: {
-    alias: string;
-    action: 'get' | 'sync' | 'select' | 'pull' | 'refresh' | 'enqueue' | 'enqueue-refresh' | 'retry-failed' | 'cancel' | 'page';
-    selectedUrls?: string[];
-    pageUrl?: string;
-  },
-) {
+export async function manageLanhuCatalog(workspace: ShadowWorkspace, params: LanhuCatalogParams, market: PluginMarket) {
   const source = listConfiguredSources(workspace).find(s => s.alias === params.alias);
   if (!source || source.kind !== 'lanhu') throw new Error('请选择当前项目已登记的蓝湖来源。');
-  if (params.action === 'get') {
-    const state = getLanhuCatalogState(workspace.paths.rootDir, source.url);
-    const failedCount = state.queue?.failedPages?.length || state.catalog?.failedPages?.length || 0;
-    const syncedCount = state.catalog?.pages.filter(p => Boolean(p.syncedAt)).length ?? 0;
-    const compactText = state.queue?.running
-      ? `正在队列拉取：${state.queue.completed} / ${state.queue.total} 页${state.queue.currentTitle ? `（${state.queue.currentTitle}）` : ''}…`
-      : state.catalog
-        ? (failedCount > 0
-          ? `已同步 ${syncedCount} / ${state.catalog.pages.length} 页（${failedCount} 页待重试）。`
-          : `已同步 ${state.catalog.pages.length} 个目录页。`)
-        : '尚未同步蓝湖目录。';
-    return { ...state, compactText };
-  }
-  if (params.action === 'sync') {
-    const saved = await syncLanhuCatalog(workspace.paths.rootDir, source.url, () => syncLanhuCatalogFromSource(workspace, source.url));
-    return { ...saved, queue: null, compactText: `已同步蓝湖目录，共 ${saved.catalog.pages.length} 个页面。` };
-  }
-  if (params.action === 'select') {
-    const saved = updateLanhuSelection(workspace.paths.rootDir, source.url, params.selectedUrls ?? []);
-    return { ...saved, queue: null, compactText: `已保存勾选 ${saved.catalog.selectedUrls.length} 个页面。` };
-  }
-  if (params.action === 'cancel') {
-    const state = cancelLanhuQueue(workspace.paths.rootDir, source.url);
-    return { ...state, compactText: '已请求停止拉取队列，已保存已完成页面。' };
-  }
-  if (params.action === 'page') {
-    if (!params.pageUrl) throw new Error('请指定要查看的蓝湖页面地址。');
-    const page = readLanhuCachedPage(workspace.paths.rootDir, source.url, params.pageUrl);
-    return { page, compactText: page ? page.body : '该页面尚未拉取到本地。' };
-  }
-  const runBatch = async (
-    targets: Array<{ title: string; url: string }>,
-    started: () => void,
-    onPage: (page: { title: string; url: string; body: string; at: number }) => void,
-    shouldAbort: () => boolean,
-  ) => {
-    const fetched = await fetchLanhuPagesFromSource(
-      workspace,
-      source.url,
-      targets,
-      started,
-      item => onPage({ ...item, at: Date.now() }),
-      shouldAbort,
-    );
-    return fetched.map(item => ({ ...item, at: Date.now() }));
-  };
-  if (params.action === 'enqueue' || params.action === 'enqueue-refresh') {
-    const res = enqueueLanhuSelectedPages(workspace.paths.rootDir, source.url, params.selectedUrls ?? [], runBatch, { skipCached: !['refresh', 'enqueue-refresh'].includes(params.action) });
-    return {
-      ...res,
-      compactText: res.message || `已加入串行队列（${res.queue.total} 页），将自动控频逐页拉取…`,
-    };
-  }
-  if (params.action === 'retry-failed') {
-    const res = retryFailedLanhuPages(workspace.paths.rootDir, source.url, runBatch, params.selectedUrls);
-    return {
-      ...res,
-      compactText: res.message || `已将 ${res.queue.total} 个失败页面重新加入串行队列…`,
-    };
-  }
-  if (params.action === 'pull' || params.action === 'refresh') {
-    const result = await pullLanhuSelectedPages(workspace.paths.rootDir, source.url, params.selectedUrls ?? [], runBatch, { skipCached: !['refresh', 'enqueue-refresh'].includes(params.action) });
-    return {
-      ...result,
-      compactText: result.message || `已拉取并保存 ${result.pulledCount} 个页面。`,
-    };
-  }
-  throw new Error('未知的蓝湖目录操作。');
+  market.prepareLanhuCache();
+  return manageCatalog(workspace.paths.rootDir, source.url, params, {
+    run: (action, task) => market.runLanhu(action, currentHistoryCaller(), task),
+    sync: ctx => syncLanhuCatalogFromSource(workspace, source.url, ctx),
+    fetch: (ctx, targets, started, onPage, shouldAbort) =>
+      fetchLanhuPagesFromSource(workspace, source.url, targets, ctx, started, onPage, shouldAbort),
+  });
 }
 
 export function resolveSource(sources: ConfiguredDataSource[], query: string): ConfiguredDataSource {
@@ -306,7 +230,7 @@ export async function pullConfiguredSource(
   question?: string,
   live?: { feishuOnly?: boolean; taskLookup?: boolean },
   refresh = false,
-  runtime?: PluginRuntimeManager,
+  market?: PluginMarket,
 ): Promise<{
   source: ConfiguredDataSource;
   packet: VersionedAgentTaskPacket | null;
@@ -319,10 +243,14 @@ export async function pullConfiguredSource(
   if (matched.kind === 'lanhu') {
     const intent = question ?? (query === matched.alias || query === matched.taskId ? '' : query);
     const explicit = !live?.taskLookup && (refresh || requestsLanhuPull(intent));
-    const result = await readLanhuSnapshot(workspace.paths.rootDir, matched.url, explicit, async started => {
-      if (isDocumentSource(matched)) return readSourceDocument(workspace, matched.url, question || query, true, started);
-      return (await pullPlugin(workspace, matched, true, started, runtime)).compactText;
-    }, intent);
+    market?.prepareLanhuCache();
+    const builtin = isDocumentSource(matched);
+    const fetch = (ctx?: PluginRuntimeContext) => async (started: () => void) => {
+      if (builtin) return readSourceDocument(workspace, matched.url, question || query, true, started, ctx);
+      return (await pullPlugin(workspace, matched, true, started, market?.runtime)).compactText;
+    };
+    const result = await readLanhuSnapshot(workspace.paths.rootDir, matched.url, explicit, fetch(), intent,
+      builtin && market ? run => market.runLanhu('pull_source', currentHistoryCaller(), ctx => run(fetch(ctx))) : undefined);
     return { source: matched, packet: null, pluginStdout: '', ...result };
   }
   const verified = (body: string) => live ? '[本次读取 ' + new Date().toISOString() + ' · ' + matched.alias + ']\n' + body : body;
@@ -331,7 +259,7 @@ export async function pullConfiguredSource(
     return { source: matched, packet: null, pluginStdout: '', compactText: verified(compactText) };
   }
 
-  const result = await pullPlugin(workspace, matched, Boolean(live), undefined, runtime);
+  const result = await pullPlugin(workspace, matched, Boolean(live), undefined, market?.runtime);
   return { ...result, compactText: verified(result.compactText) };
 }
 

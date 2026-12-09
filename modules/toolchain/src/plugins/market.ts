@@ -5,10 +5,14 @@ import { fileURLToPath } from 'node:url';
 import {
   isPluginId, parseLoomPluginManifest, PluginDoctorError, PluginError, PluginRuntimeManager,
 } from '@shadow/protocol';
-import type { PluginCommandName, PluginCommandResult } from '@shadow/protocol';
+import type { PluginCommandName, PluginCommandResult, PluginRuntimeContext } from '@shadow/protocol';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { runPluginProcess } from './process.js';
 import { LocalPluginStorage } from './storage.js';
+import { LANHU_MANIFEST, loadLanhuAdapter, loadPluginModule } from './adapters.js';
+import { LANHU_PLUGIN_ID, LanhuDeferredError, lanhuCooldown, migrateSnapshots, resetLanhuQueues } from '../tools/lanhu-policy.js';
+import { hasLanhuSession } from '../tools/document-session.js';
+import { listConfiguredSources } from '../tools/sources-registry.js';
 
 const DBHUB_ID = 'dbhub';
 const DBHUB_MANIFEST = new URL('../../../plugins/dbhub/plugin.json', import.meta.url);
@@ -28,14 +32,6 @@ function readManifest(file: string): unknown {
     throw new PluginError('INVALID_PLUGIN_MANIFEST', 'Plugin manifest must be a regular JSON file up to 128 KiB.');
   }
   return JSON.parse(fs.readFileSync(file, 'utf8'));
-}
-
-async function loadPluginModule<T>(entry: URL): Promise<T> {
-  try {
-    return await import(entry.href) as T;
-  } catch {
-    throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Plugin runtime adapter could not be loaded.');
-  }
 }
 
 function projectStacks(root: string, detectDbhubStacks?: typeof import('../../../plugins/dbhub/src/recommend.mjs')['detectDbhubStacks']): Set<string> {
@@ -88,16 +84,18 @@ export function pluginFailure(error: unknown): Extract<PluginCommandResult<Plugi
 
 export class PluginMarket {
   readonly runtime: PluginRuntimeManager;
+  private readonly storage: LocalPluginStorage;
   private readonly invalid = new Set<string>();
   private readonly descriptorsOnly = new Set<string>();
 
   constructor(private readonly workspace: ShadowWorkspace, configRoot = path.join(os.homedir(), '.config', 'quiteer-loom')) {
-    this.runtime = new PluginRuntimeManager(new LocalPluginStorage(
+    this.storage = new LocalPluginStorage(
       workspace.paths.projectRoot,
       path.join(workspace.paths.rootDir, 'plugins'),
       path.join(configRoot, 'plugin-settings', workspace.paths.projectHash),
       new Map([[DBHUB_ID, path.join(configRoot, 'secrets', workspace.paths.projectHash)]]),
-    ), { timeoutMs: 300_000 });
+    );
+    this.runtime = new PluginRuntimeManager(this.storage, { timeoutMs: 300_000 });
 
     try {
       const legacy = readManifest(fileURLToPath(FEISHU_MANIFEST)) as Record<string, unknown>;
@@ -154,11 +152,23 @@ export class PluginMarket {
       this.invalid.add('flutter-dart');
     }
 
+    try {
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(LANHU_MANIFEST)));
+      if (manifest.id !== LANHU_PLUGIN_ID) throw new Error('Built-in plugin ID mismatch.');
+      this.runtime.register(manifest, {
+        doctor: async ctx => (await loadLanhuAdapter()).doctor(ctx,
+          listConfiguredSources(workspace).filter(source => source.kind === 'lanhu').map(source => source.url),
+          address => hasLanhuSession(workspace, address), lanhuCooldown),
+      }, true);
+    } catch {
+      this.invalid.add(LANHU_PLUGIN_ID);
+    }
+
     const catalog = path.join(configRoot, 'plugins');
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const folder of fs.readdirSync(catalog, { withFileTypes: true })) {
       const id = folder.name;
-      if (!folder.isDirectory() || !isPluginId(id) || [FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart'].includes(id)) continue;
+      if (!folder.isDirectory() || !isPluginId(id) || [FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart', LANHU_PLUGIN_ID].includes(id)) continue;
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
       try {
@@ -180,6 +190,42 @@ export class PluginMarket {
     }
   }
 
+  prepareLanhuCache(): void {
+    if (!this.runtime.has(LANHU_PLUGIN_ID) && fs.existsSync(LANHU_MANIFEST)) {
+      throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', '蓝湖插件适配器不可用。');
+    }
+    this.storage.ensureCache(LANHU_PLUGIN_ID);
+    try {
+      migrateSnapshots(this.workspace.paths.rootDir);
+    } catch (error) {
+      throw new PluginError('PLUGIN_STORAGE_ERROR', error instanceof Error ? error.message : '蓝湖缓存迁移失败。');
+    }
+  }
+
+  async runLanhu<T>(action: string, caller: string, task: (ctx: PluginRuntimeContext) => Promise<T>): Promise<T> {
+    // The standalone toolchain keeps its existing prototype reader when no plugin bundle is present.
+    if (!this.runtime.has(LANHU_PLUGIN_ID) && !fs.existsSync(LANHU_MANIFEST)) {
+      return task({
+        cachePath: this.storage.ensureCache(LANHU_PLUGIN_ID),
+        config: {},
+        signal: AbortSignal.timeout(300_000),
+      });
+    }
+    let original: unknown;
+    try {
+      return await this.runtime.execute(LANHU_PLUGIN_ID, action, caller, async ctx => {
+        try { return await task(ctx); }
+        catch (error) { original = error; throw error; }
+      }, { countFailure: error => !(error instanceof LanhuDeferredError) });
+    } catch (error) {
+      // Preserve the existing source CLI diagnostics. Runtime telemetry uses generic failures.
+      if (error instanceof PluginError && error.code === 'PLUGIN_CALL_FAILED' && original instanceof Error) {
+        throw new PluginError(error.code, original.message);
+      }
+      throw error;
+    }
+  }
+
   async command(raw: unknown): Promise<PluginCommandResult<PluginCommandName>> {
     try {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) badRequest();
@@ -192,9 +238,17 @@ export class PluginMarket {
         .then(module => module.connectGraphify(this.runtime, this.workspace.paths.projectRoot, command, id, stacksFor, runPluginProcess))
         .catch(() => undefined);
       if (command === 'plugin_list') return { ok: true, result: graphify ?? this.runtime.list(stacksFor(this.workspace.paths.projectRoot)) };
-      if (command === 'plugin_status') return { ok: true, result: this.runtime.status() };
+      if (command === 'plugin_status') {
+        if (this.runtime.has(LANHU_PLUGIN_ID) && fs.existsSync(path.join(this.workspace.paths.rootDir, 'lanhu-snapshots'))) {
+          this.prepareLanhuCache();
+        }
+        return { ok: true, result: this.runtime.status() };
+      }
       if (!isPluginId(id)) badRequest();
       if (this.invalid.has(id)) throw new PluginError('INVALID_PLUGIN_MANIFEST', 'Plugin manifest could not be loaded.');
+      if (id === LANHU_PLUGIN_ID && (command === 'plugin_doctor' || command === 'plugin_cache_clear')) {
+        this.prepareLanhuCache();
+      }
       switch (command) {
         case 'plugin_schema': {
           if (id !== DBHUB_ID || (objectType !== undefined && (typeof objectType !== 'string' || !databaseObjectTypes.has(objectType)))
@@ -223,7 +277,11 @@ export class PluginMarket {
           }
           return { ok: true, result: this.runtime.configSet(id, key, value, textValue === true) };
         }
-        case 'plugin_cache_clear': return { ok: true, result: this.runtime.clearCache(id) };
+        case 'plugin_cache_clear': {
+          const result = this.runtime.clearCache(id);
+          if (id === LANHU_PLUGIN_ID) resetLanhuQueues(this.workspace.paths.rootDir);
+          return { ok: true, result };
+        }
         case 'plugin_logs':
           if (tail !== undefined && typeof tail !== 'number') badRequest();
           return { ok: true, result: this.runtime.logs(id, tail) };

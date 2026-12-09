@@ -518,6 +518,18 @@ test('Lanhu stdio returns only the current prototype, selects sitemap pages and 
     const immediate = await pull('拉取退款确认页');
     assert.ok(!immediate.error, immediate.text);
     assert.match(immediate.text, /审核期限九天/);
+    clock += 610_000;
+    const synced = await ipc.call<{ catalog: { pages: Array<{ url: string }> } }>('lanhu_catalog', { alias: 'checkout', action: 'sync' }, 45_000);
+    const detail = synced.catalog.pages.find(page => new URL(page.url).pathname === '/refund.html');
+    assert.ok(detail);
+    const preview = () => ipc.call<{ page: { body: string; screenshotPath: string } }>('lanhu_catalog',
+      { alias: 'checkout', action: 'page', pageUrl: detail.url });
+    const fetchPage = () => ipc.call('lanhu_catalog', { alias: 'checkout', action: 'refresh', selectedUrls: [detail.url] }, 45_000);
+    await fetchPage();
+    const { page } = await preview();
+    assert.match(page.body, /审核期限九天/);
+    assert.ok(page.screenshotPath.startsWith(path.join(ws.paths.rootDir, 'plugins', 'lanhu-design') + path.sep));
+    assert.equal(fs.readFileSync(page.screenshotPath).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
     assert.equal((await ipc.call<{compactText:string}>('document_login', {alias:'checkout', action:'status'})).compactText, '未保存登录');
     assert.deepEqual(fs.readdirSync(project), []);
   });

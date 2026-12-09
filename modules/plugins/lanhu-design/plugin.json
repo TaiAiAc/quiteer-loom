@@ -1,0 +1,49 @@
+{
+  "manifestVersion": 1,
+  "id": "lanhu-design",
+  "name": "蓝湖原型",
+  "version": "0.4.0",
+  "description": "同步已登记的蓝湖原型目录、页面快照和截图。",
+  "category": "requirements",
+  "tags": [
+    "prototype",
+    "lanhu"
+  ],
+  "recommendedForStacks": [],
+  "runtimeMode": "in-process",
+  "uiSurface": "workspace-page",
+  "workspaceRoute": {
+    "routeId": "sources-lanhu",
+    "label": "蓝湖原型",
+    "icon": "lucide:layers"
+  },
+  "configSchema": [
+    {
+      "key": "cookie",
+      "label": "蓝湖 Cookie",
+      "type": "string",
+      "secret": true
+    },
+    {
+      "key": "token",
+      "label": "蓝湖 Token",
+      "type": "string",
+      "secret": true
+    },
+    {
+      "key": "tokenCookieName",
+      "label": "Token 对应的 Cookie 名称",
+      "type": "string"
+    }
+  ],
+  "capabilities": [
+    {
+      "kind": "cli",
+      "name": "sources catalog"
+    },
+    {
+      "kind": "mcp",
+      "name": "pull_source"
+    }
+  ]
+}
