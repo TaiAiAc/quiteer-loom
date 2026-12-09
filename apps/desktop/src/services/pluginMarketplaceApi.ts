@@ -115,8 +115,9 @@ export type MarketplaceReply =
 export type MarketplaceMockTransport = (request: MarketplaceRequest) => Promise<MarketplaceReply>;
 export type MarketplaceResult = Extract<MarketplaceReply, { ok: true }> & { source: 'ipc' | 'mock'; warning?: string };
 
-type CommandArgs<K extends PluginCommandName> = { projectRoot: string } & PluginCommands[K]['args'];
-export type PluginTransport = <K extends PluginCommandName>(command: K, args: CommandArgs<K>) => Promise<unknown>;
+type MarketplaceCommand = Exclude<PluginCommandName, 'plugin_schema'>;
+type CommandArgs<K extends MarketplaceCommand> = { projectRoot: string } & PluginCommands[K]['args'];
+export type PluginTransport = <K extends MarketplaceCommand>(command: K, args: CommandArgs<K>) => Promise<unknown>;
 
 const tauriCommands = {
   plugin_list: (args) => invoke('plugin_list', args),
@@ -130,10 +131,10 @@ const tauriCommands = {
   plugin_logs: (args) => invoke('plugin_logs', args),
   plugin_restart: (args) => invoke('plugin_restart', args),
   plugin_recover: (args) => invoke('plugin_recover', args),
-} satisfies { [K in PluginCommandName]: (args: CommandArgs<K>) => Promise<unknown> };
+} satisfies { [K in MarketplaceCommand]: (args: CommandArgs<K>) => Promise<unknown> };
 
 const tauriTransport: PluginTransport = (command, args) => {
-  const handlers: { [K in PluginCommandName]: (args: CommandArgs<K>) => Promise<unknown> } = tauriCommands;
+  const handlers: { [K in MarketplaceCommand]: (args: CommandArgs<K>) => Promise<unknown> } = tauriCommands;
   return handlers[command](args);
 };
 
@@ -195,7 +196,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
   let doctorProject: string | undefined;
   let recentChecks = new Map<string, DoctorCheck[]>();
 
-  async function command<K extends PluginCommandName>(
+  async function command<K extends MarketplaceCommand>(
     projectRoot: string, name: K, args: PluginCommands[K]['args'],
   ): Promise<PluginCommandResult<K>> {
     if (!send) throw new Error('当前环境不支持插件 IPC。');
@@ -206,7 +207,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
     return invalid(name);
   }
 
-  async function call<K extends PluginCommandName>(projectRoot: string, name: K, args: PluginCommands[K]['args']) {
+  async function call<K extends MarketplaceCommand>(projectRoot: string, name: K, args: PluginCommands[K]['args']) {
     const reply = await command(projectRoot, name, args);
     if (!reply.ok) throw new Error(`${reply.code}：${reply.message}`);
     return reply.result;

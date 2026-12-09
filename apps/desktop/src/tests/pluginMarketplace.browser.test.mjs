@@ -42,27 +42,48 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     const lanhu = card('蓝湖设计稿');
 
     const search = center.getByRole('textbox', { name: '搜索插件', exact: true });
+    const categories = center.getByRole('group', { name: '插件分类' });
+    assert.equal(await categories.getByRole('button', { name: /安全与运维/ }).count(), 0);
+    assert.equal(await categories.getByRole('button', { name: /诊断与运维/ }).count(), 1);
+    assert.equal(await card('Context7').getByText('零配置 · 开启即自动接入').count(), 1);
     await search.fill('shellcheck');
     await shellcheck.getByRole('button', { name: '复制命令' }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'winget install --id koalaman.shellcheck --exact');
     assert.equal(await shellcheck.getByRole('button', { name: '配置与详情' }).count(), 0);
     assert.equal(await center.locator('.marketplace-card').count(), 1);
     await search.fill('');
-    await center.getByText('数据库', { exact: true }).first().click();
+    await categories.getByRole('button', { name: /数据库/ }).click();
     assert.equal(await center.locator('.marketplace-card').count(), 1);
-    await card('DBHub 数据库').getByRole('button', { name: '配置与详情' }).waitFor();
-    await center.getByText('全部', { exact: true }).first().click();
+    await card('DBHub 数据库').getByRole('button', { name: '配置与详情' }).click();
+    const databaseDrawer = page.getByRole('dialog', { name: /DBHub 数据库/ });
+    await databaseDrawer.getByText('配置只读连接后重新体检。').waitFor();
+    const databaseType = databaseDrawer.getByRole('combobox', { name: '数据库类型' });
+    assert.deepEqual(await databaseType.locator('option').evaluateAll(options => options.slice(1).map(option => option.value)),
+      ['postgres', 'mysql', 'sqlite', 'sqlserver']);
+    assert.equal(await databaseDrawer.getByRole('switch', { name: '只读模式' }).getAttribute('aria-checked'), 'true');
+    const saveDatabase = databaseDrawer.getByRole('button', { name: '保存配置' });
+    assert.equal(await saveDatabase.isDisabled(), true);
+    await databaseType.selectOption('sqlite');
+    assert.equal(await saveDatabase.isEnabled(), true);
+    await page.keyboard.press('Escape');
+    await databaseDrawer.waitFor({ state: 'hidden' });
+    await categories.getByRole('button', { name: /全部/ }).click();
     await center.getByText('运转总控台', { exact: true }).click();
     await center.getByRole('row', { name: /Graphify 代码图谱/ }).first().getByText('已熔断', { exact: true }).waitFor();
+    assert.deepEqual(await center.getByRole('table', { name: '插件运行状态' }).locator('tbody [data-status]').evaluateAll(
+      badges => badges.map(badge => badge.dataset.status),
+    ), ['circuit-open', 'degraded', 'running', 'running', 'idle', 'disabled', 'disabled', 'disabled']);
+    await center.getByText('核心内核隔离保护中', { exact: true }).waitFor();
     await capture('operations');
     await center.getByText('插件市场', { exact: true }).click();
     await center.getByRole('button', { name: '快速启用 Vue 语言工具' }).click();
     assert.equal(await card('Vue 语言工具').getByRole('switch').getAttribute('aria-checked'), 'true');
 
     await graphify.getByRole('button', { name: '环境体检', exact: true }).click();
-    const drawer = page.getByRole('dialog', { name: '插件详情' });
+    const drawer = page.getByRole('dialog', { name: /Graphify 代码图谱/ });
     const secret = drawer.getByLabel('访问令牌', { exact: true });
     await secret.waitFor();
+    assert.equal(await drawer.getByRole('button', { name: '重新体检' }).isEnabled(), true);
     assert.equal(await secret.inputValue(), '********');
     assert.equal(Math.round((await drawer.boundingBox()).width), 520);
     assert.equal(await secret.getAttribute('type'), 'password');
@@ -113,6 +134,12 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     await capture('logs');
     await page.keyboard.press('Escape');
     await logs.waitFor({ state: 'hidden' });
+
+    const themeSwitch = page.getByRole('switch', { name: '切换夜间模式' });
+    const lightStatusColor = await row.getByText('空闲', { exact: true }).evaluate(el => getComputedStyle(el).backgroundColor);
+    await themeSwitch.click();
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === 'dark');
+    assert.notEqual(await row.getByText('空闲', { exact: true }).evaluate(el => getComputedStyle(el).backgroundColor), lightStatusColor);
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

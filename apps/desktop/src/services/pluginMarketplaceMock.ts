@@ -53,9 +53,7 @@ const catalog: PluginEntry[] = [
   },
   {
     ...samplePlugin({ id: 'dbhub', name: 'DBHub 数据库', description: '只读查询数据库并查看表结构。', category: '数据库', icon: 'lucide:database', mode: 'mcp-bridge' },
-      { enabled: false, status: 'degraded', statusDetail: '需要配置数据库连接', doctor: [
-        { id: 'mcp', label: '数据库连接', status: 'missing', message: '配置只读连接后重新体检。' },
-      ] }),
+      { enabled: false, status: 'degraded', statusDetail: '需要配置数据库连接' }),
     uiSurface: 'drawer',
   },
   {
@@ -74,7 +72,11 @@ const catalog: PluginEntry[] = [
 
 function sampleDetails(plugin: PluginEntry, cacheWorkspace: string): PluginDetails {
   const configSchema: PluginDetails['configSchema'] = plugin.id === 'dbhub'
-    ? [{ key: 'connection', label: '只读连接字符串', type: 'string', secret: true, required: true, description: '使用数据库管理员分配的只读账号。' }]
+    ? [
+        { key: 'connection', label: '只读连接字符串', type: 'string', secret: true, required: true, description: '使用数据库管理员分配的只读账号。' },
+        { key: 'dbType', label: '数据库类型（postgres / mysql / sqlite / sqlserver）', type: 'string', required: true },
+        { key: 'readonly', label: '只读模式', type: 'boolean', description: '使用只读权限探查数据库结构。' },
+      ]
     : [
         { key: 'timeout', label: '查询超时（秒）', type: 'number', min: 1, max: 180, required: true },
         { key: 'token', label: '访问令牌', type: 'string', secret: true },
@@ -83,7 +85,7 @@ function sampleDetails(plugin: PluginEntry, cacheWorkspace: string): PluginDetai
 
   return {
     configSchema,
-    config: plugin.id === 'dbhub' ? {} : { timeout: 45, token: PLUGIN_SECRET_MASK, localOnly: true },
+    config: plugin.id === 'dbhub' ? { readonly: true } : { timeout: 45, token: PLUGIN_SECRET_MASK, localOnly: true },
     cachePath: `~/.cache/shadow-toolchain/${cacheWorkspace}/plugins/${plugin.id}/`,
     aiTools: [
       { name: 'Codex', status: 'synced' },
@@ -165,6 +167,9 @@ export function createMarketplaceMock(): MarketplaceMockTransport {
         log = request.enabled ? '已启用插件。' : '已停用插件。';
         break;
       case 'doctor':
+        if (entry.id === 'dbhub' && !details.config.connection) {
+          entry.doctor = [{ id: 'mcp', label: '数据库连接', status: 'missing', message: '配置只读连接后重新体检。' }];
+        }
         log = '环境体检已完成。';
         break;
       case 'save-config':

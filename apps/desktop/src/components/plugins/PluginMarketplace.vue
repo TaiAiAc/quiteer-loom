@@ -31,6 +31,8 @@ const discoveryError = shallowRef('');
 const detailsTarget = shallowRef<{ id: string; view: 'doctor' | 'config' }>();
 const detailsPlugin = computed(() => plugins.value.find(plugin => plugin.id === detailsTarget.value?.id && plugin.uiSurface === 'drawer'));
 const details = shallowRef<PluginDetails>();
+const doctorPending = shallowRef(false);
+const checked = new Set<string>();
 const logTarget = shallowRef<{ name: string; rows?: PluginLog[] }>();
 const activeView = computed(() => view.value === 'market' ? '刷新插件' : '刷新状态');
 
@@ -65,15 +67,32 @@ async function loadDetails(target = detailsTarget.value) {
 }
 
 async function openDetails(id: string, initialView: 'doctor' | 'config') {
+  const plugin = plugins.value.find(entry => entry.id === id);
+  if (!plugin) return;
   const target = { id, view: initialView };
   detailsTarget.value = target;
-  if (detailsTarget.value === target) await loadDetails(target);
-  if (initialView === 'doctor' && detailsTarget.value === target) await run({ action: 'doctor', pluginId: id });
+  details.value = undefined;
+  doctorPending.value = initialView === 'doctor' || (!plugin.doctor.length && !checked.has(id));
+  await loadDetails(target);
+  if (detailsTarget.value === target && doctorPending.value) await checkDetails(target);
+}
+
+async function checkDetails(target = detailsTarget.value, notify = false) {
+  if (!target) return;
+  doctorPending.value = true;
+  try {
+    const operation = { action: 'doctor', pluginId: target.id } as const;
+    const response = notify ? await runAndNotify(operation, '环境体检完成') : await run(operation);
+    if (detailsTarget.value === target && response && !response.warning) checked.add(target.id);
+  } finally {
+    if (detailsTarget.value === target) doctorPending.value = false;
+  }
 }
 
 function closeDetails() {
   detailsTarget.value = undefined;
   details.value = undefined;
+  doctorPending.value = false;
 }
 
 async function updateDetails(operation: MarketplaceOperation, message: string) {
@@ -134,6 +153,7 @@ onMounted(() => {
 onUnmounted(() => window.clearInterval(timer));
 watch(() => result.value?.source, (source, previous) => {
   if (source === previous) return;
+  checked.clear();
   closeDetails();
   logTarget.value = undefined;
 });
@@ -143,7 +163,7 @@ watch(() => result.value?.source, (source, previous) => {
   <section class="page-content marketplace-page" aria-label="插件中心" :aria-busy="busy">
     <header class="marketplace-top">
       <div class="marketplace-top-title">
-        <SSegment v-model="view" :items="views" aria-label="插件中心视图" />
+        <SSegment v-model="view" :items="views" size="sm" aria-label="插件中心视图" />
         <STag v-if="result?.source === 'mock'" color="warning" variant="soft" size="md" title="操作仅作用于当前会话的演示状态">演示数据</STag>
       </div>
       <div class="marketplace-actions">
@@ -181,9 +201,9 @@ watch(() => result.value?.source, (source, previous) => {
     </template>
 
     <PluginDetailsDrawer v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :plugin="detailsPlugin" :details="details"
-      :busy="busy" :error="error" :initial-view="detailsTarget.view" @close="closeDetails"
+      :busy="busy" :doctor-pending="doctorPending" :error="error" :initial-view="detailsTarget.view" @close="closeDetails"
       @toggle="enabled => setEnabled(detailsPlugin!.id, enabled)"
-      @doctor="runAndNotify({ action: 'doctor', pluginId: detailsPlugin.id }, '环境体检完成')"
+      @doctor="checkDetails(detailsTarget, true)"
       @save="saveConfig" @sync="syncTools" @clear="clearCache" @retry="() => loadDetails()"
       @copy="(value, label) => emit('copy', value, label)" />
 
