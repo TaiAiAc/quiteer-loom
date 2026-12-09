@@ -140,11 +140,25 @@ export class PluginMarket {
       this.invalid.add(DBHUB_ID);
     }
 
+    const flutterManifest = new URL('../../../plugins/flutter-dart/plugin.json', import.meta.url);
+    try {
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(flutterManifest)));
+      if (manifest.id !== 'flutter-dart') throw new Error('Built-in plugin ID mismatch.');
+      const entry = fileURLToPath(new URL('./src/cli.mjs', flutterManifest));
+      this.runtime.register(manifest, {
+        doctor: async ctx => JSON.parse(await runPluginProcess(entry, ['market-doctor'], ctx, {
+          input: JSON.stringify({ projectRoot: workspace.paths.projectRoot, config: ctx.config }),
+        })),
+      });
+    } catch {
+      this.invalid.add('flutter-dart');
+    }
+
     const catalog = path.join(configRoot, 'plugins');
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const folder of fs.readdirSync(catalog, { withFileTypes: true })) {
       const id = folder.name;
-      if (!folder.isDirectory() || !isPluginId(id) || [FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify'].includes(id)) continue;
+      if (!folder.isDirectory() || !isPluginId(id) || [FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart'].includes(id)) continue;
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
       try {
