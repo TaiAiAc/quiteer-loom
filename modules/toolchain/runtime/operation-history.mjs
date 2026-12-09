@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import lockfile from 'proper-lockfile';
+import { feishuCacheDir, feishuTasksDir, taskArchivePath } from './task-archive-paths.mjs';
 
 const config = () => path.join(os.homedir(), '.config', 'quiteer-loom');
 const defaultCache = () => process.env.SHADOW_TOOLCHAIN_CACHE_DIR || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'shadow-toolchain');
@@ -247,13 +248,15 @@ function removeEntry(ctx, id) {
     if (archiveId) {
       // Keep a retryable cleanup receipt before unlinking the original record.
       record.cleanupArchive = archiveId;
+      if (entry.archive?.feishu || entry.cleanupFeishu) record.cleanupFeishu = true;
       atomicJson(filename(ctx, record.id), record);
     }
     fs.unlinkSync(filename(ctx, id));
     if (archiveId && !fs.existsSync(filename(ctx, archiveId))) {
-      fs.rmSync(path.join(historyDirectory(ctx), 'archives', archiveId), { recursive: true, force: true });
+      fs.rmSync(archiveBackup(ctx, { ...entry, id: archiveId, archive: entry.archive ?? { feishu: entry.cleanupFeishu } }), { recursive: true, force: true });
     }
     delete record.cleanupArchive;
+    delete record.cleanupFeishu;
   }
   catch (err) { finish(ctx, record, 'failed'); throw err; }
   finish(ctx, record, 'success');
@@ -263,7 +266,13 @@ function removeEntry(ctx, id) {
 const legacyFiles = ['task.md', 'meta.json', 'design.compact.json', 'assets', 'rows.json', 'summary.txt'];
 function archiveDir(ctx, taskId) {
   if (!ctx.project || !taskId || taskId === '.' || taskId === '..' || path.win32.basename(taskId) !== taskId || taskId.includes(':') || taskId.includes('\0')) throw new Error('任务包编号无效。');
-  return path.join(path.dirname(dataFile(ctx, 'todos')), 'tasks', taskId);
+  return taskArchivePath(path.dirname(dataFile(ctx, 'todos')), taskId);
+}
+function archiveBackup(ctx, entry) {
+  const scope = { ...ctx, project: entry.project };
+  const dir = entry.archive?.feishu
+    ? feishuCacheDir(path.dirname(dataFile(scope, 'todos'))) : historyDirectory(ctx);
+  return path.join(dir, 'archives', entry.id);
 }
 function copyArchive(from, to, legacy = false) {
   if (!fs.lstatSync(from).isDirectory()) throw new Error('任务包目录无效。');
@@ -316,10 +325,12 @@ export function retainArchive(ctx, taskId, version) {
     || (version.version === 1 && fs.existsSync(path.join(dir, 'task.md')) ? dir : null);
   if (!from) throw new Error('待清理的历史版本缺少数据。');
   const entry = start(ctx, '备份任务包旧版本', taskId + ' · r' + version.version);
-  const backup = path.join(historyDirectory(ctx), 'archives', entry.id);
+  const feishu = path.dirname(dir) === feishuTasksDir(path.dirname(dataFile(ctx, 'todos')));
+  entry.archive = { taskId, version, ...(feishu && { feishu }) };
+  const backup = archiveBackup(ctx, entry);
   try {
     copyArchive(from, backup, from === dir);
-    entry.archive = { taskId, version, files: archiveInventory(backup, version) };
+    entry.archive.files = archiveInventory(backup, version);
     finish(ctx, entry, 'success');
   } catch (err) {
     fs.rmSync(backup, { recursive: true, force: true });
@@ -330,7 +341,7 @@ function archivePreview(ctx, entry) {
   const dir = archiveDir({ ...ctx, project: entry.project }, entry.archive.taskId);
   const index = readJson(path.join(dir, 'index.json'), null);
   if (!index || !Array.isArray(index.versions)) throw new Error('无法读取当前任务包索引。');
-  const files = archiveInventory(path.join(historyDirectory(ctx), 'archives', entry.id), entry.archive.version, entry.archive.files);
+  const files = archiveInventory(archiveBackup(ctx, entry), entry.archive.version, entry.archive.files);
   return { kind: 'archive', targets: [entry.target], conflicts: 0, token: hash(JSON.stringify([entry.id, entry.project, entry.archive, index, files])),
     description: '将在此任务包中新增一个本地版本，包含当时的表格、摘要和附件。' };
 }
@@ -351,7 +362,7 @@ function restoreArchive(ctx, entry, token) {
     record.parent = entry.id;
     const stage = fs.mkdtempSync(path.join(dir, '.restore-'));
     try {
-      copyArchive(path.join(historyDirectory(ctx), 'archives', entry.id), stage);
+      copyArchive(archiveBackup(ctx, entry), stage);
       const staged = archiveInventory(stage, entry.archive.version, entry.archive.files);
       if (hash(JSON.stringify([entry.id, entry.project, entry.archive, index, staged])) !== preview.token) {
         throw new Error('归档或索引在恢复期间已变化。');

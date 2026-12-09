@@ -11,6 +11,7 @@ import { currentTaskVersion, getTaskPacket, type VersionedAgentTaskPacket } from
 import { currentHistoryCaller, projectContext, saveDocument } from '../../runtime/operation-history.mjs';
 import { isPluginId, PluginError } from '@shadow/protocol';
 import type { PluginRuntimeContext, PluginRuntimeManager } from '@shadow/protocol';
+import { FEISHU_PLUGIN_ID, runFeishuCommand } from '../plugins/feishu-adapter.js';
 import { runPluginProcess } from '../plugins/process.js';
 
 import { manageCatalog } from './lanhu-catalog.js';
@@ -305,7 +306,13 @@ async function pullPlugin(workspace: ShadowWorkspace, matched: ConfiguredDataSou
   if (runtime?.has(matched.pluginId)) {
     return runtime.execute(matched.pluginId, 'pull_source', currentHistoryCaller(), async ctx => {
       started?.();
-      return parsed(await runPluginProcess(entryPath, args, ctx, { env, expectedFailurePrefix: '[feishu-tables]' }));
+      if (matched.pluginId !== FEISHU_PLUGIN_ID) {
+        return parsed(await runPluginProcess(entryPath, args, ctx, { env, expectedFailurePrefix: '[feishu-tables]' }));
+      }
+      return parsed(await runFeishuCommand(args, ctx, {
+        requestId, caller: currentHistoryCaller(), projectRoot: workspace.paths.projectRoot,
+        cacheBaseDir: env.SHADOW_TOOLCHAIN_CACHE_DIR,
+      }));
     });
   }
   started?.();
@@ -409,11 +416,23 @@ export async function reportBackConfiguredSource(
   if (runtime?.has(matched.pluginId)) {
     let reported: string | undefined;
     try {
-      return await runtime.execute(matched.pluginId, 'report_back_source', currentHistoryCaller(), async ctx =>
-        verify(await runPluginProcess(entryPath, args.slice(1), ctx, {
-          ...options, expectedFailurePrefix: '[feishu-tables]',
-          reportFailure: stderr => { reported = feishuReportFailure(stderr); return reported; },
-        })));
+      return await runtime.execute(matched.pluginId, 'report_back_source', currentHistoryCaller(), async ctx => {
+        if (matched.pluginId !== FEISHU_PLUGIN_ID) {
+          return verify(await runPluginProcess(entryPath, args.slice(1), ctx, {
+            ...options, expectedFailurePrefix: '[feishu-tables]',
+            reportFailure: stderr => { reported = feishuReportFailure(stderr); },
+          }));
+        }
+        try {
+          return verify(await runFeishuCommand(args.slice(1), ctx, {
+            input: options.input, caller: currentHistoryCaller(), projectRoot: workspace.paths.projectRoot,
+            cacheBaseDir: options.env.SHADOW_TOOLCHAIN_CACHE_DIR,
+          }));
+        } catch (error) {
+          if (error instanceof Error) reported = feishuReportFailure('[feishu-tables] ' + error.message);
+          throw error;
+        }
+      });
     } catch (error) {
       if (error instanceof PluginError && ['PLUGIN_TIMEOUT', 'PLUGIN_PROCESS_EXIT', 'PLUGIN_CALL_FAILED'].includes(error.code)) {
         throw new PluginError(error.code, reported ?? '回填未确认，请先核对原表再重试。');

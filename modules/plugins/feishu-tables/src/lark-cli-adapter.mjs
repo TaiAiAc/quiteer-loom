@@ -49,8 +49,10 @@ export async function runLarkCli(args, { timeout = 60_000, signal, cwd, input, o
   const binary = await findLarkCli();
   if (!binary) throw cliError({ code: 'ENOENT' });
   return new Promise((resolve, reject) => {
+    const env = cliEnvironment();
+    if (cwd) Object.assign(env, { TMP: cwd, TEMP: cwd, TMPDIR: cwd });
     const child = execFile(binary, args, {
-      cwd, env: cliEnvironment(), timeout, signal, windowsHide: true, maxBuffer: 32 * 1024 * 1024,
+      cwd, env, timeout, signal, windowsHide: true, maxBuffer: 32 * 1024 * 1024,
     }, (error, stdout, stderr) => {
       if (error) reject(cliError(error, stdout, stderr, args[0] === 'api'));
       else resolve(stdout);

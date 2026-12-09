@@ -115,16 +115,18 @@ test('Feishu records have private recovery data, detect subsequent edits, and re
 
 test('manual removal and automatic pruning restore immutable revisions with legacy files and attachments', t => {
   const { ctx, project, cache, ws } = workspace(t);
-  const taskDir = path.join(ws.paths.rootDir, 'tasks', 'legacy');
-  fs.mkdirSync(path.join(taskDir, 'assets'), { recursive: true });
-  fs.writeFileSync(path.join(taskDir, 'task.md'), 'old revision');
-  fs.writeFileSync(path.join(taskDir, 'assets', 'original.png'), 'old image');
+  const legacyDir = path.join(ws.paths.rootDir, 'tasks', 'legacy');
+  const taskDir = path.join(ws.paths.rootDir, 'plugins/feishu-tables/tasks/legacy');
+  fs.mkdirSync(path.join(legacyDir, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'task.md'), 'old revision');
+  fs.writeFileSync(path.join(legacyDir, 'assets', 'original.png'), 'old image');
   const pull = (title: string) => materializeTableArchive({
     projectRoot: project, cacheBaseDir: cache, taskId: 'legacy', title, maxVersions: 1,
     sourceUrl: 'https://test.feishu.cn/base/book', rows: [{ title }],
     attachments: [{ filename: 'record.png', buffer: Buffer.from(title) }],
   });
   assert.equal(pull('second').version, 2);
+  assert.equal(fs.existsSync(legacyDir), false);
   assert.equal(fs.existsSync(path.join(taskDir, 'task.md')), false);
   const legacy = listHistory(ctx).find(e => e.target.endsWith('r1'))!;
   const preview = previewRestore(ctx, legacy.id);
@@ -164,8 +166,8 @@ test('a failed journal unlink preserves the archive and a damaged archive cannot
   pull('first'); pull('second');
   const entry = listHistory(ctx).find(e => e.target.endsWith('r1'))!;
   const journal = path.join(cache, 'operation-history');
-  const payload = path.join(journal, 'archives', entry.id, 'assets/proof.png');
-  const index = path.join(ws.paths.rootDir, 'tasks/packet/index.json');
+  const payload = path.join(ws.paths.rootDir, 'plugins/feishu-tables/archives', entry.id, 'assets/proof.png');
+  const index = path.join(ws.paths.rootDir, 'plugins/feishu-tables/tasks/packet/index.json');
   const before = fs.readFileSync(index);
   const token = previewRestore(ctx, entry.id).token;
   const unlink = fs.unlinkSync;

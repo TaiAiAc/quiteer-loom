@@ -2,22 +2,37 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveAccessToken } from './auth.mjs';
-import { getLarkCliStatus, larkRequest } from './lark-cli-adapter.mjs';
+import { readSecrets, requestTenantAccessToken, resolveAccessToken, resolveUserAccessToken } from './auth.mjs';
+import { getLarkCliStatus, larkRequest, runLarkCli } from './lark-cli-adapter.mjs';
+
+import { tenantCredentials, workspaceCredentials } from './runtime.mjs';
 
 function identifier(value) {
   if (typeof value !== 'string' || !/^[\w-]+$/.test(value)) throw new Error('飞书链接或记录标识无效。');
   return value;
 }
 
-export async function createTableRequest() {
-  if ((await getLarkCliStatus()).loggedIn) return larkRequest;
-  // Existing explicit OAuth and tenant configurations remain supported.
-  const token = await resolveAccessToken();
-  return async (method, apiPath, { params, body, output, cwd, maxBytes } = {}) => {
+export async function createTableRequest({ config, signal, cachePath } = {}) {
+  const auth = workspaceCredentials(config);
+  const run = (args, options) => runLarkCli(args, { cwd: cachePath, ...options, signal });
+  const cli = (method, route, options) => larkRequest(method, route, options, run);
+  if (auth.mode === 'lark-cli' || (auth.mode === 'auto' && (await getLarkCliStatus(run)).loggedIn)) {
+    return Object.assign(cli, { cachePath });
+  }
+  let token;
+  if (auth.mode === 'auto') token = await resolveAccessToken();
+  else if (auth.mode === 'oauth') token = auth.userToken || await resolveUserAccessToken();
+  else if (auth.mode === 'self-built') {
+    const { appId, appSecret } = tenantCredentials(auth, readSecrets());
+    if (!appId || !appSecret) throw new Error('请填写飞书应用的 App ID 与 App Secret。');
+    token = (await requestTenantAccessToken({ appId, appSecret }, { signal })).tenant_access_token;
+  } else throw new Error('飞书授权模式无效。');
+
+  const request = async (method, apiPath, { params, body, output, cwd, maxBytes } = {}) => {
     const url = new URL(apiPath, 'https://open.feishu.cn');
     if (params) url.search = new URLSearchParams(params);
-    const response = await fetch(url, { method, signal: AbortSignal.timeout(60_000),
+    const timeout = AbortSignal.timeout(60_000);
+    const response = await fetch(url, { method, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body && JSON.stringify(body) });
     if (!response.ok) throw new Error(`飞书 API 返回错误（HTTP ${response.status}）。`);
@@ -40,6 +55,7 @@ export async function createTableRequest() {
     if (result.code !== 0) throw new Error(`飞书 API 返回错误（${result.code}）：${result.msg || '请求失败'}`);
     return result.data;
   };
+  return Object.assign(request, { cachePath });
 }
 
 export async function resolveTable(request, rawUrl) {
@@ -349,7 +365,7 @@ export async function tableOperation(request, url, action = 'list', input = {}) 
 }
 
 export async function downloadMedia(request, attachment, maxBytes) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quiteer-feishu-media-'));
+  const dir = fs.mkdtempSync(path.join(request.cachePath || os.tmpdir(), 'quiteer-feishu-media-'));
   try {
     const api = `/open-apis/drive/v1/medias/${identifier(attachment.fileToken)}/download`;
     await request('GET', api, { output: 'media', cwd: dir, maxBytes, params: attachment.extra ? { extra: attachment.extra } : undefined });

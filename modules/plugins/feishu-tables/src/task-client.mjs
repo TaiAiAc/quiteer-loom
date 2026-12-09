@@ -1,6 +1,8 @@
 import { readSecrets, resolveUserAccessToken } from './auth.mjs';
 import { larkRequest } from './lark-cli-adapter.mjs';
 
+import { workspaceCredentials } from './runtime.mjs';
+
 const base = 'https://open.feishu.cn';
 
 export function taskApiError(code, message, status) {
@@ -22,17 +24,22 @@ export function taskApiError(code, message, status) {
 
 export function createTaskRequest({
   fetchImpl = fetch, cliRequest = larkRequest, secretsPath, apiBase = base,
-  userToken = resolveUserAccessToken,
+  userToken = resolveUserAccessToken, config, cachePath, signal: runtimeSignal,
 } = {}) {
-  const localUser = Boolean(readSecrets(secretsPath).accessToken);
+  const auth = workspaceCredentials(config);
+  const configuredUser = auth.mode !== 'lark-cli' && config?.FEISHU_USER_TOKEN?.trim();
+  const localUser = configuredUser || auth.mode === 'oauth'
+    || (['auto', 'self-built'].includes(auth.mode) && Boolean(readSecrets(secretsPath).accessToken));
   const taskSignal = AbortSignal.timeout(40_000);
   let token;
   return async (method, route, { params, body, signal = taskSignal } = {}) => {
     const apiPath = route === '/open-apis/contact/v3/users/basic_batch' ? route : '/open-apis/task/v2/' + route;
     let status;
     try {
-      if (!localUser) return await cliRequest(method, apiPath, { params, body, signal, timeout: 12_000 });
-      token ??= await userToken(secretsPath, apiBase);
+      if (!localUser && !['auto', 'lark-cli', 'self-built'].includes(auth.mode)) throw new Error('飞书任务需要个人授权，请重新扫码登录。');
+      signal = runtimeSignal ? AbortSignal.any([runtimeSignal, signal]) : signal;
+      if (!localUser) return await cliRequest(method, apiPath, { params, body, signal, cwd: cachePath, timeout: 12_000 });
+      token ??= configuredUser || await userToken(secretsPath, apiBase);
       const url = new URL(apiPath, apiBase);
       if (params) url.search = new URLSearchParams(params);
       const response = await fetchImpl(url, { method, redirect: 'error',

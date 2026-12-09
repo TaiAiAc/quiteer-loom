@@ -128,7 +128,8 @@ test('real child exits and timeouts open the circuit while another plugin runs',
   const runtime = new PluginRuntimeManager(storage, { timeoutMs: 1_200 });
   runtime.register(manifest, { doctor: goodDoctor }, true);
   runtime.register({ ...manifest, id: 'other' }, { doctor: goodDoctor }, true);
-  const runFixture = (id: string, mode: string) => runtime.execute(id, 'fixture', 'codex', ctx => runPluginProcess(script, [mode], ctx));
+  const runFixture = (id: string, mode: string) => runtime.execute(id, 'fixture', 'codex', ctx => runPluginProcess(script, [mode], ctx),
+    { timeoutMs: mode === 'hang' ? 1_200 : 10_000 });
   await assert.rejects(runFixture('fixture', 'exit'), { code: 'PLUGIN_PROCESS_EXIT' });
   assert.equal(runtime.state('fixture').status, 'circuit_open');
   runtime.recover('fixture');

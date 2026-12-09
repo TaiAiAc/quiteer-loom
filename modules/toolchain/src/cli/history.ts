@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { applyRemoteRestore, atomicJson, listHistory, lookupHistory, previewRestore, projectContext, readDocument, removeHistory, restoreHistory, saveDocument, traceOperation } from '../../runtime/operation-history.mjs';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { openFeishuWorkspaceConfig } from '../plugins/market.js';
 import { resolvePluginDir } from '../tools/sources-registry.js';
 
 interface WorkspaceItem { id: string; path: string; name: string; folders?: string[]; sources?: unknown[] }
@@ -88,7 +89,7 @@ export async function historyRequest(request: Request) {
       if (!plugin) throw new Error('找不到飞书表格插件。');
       const { createTableRequest } = await import(pathToFileURL(path.join(plugin, 'src', 'feishu-client.mjs')).href);
       const { previewRecord, writeTrackedRecord } = await import(pathToFileURL(path.join(plugin, 'src', 'record-history.mjs')).href);
-      const api = await createTableRequest();
+      const api = await createTableRequest(entry.project ? openFeishuWorkspaceConfig(new ShadowWorkspace(entry.project)) : undefined);
       if (request.action === 'preview') return { ...await previewRecord(entry, api), project: entry.project };
       if (request.confirmed !== true) throw new Error('写回飞书原表需要确认。');
       return applyRemoteRestore(ctx, id, async item => {

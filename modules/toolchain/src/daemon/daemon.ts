@@ -22,8 +22,8 @@ import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
 import { TypecheckEngine } from '../engines/typecheck-engine.js';
 import { FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
-import { FEISHU_PLUGIN_ID, feishuEntry, PluginMarket, pluginFailure } from '../plugins/market.js';
-import { runPluginProcess } from '../plugins/process.js';
+import { FEISHU_PLUGIN_ID, openWorkspaceFeishuTaskRequest } from '../plugins/feishu-adapter.js';
+import { PluginMarket, pluginFailure } from '../plugins/market.js';
 import { TelemetryTracker } from '../telemetry/tracker.js';
 import { analyzeFileImpact } from '../tools/file-impact.js';
 import { checkIpcBridge } from '../tools/ipc-bridge.js';
@@ -406,22 +406,7 @@ export class ShadowToolchainDaemon {
         let result: FeishuTaskResult | undefined;
         try {
           return await this.market.runtime.execute(FEISHU_PLUGIN_ID, method, caller ?? 'cli', async ctx => {
-            let transportFailure: unknown;
-            const api = new FeishuTaskApi(async (httpMethod, route, options) => {
-              ctx.signal.throwIfAborted();
-              let stdout: string;
-              try {
-                stdout = await runPluginProcess(feishuEntry, ['task-request'], ctx, {
-                  input: JSON.stringify({ method: httpMethod, route, options }),
-                });
-              } catch (error) {
-                transportFailure = error;
-                throw error;
-              }
-              const reply = JSON.parse(stdout);
-              if (!reply.ok) throw Object.assign(new Error(reply.error.message), reply.error);
-              return reply.data;
-            });
+            const api = new FeishuTaskApi(await openWorkspaceFeishuTaskRequest(ctx));
             result = await runFeishuTask(operation as FeishuTaskOperation, raw, {
               projectRoot: this.workspace.paths.projectRoot, caller, openApi: async () => api, signal: ctx.signal,
               requireCleanCheck: () => requireCleanFeishuCheck(
@@ -429,7 +414,6 @@ export class ShadowToolchainDaemon {
                 lintFailure => getDiagnostics({ fresh: true, freshTimeoutMs: 12_000, lintFailure, caller, maxItems: 10 }),
               ),
             });
-            if (transportFailure) throw transportFailure;
             if (!result.ok && !['FEISHU_TASK_INVALID_INPUT', 'FEISHU_TASK_DIAGNOSTICS_FAILED',
               'FEISHU_TASK_COMPLETION_DISABLED'].includes(result.error.code)) {
               throw new PluginError('PLUGIN_CALL_FAILED', 'Feishu task operation failed.');

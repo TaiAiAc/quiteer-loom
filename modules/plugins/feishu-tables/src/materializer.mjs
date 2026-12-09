@@ -1,32 +1,21 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { stableContent, summarizeDocument, summarizeRows } from './table-summary.mjs';
 import { projectContext, retainArchive } from '../../../toolchain/runtime/operation-history.mjs';
 
+import { ensureFeishuCache, feishuCacheDir, feishuTasksDir, plainDirectory, shadowProjectDir } from './paths.mjs';
+
 const DEFAULT_MAX_VERSIONS = 5;
 
-function attachmentPool(shadowDir) {
-  return path.join(process.env.QUITEER_PLUGIN_CACHE_DIR || shadowDir, 'assets-pool');
+export function resolveShadowProjectDir(projectRoot, cacheBaseDir) {
+  const ctx = projectContext(projectRoot, cacheBaseDir);
+  return shadowProjectDir(ctx.project, ctx.cache);
 }
 
-export function resolveShadowProjectDir(projectRoot, cacheBaseDir) {
-  const abs = path.resolve(projectRoot);
-  let canonical = abs;
-  try {
-    canonical = fs.realpathSync(abs);
-  } catch {
-    // ignore
-  }
-  const hash = crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 16);
-  const base =
-    cacheBaseDir ||
-    process.env.SHADOW_TOOLCHAIN_CACHE_DIR ||
-    (process.env.XDG_CACHE_HOME
-      ? path.join(process.env.XDG_CACHE_HOME, 'shadow-toolchain')
-      : path.join(os.homedir(), '.cache', 'shadow-toolchain'));
-  return path.join(base, hash);
+export function resolvePluginCache(projectRoot, cacheBaseDir) {
+  const ctx = projectContext(projectRoot, cacheBaseDir);
+  return ensureFeishuCache(ctx.project, shadowProjectDir(ctx.project, ctx.cache));
 }
 
 function linkPoolAsset(poolPath, versionDir, filename, hashPrefix) {
@@ -55,6 +44,7 @@ function tokenEntry(poolDir, fileToken) {
 
 function saveTokenEntry(poolDir, fileToken, poolFileName) {
   const entry = tokenEntry(poolDir, fileToken);
+  plainDirectory(path.dirname(entry));
   fs.mkdirSync(path.dirname(entry), { recursive: true });
   const tmp = entry + '.' + crypto.randomUUID();
   try {
@@ -70,15 +60,19 @@ function saveTokenEntry(poolDir, fileToken, poolFileName) {
  */
 export function resolveCachedPoolAsset(projectRoot, fileToken, cacheBaseDir) {
   if (!fileToken) return null;
-  return cachedAsset(path.join(resolveShadowProjectDir(projectRoot, cacheBaseDir), 'assets-pool'), fileToken);
+  const root = resolveShadowProjectDir(projectRoot, cacheBaseDir);
+  return cachedAsset(path.join(feishuCacheDir(root), 'assets-pool'), fileToken);
 }
 
 function cachedAsset(poolDir, fileToken) {
   try {
-    const name = fs.readFileSync(tokenEntry(poolDir, fileToken), 'utf8');
+    if (!plainDirectory(poolDir) || !plainDirectory(path.join(poolDir, 'tokens'))) return null;
+    const entry = tokenEntry(poolDir, fileToken);
+    if (!fs.lstatSync(entry, { throwIfNoEntry: false })?.isFile()) return null;
+    const name = fs.readFileSync(entry, 'utf8');
     if (!name || name !== path.basename(name)) return null;
     const asset = path.join(poolDir, name);
-    return fs.statSync(asset, { throwIfNoEntry: false })?.isFile() ? asset : null;
+    return fs.lstatSync(asset, { throwIfNoEntry: false })?.isFile() ? asset : null;
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -93,8 +87,8 @@ export async function collectAttachmentsWithCache(
   { projectRoot, cacheBaseDir, downloader, concurrency = 6 },
 ) {
   if (!pendingAttachments.length) return [];
-  const shadowDir = resolveShadowProjectDir(projectRoot, cacheBaseDir);
-  const poolDir = attachmentPool(shadowDir);
+  const poolDir = path.join(resolvePluginCache(projectRoot, cacheBaseDir), 'assets-pool');
+  const legacyPool = path.join(resolveShadowProjectDir(projectRoot, cacheBaseDir), 'assets-pool');
   const results = [];
   const uniquePending = new Map();
 
@@ -110,23 +104,24 @@ export async function collectAttachmentsWithCache(
   const queue = Array.from(uniquePending.values());
   const workerCount = Math.min(Math.max(1, concurrency), queue.length);
   let cursor = 0;
+  const failures = [];
 
   async function worker() {
     while (cursor < queue.length) {
       const idx = cursor++;
       const { primary, copies } = queue[idx];
-      let poolPath = primary.fileToken && (cachedAsset(poolDir, primary.fileToken)
-        || (process.env.QUITEER_PLUGIN_CACHE_DIR && resolveCachedPoolAsset(projectRoot, primary.fileToken, cacheBaseDir)));
+      let poolPath = primary.fileToken && cachedAsset(poolDir, primary.fileToken);
       if (!poolPath) {
         let buffer;
         try {
-          buffer = await downloader(primary);
-        } catch (err) {
-          console.warn(`跳过下载失败附件 ${primary.filename}: ${err.message}`);
+          const legacy = primary.fileToken && cachedAsset(legacyPool, primary.fileToken);
+          buffer = legacy ? fs.readFileSync(legacy) : await downloader(primary);
+          poolPath = storePoolBuffer(poolDir, primary.filename, buffer);
+          if (primary.fileToken) saveTokenEntry(poolDir, primary.fileToken, path.basename(poolPath));
+        } catch (error) {
+          failures[idx] = error;
           continue;
         }
-        poolPath = storePoolBuffer(poolDir, primary.filename, buffer);
-        if (primary.fileToken) saveTokenEntry(poolDir, primary.fileToken, path.basename(poolPath));
       }
       for (const index of copies) results[index] = { ...pendingAttachments[index], poolPath };
     }
@@ -135,16 +130,21 @@ export async function collectAttachmentsWithCache(
   if (workerCount > 0) {
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
   }
-  return results.filter(Boolean);
+  if (failures.length) throw new Error(`飞书附件拉取不完整（${failures.filter(Boolean).length} 个失败）。`,
+    { cause: failures.find(Boolean) });
+  return results;
 }
 
 function storePoolBuffer(poolDir, filename, buffer) {
+  plainDirectory(poolDir);
   fs.mkdirSync(poolDir, { recursive: true });
   const ext = path.extname(filename) || '.png';
   const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
   const poolFileName = `${hash}${ext}`;
   const poolPath = path.join(poolDir, poolFileName);
-  if (!fs.existsSync(poolPath)) {
+  const existing = fs.lstatSync(poolPath, { throwIfNoEntry: false });
+  if (existing && !existing.isFile()) throw new Error('飞书附件缓存路径无效。');
+  if (!existing) {
     const tmp = path.join(poolDir, `.asset-${crypto.randomUUID()}.tmp`);
     try {
       fs.writeFileSync(tmp, buffer);
@@ -207,18 +207,35 @@ export function materializeTableArchive({
   const shadowDir = resolveShadowProjectDir(projectRoot, cacheBaseDir);
   const safeId = taskId.replace(/[^a-zA-Z0-9_-]/g, '-');
   if (!safeId) throw new Error('请指定任务包名称。');
-  const taskDir = path.join(shadowDir, 'tasks', safeId);
-  fs.mkdirSync(taskDir, { recursive: true });
-  const staging = fs.mkdtempSync(path.join(taskDir, '.pull-'));
-  let unlock;
+  const cache = resolvePluginCache(projectRoot, cacheBaseDir);
+  const taskDir = path.join(feishuTasksDir(shadowDir), safeId);
+  const legacy = path.join(shadowDir, 'tasks', safeId);
+  plainDirectory(path.dirname(taskDir));
+  fs.mkdirSync(path.dirname(taskDir), { recursive: true });
+  const unlock = lockArchive(taskDir);
+  let staging;
   try {
-    const poolDir = attachmentPool(shadowDir);
+    const hasTask = plainDirectory(taskDir);
+    if (!hasTask && plainDirectory(path.dirname(legacy)) && plainDirectory(legacy)) {
+      const unlockLegacy = lockArchive(legacy);
+      try {
+        const legacyIndex = path.join(legacy, 'index.json');
+        if (fs.existsSync(legacyIndex) && JSON.parse(fs.readFileSync(legacyIndex, 'utf8')).sourcePlugin !== 'quiteer-plugin-feishu-tables') {
+          throw new Error('任务包编号已被其他来源使用。');
+        }
+        if (fs.readdirSync(legacy, { recursive: true, withFileTypes: true })
+          .some(entry => !entry.isFile() && !entry.isDirectory())) throw new Error('旧任务包包含链接或特殊文件。');
+        fs.renameSync(legacy, taskDir);
+      } finally { unlockLegacy(); }
+    }
+    fs.mkdirSync(taskDir, { recursive: true });
+    staging = fs.mkdtempSync(path.join(taskDir, '.pull-'));
+    const poolDir = path.join(cache, 'assets-pool');
     for (const att of attachments) {
       const poolPath = att.poolPath || storePoolBuffer(poolDir, att.filename, att.buffer);
       if (!att.poolPath && att.fileToken) saveTokenEntry(poolDir, att.fileToken, path.basename(poolPath));
       linkPoolAsset(poolPath, staging, att.filename, path.parse(poolPath).name);
     }
-    unlock = lockArchive(taskDir);
     const indexPath = path.join(taskDir, 'index.json');
     let index = {
       taskId: safeId,
@@ -370,7 +387,7 @@ export function materializeTableArchive({
       retainedVersions: kept.length,
     };
   } finally {
-    unlock?.();
-    fs.rmSync(staging, { recursive: true, force: true });
+    try { if (staging) fs.rmSync(staging, { recursive: true, force: true }); }
+    finally { unlock(); }
   }
 }

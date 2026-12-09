@@ -32,6 +32,7 @@ export class LocalPluginStorage implements PluginStorage {
     private readonly cacheRoot: string,
     private readonly settingsRoot: string,
     private readonly privateSettings: ReadonlyMap<string, string> = new Map(),
+    private readonly cacheNames: ReadonlyMap<string, string> = new Map(),
   ) {}
 
   private directory(dir: string, create = false): string {
@@ -93,8 +94,9 @@ export class LocalPluginStorage implements PluginStorage {
   }
 
   cachePath(id: string): string {
-    if (!isPluginId(id)) unsafe();
-    return path.join(this.cacheRoot, id);
+    const name = this.cacheNames.get(id) ?? id;
+    if (!isPluginId(id) || !isPluginId(name)) unsafe();
+    return path.join(this.cacheRoot, name);
   }
 
   ensureCache(id: string): string {

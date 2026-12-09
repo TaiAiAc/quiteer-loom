@@ -1,12 +1,16 @@
 {
   "id": "quiteer-plugin-feishu-tables",
   "name": "飞书表格汇聚",
-  "version": "0.3.9",
+  "version": "0.4.0",
   "kind": "custom",
   "description": "绑定个人飞书账号，拉取多维表格与电子表格，管理记录、历史版本和摘要。首次使用时自动检测并安装官方飞书 CLI。",
   "entry": "./src/cli.mjs",
   "defaultAuthMode": "lark-cli",
-  "supportedAuthModes": ["lark-cli", "self-built", "oauth"],
+  "supportedAuthModes": [
+    "lark-cli",
+    "self-built",
+    "oauth"
+  ],
   "credentialsKeys": [
     "AUTH_MODE",
     "FEISHU_APP_ID",
@@ -23,17 +27,66 @@
   "market": {
     "manifestVersion": 1,
     "category": "requirements",
-    "tags": ["feishu", "tables", "tasks"],
+    "tags": [
+      "feishu",
+      "tables",
+      "tasks"
+    ],
     "recommendedForStacks": [],
     "uiSurface": "workspace-page",
-    "workspaceRoute": { "routeId": "feishu-tables", "label": "飞书", "icon": "table" },
-    "runtimeMode": "external-cli",
-    "configSchema": [],
+    "workspaceRoute": {
+      "routeId": "feishu-tables",
+      "label": "飞书",
+      "icon": "table"
+    },
+    "runtimeMode": "in-process",
+    "configSchema": [
+      {
+        "key": "AUTH_MODE",
+        "label": "授权模式 (auto / lark-cli / self-built / oauth)",
+        "type": "string",
+        "default": "auto"
+      },
+      {
+        "key": "FEISHU_APP_ID",
+        "label": "飞书 App ID",
+        "type": "string",
+        "secret": true
+      },
+      {
+        "key": "FEISHU_APP_SECRET",
+        "label": "飞书 App Secret",
+        "type": "string",
+        "secret": true
+      },
+      {
+        "key": "FEISHU_USER_TOKEN",
+        "label": "飞书 User Access Token",
+        "type": "string",
+        "secret": true
+      }
+    ],
     "capabilities": [
-      { "kind": "cli", "name": "feishu" },
-      { "kind": "cli", "name": "feishu-tasks" },
-      { "kind": "mcp", "name": "pull_source" },
-      { "kind": "mcp", "name": "report_back_source" }
+      {
+        "kind": "cli",
+        "name": "feishu list"
+      },
+      {
+        "kind": "cli",
+        "name": "feishu pull"
+      },
+      {
+        "kind": "cli",
+        "name": "feishu-tasks list"
+      },
+      {
+        "kind": "cli",
+        "name": "feishu-tasks show"
+      },
+      {
+        "kind": "mcp",
+        "name": "pull_source"
+      }
     ]
   }
 }

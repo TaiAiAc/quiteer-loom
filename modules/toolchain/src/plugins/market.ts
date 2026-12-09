@@ -5,8 +5,10 @@ import { fileURLToPath } from 'node:url';
 import {
   isPluginId, parseLoomPluginManifest, PluginDoctorError, PluginError, PluginRuntimeManager,
 } from '@shadow/protocol';
-import type { PluginCommandName, PluginCommandResult, PluginDoctorCheck, PluginRuntimeContext } from '@shadow/protocol';
+import type { PluginCommandName, PluginCommandResult, PluginDoctorCheck, PluginRuntimeAdapter, PluginRuntimeContext } from '@shadow/protocol';
+import { feishuCacheName } from '../../runtime/task-archive-paths.mjs';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { doctorFeishu, FEISHU_MANIFEST, FEISHU_PLUGIN_ID, runFeishuCommand } from './feishu-adapter.js';
 import { runPluginProcess } from './process.js';
 import { LocalPluginStorage } from './storage.js';
 import { LANHU_MANIFEST, loadLanhuAdapter, loadPluginModule } from './adapters.js';
@@ -21,10 +23,9 @@ const DBHUB_CONFIG = new URL('./src/config.mjs', DBHUB_MANIFEST);
 const DBHUB_RECOMMEND = new URL('./src/recommend.mjs', DBHUB_MANIFEST);
 const databaseObjectTypes = new Set(['schema', 'table', 'view', 'column', 'procedure', 'function', 'index']);
 
-export const FEISHU_PLUGIN_ID = 'quiteer-plugin-feishu-tables';
-const FEISHU_MANIFEST = new URL('../../../plugins/feishu-tables/plugin.json', import.meta.url);
-export const feishuEntry = fileURLToPath(new URL('./src/cli.mjs', FEISHU_MANIFEST));
+export { FEISHU_PLUGIN_ID } from './feishu-adapter.js';
 const CONTEXT7_MANIFEST = new URL('../../../plugins/context7/plugin.json', import.meta.url);
+const feishuAdapter: PluginRuntimeAdapter = { doctor: doctorFeishu };
 
 function readManifest(file: string): unknown {
   const stat = fs.lstatSync(file);
@@ -85,6 +86,21 @@ export function pluginFailure(error: unknown): Extract<PluginCommandResult<Plugi
   return { ok: false, code: 'PLUGIN_RUNTIME_UNAVAILABLE', message: 'Plugin runtime is unavailable.', incomplete: true };
 }
 
+function marketStorage(workspace: ShadowWorkspace, configRoot: string): LocalPluginStorage {
+  return new LocalPluginStorage(
+    workspace.paths.projectRoot,
+    path.join(workspace.paths.rootDir, 'plugins'),
+    path.join(configRoot, 'plugin-settings', workspace.paths.projectHash),
+    new Map([[DBHUB_ID, path.join(configRoot, 'secrets', workspace.paths.projectHash)]]),
+    new Map([[FEISHU_PLUGIN_ID, feishuCacheName]]),
+  );
+}
+
+export function openFeishuWorkspaceConfig(workspace: ShadowWorkspace) {
+  const storage = marketStorage(workspace, path.join(os.homedir(), '.config', 'quiteer-loom'));
+  return { config: storage.read(FEISHU_PLUGIN_ID, true).values, cachePath: storage.ensureCache(FEISHU_PLUGIN_ID) };
+}
+
 export class PluginMarket {
   readonly runtime: PluginRuntimeManager;
   private readonly storage: LocalPluginStorage;
@@ -92,12 +108,7 @@ export class PluginMarket {
   private readonly descriptorsOnly = new Set<string>();
 
   constructor(private readonly workspace: ShadowWorkspace, configRoot = path.join(os.homedir(), '.config', 'quiteer-loom')) {
-    this.storage = new LocalPluginStorage(
-      workspace.paths.projectRoot,
-      path.join(workspace.paths.rootDir, 'plugins'),
-      path.join(configRoot, 'plugin-settings', workspace.paths.projectHash),
-      new Map([[DBHUB_ID, path.join(configRoot, 'secrets', workspace.paths.projectHash)]]),
-    );
+    this.storage = marketStorage(workspace, configRoot);
     this.runtime = new PluginRuntimeManager(this.storage, { timeoutMs: 300_000 });
 
     try {
@@ -107,11 +118,7 @@ export class PluginMarket {
         ...legacy.market as object, id, name, version, description,
       });
       if (manifest.id !== FEISHU_PLUGIN_ID) throw new Error('Built-in plugin ID mismatch.');
-      this.runtime.register(manifest, {
-        doctor: async ctx => JSON.parse(await runPluginProcess(feishuEntry, ['doctor'], ctx, {
-          expectedFailurePrefix: '[feishu-tables]',
-        })),
-      }, true);
+      this.runtime.register(manifest, feishuAdapter, true);
     } catch {
       this.invalid.add(FEISHU_PLUGIN_ID);
     }
@@ -321,18 +328,11 @@ export class PluginMarket {
       if (typeof action !== 'string' || !['list', 'create', 'update', 'delete', 'pull', 'report-back'].includes(action) ||
         !Array.isArray(args) || !args.every((arg): arg is string => typeof arg === 'string') ||
         args.includes('--project') || (stdin !== undefined && typeof stdin !== 'string')) badRequest();
-      const result = await this.runtime.execute(FEISHU_PLUGIN_ID, 'feishu_' + action,
-        caller === 'desktop' ? 'desktop' : 'cli', ctx => runPluginProcess(
-          feishuEntry, [action, ...args, '--project', this.workspace.paths.projectRoot], ctx,
-          {
-            input: stdin,
-            env: {
-              SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(this.workspace.paths.rootDir),
-              QUITEER_HISTORY_CALLER: caller === 'desktop' ? 'desktop' : 'cli',
-            },
-            expectedFailurePrefix: '[feishu-tables]',
-          },
-        ));
+      const origin = caller === 'desktop' ? 'desktop' : 'cli';
+      const result = await this.runtime.execute(FEISHU_PLUGIN_ID, 'feishu_' + action, origin, ctx =>
+        runFeishuCommand([action, ...args], ctx, {
+          input: stdin, caller: origin, projectRoot: this.workspace.paths.projectRoot, cacheBaseDir: path.dirname(this.workspace.paths.rootDir),
+        }));
       return { ok: true, result };
     } catch (error) {
       const failure = pluginFailure(error);
