@@ -20,7 +20,7 @@ async function withService(uri, inspect, timeoutMs) {
   }
   const socket = new WebSocket(uri);
   const waiting = new Map();
-  let id = 0;
+  let nextId = 0;
   let failure;
   const timer = setTimeout(() => disconnect('VM_SERVICE_TIMEOUT', 'The VM Service did not reply in time.'), timeoutMs);
   const disconnected = () => disconnect('VM_SERVICE_UNREACHABLE', 'Could not communicate with the selected VM Service.');
@@ -54,7 +54,7 @@ async function withService(uri, inspect, timeoutMs) {
     });
     return await inspect((method, params) => new Promise((resolve, reject) => {
       if (failure) return reject(failure);
-      const requestId = ++id;
+      const requestId = ++nextId;
       waiting.set(requestId, { resolve, reject });
       socket.send(JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }));
     }));
@@ -79,7 +79,7 @@ export async function inspectSession(vmServiceUri, includeErrors, targetDeviceId
       throw new FlutterError('VM_SERVICE_BAD_RESPONSE', 'The selected endpoint did not return a VM isolate list.');
     }
     const entries = vm.isolates.map(({ id, name }) => ({ id, name: redact(name) }))
-      .sort((a, b) => a.id < b.id ? -1 : Number(a.id > b.id));
+      .toSorted((a, b) => a.id < b.id ? -1 : Number(a.id > b.id));
     const session = {
       status: 'connected', targetDeviceId: targetDeviceId ?? null,
       version: typeof vm.version === 'string' ? redact(vm.version) : null, isolates: entries,

@@ -127,10 +127,13 @@ export async function capture(command, args, cwd, timeoutMs = 15_000) {
   return output;
 }
 
+function rpc(id, method, params) {
+  return JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
+}
+
 export async function probeMcp(command, cwd, timeoutMs = 8_000) {
   let buffer = '';
   let initialized;
-  const rpc = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
   const receive = (text, channel, stdin) => {
     if (channel !== 'stdout') return;
     buffer += text;

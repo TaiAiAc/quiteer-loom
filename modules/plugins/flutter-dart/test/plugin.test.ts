@@ -74,7 +74,7 @@ test('doctor reports SDK versions, selected device, MCP handshake, and VM state'
       return { isolates: [{ id: 'isolates/1' }] };
     },
   });
-  assert.deepEqual(calls.sort(), ['dart --version', 'flutter --version', 'flutter devices --machine']);
+  assert.deepEqual(calls.toSorted(), ['dart --version', 'flutter --version', 'flutter devices --machine']);
   assert.ok(checks.every(check => check.status === 'pass'));
   assert.equal(checks[0].version, '3.44.0');
   assert.equal(checks[1].version, '3.12.0');
@@ -191,10 +191,10 @@ test('runtime-errors uses current isolate data and redacts the VM Service token'
       queueMicrotask(() => this.dispatchEvent(new Event('open')));
     }
     send(message: string) {
-      const { method, id } = JSON.parse(message);
+      const { method, id: requestId } = JSON.parse(message);
       const result = method === 'getVM' ? { type: 'VM', isolates: [{ id: 'isolates/1', name: 'main' }] }
         : { type: 'Isolate', error: { kind: 'UnhandledException', message: 'Error at /auth=/' } };
-      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, result }) })));
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id: requestId, result }) })));
     }
     close() {}
   });

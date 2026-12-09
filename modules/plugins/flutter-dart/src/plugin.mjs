@@ -41,6 +41,10 @@ function sdkPaths(context, resolve) {
   return { flutter, dart };
 }
 
+function compareText(a, b) {
+  return a < b ? -1 : Number(a > b);
+}
+
 export async function devices(context, run = capture, resolve = executable) {
   const flutter = sdkPaths(context, resolve).flutter();
   const { stdout } = await run(flutter, ['devices', '--machine'], context.cachePath);
@@ -53,8 +57,7 @@ export async function devices(context, run = capture, resolve = executable) {
   if (!Array.isArray(items) || items.some(item => typeof item?.id !== 'string' || typeof item?.name !== 'string')) {
     throw new FlutterError('DEVICES_BAD_RESPONSE', 'Flutter did not return a valid machine-readable device list.');
   }
-  const compare = (a, b) => a < b ? -1 : Number(a > b);
-  const sorted = items.sort((a, b) => compare(a.id, b.id) || compare(a.name, b.name));
+  const sorted = items.toSorted((a, b) => compareText(a.id, b.id) || compareText(a.name, b.name));
   const { targetDeviceId } = context.config;
   return {
     devices: sorted,
@@ -103,17 +106,20 @@ function agentPluginCheck() {
   };
 }
 
+async function check(key, label, action, onFailure) {
+  try {
+    return { key, label, ...await action() };
+  } catch (error) {
+    if (!(error instanceof FlutterError)) throw error;
+    return { key, label, status: 'fail', detail: error.message, ...onFailure };
+  }
+}
+
 export async function doctor(context, options = {}) {
   const { run = capture, probe = probeMcp, resolve = executable, checkAgent = agentPluginCheck,
     session = inspectSession, platform = process.platform } = options;
   const sdk = sdkPaths(context, resolve);
   const installCmd = sdkInstall[platform];
-  const check = async (key, label, action, onFailure) => {
-    try { return { key, label, ...await action() }; } catch (error) {
-      if (!(error instanceof FlutterError)) throw error;
-      return { key, label, status: 'fail', detail: error.message, ...onFailure };
-    }
-  };
   const version = (kind, pattern) => async () => {
     const { stdout, stderr } = await run(sdk[kind](), ['--version'], context.cachePath);
     const found = (stdout + '\n' + stderr).match(pattern)?.[1];
