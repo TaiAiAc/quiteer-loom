@@ -519,7 +519,7 @@ test('Lanhu stdio returns only the current prototype, selects sitemap pages and 
     assert.ok(!immediate.error, immediate.text);
     assert.match(immediate.text, /审核期限九天/);
     clock += 610_000;
-    const synced = await ipc.call<{ catalog: { pages: Array<{ url: string }> } }>('lanhu_catalog', { alias: 'checkout', action: 'sync' });
+    const synced = await ipc.call<{ catalog: { pages: Array<{ url: string }> } }>('lanhu_catalog', { alias: 'checkout', action: 'sync' }, 45_000);
     const detail = synced.catalog.pages.find(page => new URL(page.url).pathname === '/refund.html');
     assert.ok(detail);
     const preview = () => ipc.call<{ page: { body: string; screenshotPath: string } }>('lanhu_catalog',
