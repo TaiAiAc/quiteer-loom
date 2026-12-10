@@ -3,7 +3,10 @@ import '@vean/ui/styles.css';
 import App from './App.vue';
 import { dbGetAllSettings, dbSetSetting } from './composables/useShadowBridge';
 import { defaultDesktopTheme, migrateDesktopTheme, storedDesktopTheme, themeKey } from './desktop-theme';
+import '../../shared/loom-theme.css';
 import './style.css';
+
+document.documentElement.dataset.loomDesktop = '';
 
 async function mountDesktop(): Promise<void> {
   const migrationKey = 'quiteer-loom:theme-migration:1';

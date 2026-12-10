@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import type { QuiteerPluginManifest } from '@shadow/protocol';
 import { pluginIcon } from './pluginIcons';
-import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue';
-import { SAlert, SButton, SCard, SDialog, SEmpty, SIcon, SSegment, STag } from '@vean/ui';
+import { computed, onMounted, onUnmounted, shallowRef, watch, nextTick, useTemplateRef } from 'vue';
+import { SAlert, SButton, SCard, SDialog, SEmpty, SIcon, STag } from '@vean/ui';
 import { discoverExternalPlugins } from '../../composables/useShadowBridge';
 import type { PluginMarketplace } from '../../composables/usePluginMarketplace';
 import type { MarketplaceOperation, PluginConfig, PluginDetails, PluginLog, WorkspacePage } from '../../services/pluginMarketplaceApi';
 import type { ConfirmationRequest } from '../ConfirmActionDialog.vue';
-import PluginDetailsDrawer from './PluginDetailsDrawer.vue';
+import PluginDetailPage from './PluginDetailPage.vue';
 import PluginMarketplaceView from './PluginMarketplaceView.vue';
 import PluginOperations from './PluginOperations.vue';
 import './pluginMarketplace.css';
 
-const props = defineProps<{ marketplace: PluginMarketplace }>();
+const props = defineProps<{ marketplace: PluginMarketplace; runtime: boolean }>();
 const emit = defineEmits<{
   workspace: [page: WorkspacePage];
   copy: [value: string, label: string];
@@ -21,18 +21,14 @@ const emit = defineEmits<{
 }>();
 
 const { result, plugins, busy, error, run, refresh, poll, needsProject } = props.marketplace;
-const view = shallowRef('market');
-const views = [
-  { value: 'market', label: '插件市场' },
-  { value: 'operations', label: '运转总控台' },
-];
 const discovered = shallowRef<QuiteerPluginManifest[]>([]);
 const discoveryError = shallowRef('');
 const detailsTarget = shallowRef<{ id: string; view: 'doctor' | 'config' }>();
 const detailsPlugin = computed(() => plugins.value.find(plugin => plugin.id === detailsTarget.value?.id && plugin.uiSurface === 'drawer'));
 const details = shallowRef<PluginDetails>();
 const logTarget = shallowRef<{ name: string; rows?: PluginLog[] }>();
-const activeView = computed(() => view.value === 'market' ? '刷新插件' : '刷新状态');
+const mainArea = useTemplateRef<HTMLElement>('mainArea');
+let detailTrigger: HTMLElement | undefined;
 
 async function discover() {
   discoveryError.value = '';
@@ -44,7 +40,7 @@ async function discover() {
 }
 
 async function refreshView() {
-  if (view.value === 'market') void discover();
+  if (!props.runtime) void discover();
   await refresh();
 }
 
@@ -66,14 +62,22 @@ async function loadDetails(target = detailsTarget.value) {
 
 async function openDetails(id: string, initialView: 'doctor' | 'config') {
   const target = { id, view: initialView };
+  detailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+  details.value = undefined;
   detailsTarget.value = target;
-  if (detailsTarget.value === target) await loadDetails(target);
-  if (initialView === 'doctor' && detailsTarget.value === target) await run({ action: 'doctor', pluginId: id });
+  await loadDetails(target);
+  if (detailsTarget.value === target) await run({ action: 'doctor', pluginId: id });
 }
 
 function closeDetails() {
   detailsTarget.value = undefined;
   details.value = undefined;
+  const trigger = detailTrigger;
+  detailTrigger = undefined;
+  void nextTick(() => {
+    if (trigger?.isConnected) trigger.focus();
+    else mainArea.value?.querySelector<HTMLElement>('h1')?.focus();
+  });
 }
 
 async function updateDetails(operation: MarketplaceOperation, message: string) {
@@ -126,9 +130,9 @@ async function openLogs(id: string) {
 let timer: number | undefined;
 onMounted(() => {
   if (!result.value && !busy.value) void refresh();
-  void discover();
+  if (!props.runtime) void discover();
   timer = window.setInterval(() => {
-    if (view.value === 'operations' && !logTarget.value && document.visibilityState === 'visible') void poll();
+    if (props.runtime && !logTarget.value && document.visibilityState === 'visible') void poll();
   }, 5000);
 });
 onUnmounted(() => window.clearInterval(timer));
@@ -140,18 +144,18 @@ watch(() => result.value?.source, (source, previous) => {
 </script>
 
 <template>
-  <section class="page-content marketplace-page" aria-label="插件中心" :aria-busy="busy">
-    <header class="marketplace-top">
+  <section ref="mainArea" class="page-content marketplace-page" :aria-label="runtime ? '运行态' : '插件中心'" :aria-busy="busy">
+    <header v-if="!detailsPlugin" class="loom-page-heading marketplace-top">
       <div class="marketplace-top-title">
-        <SSegment v-model="view" :items="views" aria-label="插件中心视图" />
+        <h1 tabindex="-1">{{ runtime ? '运行时监控' : '插件市场' }} <small v-if="!runtime && result">({{ plugins.length }})</small></h1>
         <STag v-if="result?.source === 'mock'" color="warning" variant="soft" size="md" title="操作仅作用于当前会话的演示状态">演示数据</STag>
       </div>
       <div class="marketplace-actions">
-        <SButton size="sm" variant="outline" color="secondary" :disabled="busy || !plugins.length" @click="runAndNotify({ action: 'doctor' }, '全部插件体检完成')">
+        <SButton v-if="!runtime" size="sm" color="primary" :disabled="busy || !plugins.length" @click="runAndNotify({ action: 'doctor' }, '全部插件体检完成')">
           <SIcon :icon="pluginIcon('lucide:activity')" aria-hidden="true" /> 全部体检
         </SButton>
         <SButton size="sm" variant="outline" color="primary" :disabled="busy || needsProject" @click="refreshView">
-          <SIcon :icon="pluginIcon('lucide:refresh-cw')" aria-hidden="true" /> {{ activeView }}
+          <SIcon :icon="pluginIcon('lucide:refresh-cw')" aria-hidden="true" /> {{ runtime ? '刷新状态' : '刷新插件' }}
         </SButton>
       </div>
     </header>
@@ -159,8 +163,8 @@ watch(() => result.value?.source, (source, previous) => {
     <SAlert v-if="error && !detailsPlugin" title="插件中心操作失败" color="destructive" :description="error" role="alert" />
     <p v-if="busy && !result" role="status">正在读取插件目录…</p>
     <SEmpty v-else-if="needsProject" description="请先选择工作区，再管理插件。" />
-    <template v-if="result">
-      <template v-if="view === 'market'">
+    <template v-if="result && !detailsPlugin">
+      <template v-if="!runtime">
         <PluginMarketplaceView :snapshot="result.snapshot" :busy="busy" @toggle="setEnabled" @open="openDetails"
           @workspace="page => emit('workspace', page)" @copy="value => emit('copy', value, '安装命令')" />
         <SAlert v-if="discoveryError" color="warning" :title="discoveryError" />
@@ -180,8 +184,8 @@ watch(() => result.value?.source, (source, previous) => {
         @action="(pluginId, action) => runAndNotify({ action, pluginId }, action === 'recover' ? '插件熔断已解除' : '插件已重启')" />
     </template>
 
-    <PluginDetailsDrawer v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :plugin="detailsPlugin" :details="details"
-      :busy="busy" :error="error" :initial-view="detailsTarget.view" @close="closeDetails"
+    <PluginDetailPage v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :plugin="detailsPlugin" :details="details"
+      :busy="busy" :error="error" @close="closeDetails"
       @toggle="enabled => setEnabled(detailsPlugin!.id, enabled)"
       @doctor="runAndNotify({ action: 'doctor', pluginId: detailsPlugin.id }, '环境体检完成')"
       @save="saveConfig" @sync="syncTools" @clear="clearCache" @retry="() => loadDetails()"

@@ -1,20 +1,25 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { SButton, SCard, SEmpty, SList, SListItem, SPopover, STag } from '@vean/ui';
-import type { DaemonHealthResult, TelemetrySnapshot } from '@shadow/protocol';
-import type { StartupSelfCheckResult, WorkspaceTodoItem } from '../composables/useShadowBridge';
-import { formatTime, toolDisplayName } from '../modules/telemetry-display';
-import AgentUsage from './AgentUsage.vue';
-import DiagnosticTrend from './DiagnosticTrend.vue';
+import { SAlert, SButton, SCard, SEmpty, SIcon, SInput, SPopover, STag } from '@vean/ui';
+import type { DaemonHealthResult, GetDiagnosticsResult, TelemetrySnapshot } from '@shadow/protocol';
+import type { SafetySnapshotEntry, StartupSelfCheckResult, WorkspaceTodoItem } from '../composables/useShadowBridge';
+import { callerDisplayName, formatTime } from '../modules/telemetry-display';
+import DesktopMetrics from './DesktopMetrics.vue';
+import { pluginIcon } from './plugins/pluginIcons';
 
 const props = defineProps<{
   project: string;
+  workspace?: string;
   diagnosticNotice: string;
   checkError: string;
   health: DaemonHealthResult | null;
+  diagnostics: GetDiagnosticsResult | null;
   telemetry: TelemetrySnapshot | null;
   checks: StartupSelfCheckResult | null;
   todos: WorkspaceTodoItem[];
+  snapshots: SafetySnapshotEntry[];
+  plugins?: { enabled: boolean }[];
+  isGit: boolean;
   connecting: boolean;
 }>();
 const emit = defineEmits<{
@@ -22,90 +27,130 @@ const emit = defineEmits<{
   pick: [];
   connect: [];
   recheck: [];
+  snapshot: [];
+  scan: [];
+  toggleTodo: [todo: WorkspaceTodoItem];
+  addTodo: [];
 }>();
+
 const pending = computed(() => props.todos.filter(todo => todo.status !== 'done'));
-const checksPassed = computed(() => props.checks?.items.filter(item => item.ok).length ?? 0);
+const visibleTodos = computed(() => [...pending.value, ...props.todos.filter(todo => todo.status === 'done')].slice(0, 5));
+const activity = computed(() => {
+  const callers = new Set<string>();
+  return props.telemetry?.recentEvents.filter(event => {
+    if (callers.has(event.caller)) return false;
+    callers.add(event.caller);
+    return true;
+  }).slice(0, 4) ?? [];
+});
+const metrics = computed(() => {
+  const summary = props.diagnosticNotice ? undefined : props.diagnostics?.summary;
+  return [
+    { label: '类型检查', value: summary ? (summary.bySource.ts7 + summary.bySource['vue-tsc']) + ' 项' : '—' },
+    { label: 'Oxlint', value: summary ? summary.bySource.oxlint + ' 项' : '—' },
+    { label: '安全快照', value: props.isGit ? props.snapshots.length : '—' },
+    { label: '已启用插件', value: props.plugins ? props.plugins.filter(plugin => plugin.enabled).length + ' / ' + props.plugins.length : '—' },
+  ];
+});
+
+function snapshotDate(label: string) {
+  const match = /^(\d{10})-(.+)$/.exec(label);
+  if (!match) return { label };
+  return { label: match[2], date: new Date(Number(match[1]) * 1000).toLocaleString('zh-CN') };
+}
 </script>
 
 <template>
   <section class="page-content overview-page">
+    <header class="loom-page-heading">
+      <div>
+        <h1>{{ workspace || project || '工作台' }}</h1>
+        <div class="inline-group">
+          <code v-if="project">{{ project }}</code>
+          <STag v-if="project" :color="diagnosticNotice ? 'secondary' : 'success'" variant="soft" size="sm">
+            {{ diagnosticNotice || ('诊断已就绪 · ' + diagnostics?.summary.errorCount + ' 错误') }}
+          </STag>
+          <p v-else>选择本地工作区以连接影子工具链。</p>
+        </div>
+      </div>
+      <div class="inline-group">
+        <SButton v-if="isGit" size="sm" variant="outline" @click="emit('snapshot')">创建快照</SButton>
+        <SButton v-if="health" size="sm" color="primary" @click="emit('scan')"><SIcon :icon="pluginIcon('lucide:activity')" /> 快速诊断</SButton>
+        <SButton v-else-if="project" size="sm" color="primary" :disabled="connecting" @click="emit('connect')">{{ connecting ? '连接中…' : '连接守护进程' }}</SButton>
+        <SButton v-else size="sm" color="primary" @click="emit('pick')">选择项目文件夹</SButton>
+      </div>
+    </header>
+
+    <DesktopMetrics label="工作区指标" :items="metrics" />
+
     <div class="overview-grid">
-      <SCard class="diagnostics-summary" title="项目诊断" title-as="h2" :scrollable="false">
-        <template #extra v-if="health">
-          <STag variant="soft" size="md">{{ health.summary.totalFiles.toLocaleString() }} 个文件</STag>
-        </template>
-        <p v-if="health && diagnosticNotice" role="status">{{ diagnosticNotice }}</p>
-        <div v-else-if="health" class="diagnostic-readout">
-          <div>
-            <strong class="diagnostic-count">{{ health.summary.errorCount.toLocaleString() }}</strong>
-            <span> 个错误</span>
-            <p class="supporting">{{ health.summary.warningCount.toLocaleString() }} 个警告</p>
+      <SCard :scrollable="false" class="loom-overview-card">
+        <template #header>
+          <div class="panel-heading">
+            <h2>托管驾驶舱与 Git 安全</h2>
+            <SButton size="sm" variant="ghost" @click="emit('navigate', 'cockpit')">打开驾驶舱</SButton>
           </div>
-          <DiagnosticTrend v-if="telemetry && telemetry.convergenceHistory.length > 1" :history="telemetry.convergenceHistory" compact />
-        </div>
-        <div v-else class="diagnostic-placeholder">
-          <strong>{{ project ? (connecting ? '正在连接项目' : '等待守护进程') : '选择你的项目' }}</strong>
-          <p class="supporting">{{ project ? '连接后查看当前仓库的错误与警告。' : '打开本地项目文件夹，开始查看诊断、调用记录和待办。' }}</p>
-        </div>
-        <template #footer>
-          <SButton v-if="health" color="primary" @click="emit('navigate', 'toolchain')">查看诊断</SButton>
-          <SButton v-else-if="project" color="primary" class="sync-action" :aria-busy="connecting" :disabled="connecting" @click="emit('connect')">{{ connecting ? '连接中…' : '连接守护进程' }}</SButton>
-          <SButton v-else color="primary" @click="emit('pick')">选择项目文件夹</SButton>
         </template>
-      </SCard>
-
-      <SCard title="运行环境" title-as="h2" :scrollable="false">
-        <template #extra>
-          <SButton variant="ghost" size="sm" @click="emit('recheck')">重新自检</SButton>
-        </template>
-        <p v-if="checkError" role="alert">{{ checkError }}</p>
-        <SList v-else-if="checks?.items.length" size="sm" class="record-list">
-          <SListItem v-for="item in checks.items" :key="item.id">
-            <div class="overview-row">
-              <span>{{ item.label }}</span>
-              <SPopover placement="bottom-end">
-                <template #trigger>
-                  <SButton variant="ghost" size="sm" :color="item.ok ? 'primary' : 'warning'" :aria-label="item.label + '自检详情'">{{ item.ok ? '通过' : '需处理' }}</SButton>
-                </template>
-                <span>{{ item.detail }}</span>
-              </SPopover>
-            </div>
-          </SListItem>
-        </SList>
-        <p v-else class="supporting">{{ checks ? '暂未取得检查结果' : '正在读取检查结果…' }}</p>
-        <template #footer v-if="checks?.items.length">
-          <small class="supporting">{{ checks.checkedAt }} 检查 · {{ checksPassed }}/{{ checks.items.length }} 项通过</small>
-        </template>
-      </SCard>
-    </div>
-
-    <AgentUsage v-if="telemetry" :telemetry="telemetry" />
-
-    <div v-if="project" class="overview-grid">
-      <SCard title="最近调用" title-as="h2" :scrollable="false">
-        <template #extra><SButton variant="ghost" size="sm" @click="emit('navigate', 'cockpit')">查看轨迹</SButton></template>
-        <SList v-if="telemetry?.recentEvents.length" size="sm" class="record-list">
-          <SListItem v-for="event in telemetry.recentEvents.slice(0, 4)" :key="event.id">
-            <div class="overview-row activity-row">
-              <div><strong>{{ toolDisplayName(event.tool) }}</strong><small>{{ event.caller }} · {{ event.durationMs }} ms</small></div>
+        <section class="loom-overview-section">
+          <h3>最近调用的 AI 工具</h3>
+          <ul v-if="activity.length" class="loom-overview-list">
+            <li v-for="event in activity" :key="event.id">
+              <span><i class="loom-status-dot" :data-active="event.status === 'ok'" /> {{ callerDisplayName(event.caller) }}</span>
               <time :datetime="event.timestamp">{{ formatTime(event.timestamp) }}</time>
-            </div>
-          </SListItem>
-        </SList>
-        <SEmpty v-else size="sm" description="尚无 Agent 调用记录" />
+            </li>
+          </ul>
+          <SEmpty v-else size="sm" description="暂无 Agent 调用记录" />
+        </section>
+        <section class="loom-overview-section">
+          <div class="panel-heading">
+            <h3>安全快照时间线</h3>
+            <SButton size="sm" variant="ghost" @click="emit('navigate', 'git-safety')">查看全部</SButton>
+          </div>
+          <ol v-if="snapshots.length" class="loom-overview-list loom-timeline">
+            <li v-for="snap in snapshots.slice(0, 5)" :key="snap.refName">
+              <span>{{ snapshotDate(snap.label).label }} <small v-if="snapshotDate(snap.label).date">{{ snapshotDate(snap.label).date }}</small></span>
+              <code>{{ snap.sha }}</code>
+            </li>
+          </ol>
+          <SEmpty v-else size="sm" :description="isGit ? '当前仓库暂无安全快照' : '选择 Git 仓库后可查看快照'" />
+        </section>
       </SCard>
-      <SCard title="工作区待办" title-as="h2" :scrollable="false">
-        <template #extra><SButton variant="ghost" size="sm" @click="emit('navigate', 'todos')">管理待办</SButton></template>
-        <SList v-if="pending.length" size="sm" class="record-list">
-          <SListItem v-for="todo in pending.slice(0, 4)" :key="todo.id">
-            <div class="overview-row">
+
+      <SCard :scrollable="false" class="loom-overview-card">
+        <template #header>
+          <div class="panel-heading">
+            <h2>工作区待办 <STag v-if="project" size="sm" variant="soft">{{ pending.length }}</STag></h2>
+            <SButton size="sm" variant="ghost" @click="emit('navigate', 'todos')">管理待办</SButton>
+          </div>
+        </template>
+        <ul v-if="visibleTodos.length" class="loom-overview-list loom-todos">
+          <li v-for="todo in visibleTodos" :key="todo.id">
+            <label :class="{ 'loom-todo-done': todo.status === 'done' }">
+              <input type="checkbox" :checked="todo.status === 'done'" @click.prevent="emit('toggleTodo', todo)" />
               <span>{{ todo.title }}</span>
-              <STag variant="soft" :color="todo.status === 'in-progress' ? 'primary' : 'accent'" size="sm">{{ todo.status === 'in-progress' ? '进行中' : '待处理' }}</STag>
-            </div>
-          </SListItem>
-        </SList>
-        <SEmpty v-else size="sm" description="当前没有待处理的事项" />
+            </label>
+          </li>
+        </ul>
+        <SEmpty v-else size="sm" :description="project ? '当前工作区暂无待办' : '选择工作区后可查看待办'" />
+        <SButton v-if="project" size="sm" class="loom-add-todo" variant="outline" @click="emit('addTodo')">
+          <SIcon :icon="pluginIcon('lucide:plus')" /> 添加待办
+        </SButton>
       </SCard>
     </div>
+
+    <details class="loom-environment">
+      <summary>运行环境 <span v-if="checks?.items.length">{{ checks.items.filter(item => item.ok).length }} / {{ checks.items.length }} 项通过</span></summary>
+      <SAlert v-if="checkError" color="warning" :description="checkError" />
+      <ul v-if="checks?.items.length" class="loom-overview-list">
+        <li v-for="item in checks.items" :key="item.id">
+          <span>{{ item.label }}</span>
+          <SPopover placement="bottom-end">
+            <template #trigger><SButton variant="outline" size="sm" :aria-label="item.label + '自检详情'">{{ item.ok ? '通过' : '需处理' }}</SButton></template>
+            <span>{{ item.detail }}</span>
+          </SPopover>
+        </li>
+      </ul>
+      <SButton variant="outline" size="sm" @click="emit('recheck')">重新自检</SButton>
+    </details>
   </section>
 </template>

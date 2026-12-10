@@ -38,3 +38,37 @@ html.dark, html[data-theme="dark"] {
   outline: 2px solid var(--loom-leaf);
   outline-offset: 3px;
 }
+/* Desktop palette stays scoped so the documentation keeps its existing theme. */
+html[data-loom-desktop] {
+  color-scheme: light;
+  --loom-paper: #fafafa;
+  --loom-panel: #fff;
+  --loom-inset: #f5f5f5;
+  --loom-line: #eaeaea;
+  --loom-edge: #d4d4d4;
+  --loom-ink: #171717;
+  --loom-detail: #444;
+  --loom-muted: #666;
+  --loom-leaf: #237453;
+  --loom-wash: #e9f4ec;
+  --loom-action: #000;
+  --loom-on-action: #fff;
+  --loom-action-hover: #252525;
+}
+
+html[data-loom-desktop].dark, html[data-loom-desktop][data-theme="dark"] {
+  color-scheme: dark;
+  --loom-paper: #000;
+  --loom-panel: #0a0a0a;
+  --loom-inset: #050505;
+  --loom-line: #242424;
+  --loom-edge: #363636;
+  --loom-ink: #ededed;
+  --loom-detail: #b5b5b5;
+  --loom-muted: #888;
+  --loom-leaf: #73a38b;
+  --loom-wash: #12241a;
+  --loom-action: #fff;
+  --loom-on-action: #000;
+  --loom-action-hover: #dedede;
+}

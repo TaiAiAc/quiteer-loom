@@ -16,7 +16,7 @@ export const defaultBrandColors: Overrides = {
 
 export function defaultDesktopTheme(mode?: string) {
   return JSON.stringify({ v: 2, options: { base: 'neutral', primary: defaultPrimaryPalette, overrides: defaultBrandColors },
-    mode: mode === 'dark' ? 'dark' : 'light' });
+    mode: mode === 'light' ? 'light' : 'dark' });
 }
 
 export function storedDesktopTheme(raw: string | null) {

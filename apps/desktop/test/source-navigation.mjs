@@ -22,22 +22,23 @@ try {
     localStorage.setItem('quiteer-loom:workspaces', JSON.stringify(workspaces));
   });
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port);
-  await page.getByText('资料源', { exact: true }).click();
+  const nav = page.getByRole('navigation', { name: '工作台主导航' });
 
   const categories = {
-    '飞书': ['feishu-table'], '蓝湖': ['lanhu'], '接口文档': ['api-doc'], '其他': ['mastergo', 'scenario', 'custom'],
+    '飞书表格': ['feishu-table'], '蓝湖原型': ['lanhu'], '接口文档': ['api-doc'], '其他资料源': ['mastergo', 'scenario', 'custom'],
   };
   for (const [name, kinds] of Object.entries(categories)) {
-    await page.getByText(name, { exact: true }).first().click();
+    if (name === '接口文档' || name === '其他资料源') await nav.getByRole('button', { name: '设置' }).click();
+    await page.getByRole('button', { name, exact: true }).click();
     await page.getByText('Apple ' + kinds[0], { exact: true }).waitFor();
     assert.deepEqual(await page.locator('table strong').allTextContents(), kinds.map(kind => 'Apple ' + kind));
-    assert.equal(await page.getByRole('heading', { name: '飞书账号' }).count(), Number(name === '飞书'));
+    assert.equal(await page.getByRole('heading', { name: '飞书账号' }).count(), Number(name === '飞书表格'));
     await page.getByRole('button', { name: '+ 添加链接' }).click();
-    if (name !== '其他') assert.equal(await page.locator('form #source-kind').count(), 0);
+    if (name !== '其他资料源') assert.equal(await page.locator('form #source-kind').count(), 0);
     await page.getByRole('button', { name: '取消', exact: true }).click();
   }
 
-  await page.getByText('接口文档', { exact: true }).first().click();
+  await page.getByRole('button', { name: '接口文档', exact: true }).click();
   await page.getByRole('button', { name: '+ 添加链接' }).click();
   await page.locator('#source-label').fill('新增接口');
   await page.locator('#source-url').fill('https://example.invalid/openapi');
@@ -51,15 +52,13 @@ try {
   await page.getByRole('option', { name: /Pear/ }).click();
   await page.getByText('Pear api-doc', { exact: true }).waitFor();
   assert.equal(await page.getByText('新增接口', { exact: true }).count(), 0);
-  await page.getByText('接入', { exact: true }).first().click();
-  await page.getByText('插件', { exact: true }).first().click();
-  await page.getByRole('region', { name: '插件中心' }).getByText('插件市场', { exact: true }).waitFor();
+  await nav.getByRole('button', { name: '插件', exact: true }).click();
+  await page.getByRole('region', { name: '插件中心' }).getByRole('heading', { name: /^插件市场/ }).waitFor();
   await page.getByRole('button', { name: '刷新插件', exact: true }).click();
   await page.getByRole('heading', { name: '已发现插件 (2)' }).waitFor();
   assert.equal(await page.getByRole('heading', { name: /任务包列表/ }).count(), 0);
   assert.equal(await page.getByRole('button', { name: '管理资料源' }).count(), 0);
-  await page.getByText('资料源', { exact: true }).click();
-  await page.getByText('飞书', { exact: true }).first().click();
+  await nav.getByRole('button', { name: '飞书表格', exact: true }).click();
   await page.getByText('Pear feishu-table', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
 
@@ -71,7 +70,7 @@ try {
     const setup = await browser.newPage({ userAgent });
     try {
       await setup.goto('http://127.0.0.1:' + server.httpServer.address().port);
-      await setup.getByRole('button', { name: '接入 AI 工具', exact: true }).click();
+      await setup.getByRole('button', { name: 'AI 接入', exact: true }).click();
       const tools = setup.getByLabel('选择 AI 工具', { exact: true });
       const switches = setup.locator('section.page-content .record-list').getByRole('switch');
       const names = () => switches.evaluateAll(items => items.map(item => item.getAttribute('aria-label')));

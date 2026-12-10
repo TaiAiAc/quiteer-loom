@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { SButton, SPopover, SSegment, SSeparator, SSlider, SSwitch, SThemeBaseSelect, SThemeModeSegment, SThemePrimarySelect, toast, useTheme, useThemeSettings } from '@vean/ui';
+import { SButton, SIcon, SPopover, SSegment, SSeparator, SSlider, SSwitch, SThemeBaseSelect, SThemeModeSegment, SThemePrimarySelect, toast, useTheme, useThemeSettings } from '@vean/ui';
 import { computed, watch } from 'vue';
+import { pluginIcon } from './plugins/pluginIcons';
 import { dbSetSetting } from '../composables/useShadowBridge';
 import { defaultBrandColors, defaultPrimaryPalette, releaseBrandColors } from '../desktop-theme';
 
@@ -38,14 +39,9 @@ watch([theme, mode, customPresets, appliedPresetName], ([options, preference, pr
 </script>
 
 <template>
-  <div class="sidebar-setting">
-    <span>夜间模式</span>
-    <SSwitch size="sm" color="primary" :control-props="{ 'aria-label': '切换夜间模式' }"
-      :model-value="effectiveMode === 'dark'" @update:model-value="dark => setMode(dark ? 'dark' : 'light')" />
-  </div>
-  <SPopover placement="right-end">
+  <SPopover placement="bottom-end">
     <template #trigger>
-      <SButton variant="outline" size="sm" class="full-width">主题配色</SButton>
+      <SButton variant="ghost" size="sm" aria-label="主题设置" title="主题设置"><SIcon :icon="pluginIcon(effectiveMode === 'dark' ? 'lucide:moon' : 'lucide:sun')" /></SButton>
     </template>
     <div class="theme-settings field-focus-gutter" role="group" aria-label="主题设置">
       <div class="theme-setting">

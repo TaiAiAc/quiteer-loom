@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { pluginIcon } from './pluginIcons';
 import { computed, shallowRef } from 'vue';
-import { SButton, SCard, SEmpty, SIcon, SInput, SSegment, STag } from '@vean/ui';
+import { SButton, SCard, SEmpty, SIcon, SInput, SSelect, STag } from '@vean/ui';
 import PluginMarketplaceCard from './PluginMarketplaceCard.vue';
 import { categories, type MarketplaceSnapshot, type PluginEntry, type WorkspacePage } from '../../services/pluginMarketplaceApi';
 
@@ -30,11 +30,12 @@ function openWorkspace(plugin: PluginEntry) {
 
 <template>
   <div class="marketplace-toolbar">
-    <SSegment v-model="category" :items="categoryItems" size="sm" aria-label="插件分类" />
     <SInput v-model="query" clearable size="sm" class="marketplace-search" placeholder="搜索插件…"
       :control-props="{ 'aria-label': '搜索插件' }">
       <template #leading><SIcon :icon="pluginIcon('lucide:search')" aria-hidden="true" /></template>
     </SInput>
+    <SSelect :model-value="category" :items="categoryItems" size="sm" :trigger-props="{ 'aria-label': '插件分类' }"
+      @update:model-value="category = String($event ?? '全部')" />
   </div>
   <SCard v-if="recommendations.length" :scrollable="false" class="marketplace-recommendation">
     <div class="marketplace-recommend-heading">
