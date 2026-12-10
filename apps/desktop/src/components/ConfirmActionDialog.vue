@@ -36,13 +36,13 @@ const emit = defineEmits<{
     :open="Boolean(request)"
     :title="request?.title"
     :description="request?.message"
-    class="confirm-popup"
+    class="confirm-popup loom-dialog"
     is-alert
     @update:open="(open) => { if (!open) emit('cancel') }"
   >
     <template #footer>
       <SButton variant="pure" size="sm" @click="emit('cancel')">{{ request?.cancelLabel ?? '取消' }}</SButton>
-      <SButton :color="request?.danger ? 'destructive' : 'primary'" size="sm" @click="emit('confirm')">
+      <SButton :color="request?.danger ? 'destructive' : 'primary'" :class="{ 'loom-primary-action': !request?.danger }" size="sm" @click="emit('confirm')">
         {{ request?.confirmLabel ?? '确认执行' }}
       </SButton>
     </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { SAlert, SButton, SCheckbox, SDialog, SEmpty, SInput, SLabel, SList, SListItem, SSelect, STag } from '@vean/ui';
+import { SAlert, SButton, SCard, SCheckbox, SClipboard, SEmpty, SInput, SLabel, SList, SListItem, SSelect, STag } from '@vean/ui';
 import { listFeishuRows, openWorkspaceSourceLink, pullWorkspaceSource, writeFeishuRow,
   type FeishuField, type FeishuRow, type FeishuTable, type WorkspaceSourceItem } from '../composables/useShadowBridge';
 import type { ConfirmationRequest } from './ConfirmActionDialog.vue';
@@ -14,6 +14,7 @@ const message = ref('');
 const search = ref('');
 const page = ref(0);
 const pageSize = 15;
+const selectedId = ref('');
 const editing = ref<FeishuRow | 'new' | null>(null);
 const changes = ref<Record<string, unknown>>({});
 const isDoc = computed(() => table.value?.kind === 'docx' || table.value?.kind === 'doc');
@@ -32,6 +33,8 @@ const matches = computed(() => {
 });
 const pages = computed(() => Math.max(1, Math.ceil(matches.value.length / pageSize)));
 const visible = computed(() => matches.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
+const selected = computed(() => visible.value.find(row => row.id === selectedId.value) ?? visible.value[0]);
+const firstField = computed(() => table.value?.fields[0]);
 const editable = computed(() => table.value?.fields.filter(f => f.type !== 'readonly'
   && !(f.type === 'cell' && original(f) != null && typeof original(f) === 'object')) ?? []);
 watch(search, () => { page.value = 0; });
@@ -45,6 +48,11 @@ function display(value: unknown): string {
     return String(v.name ?? v.text ?? v.link ?? JSON.stringify(v));
   }
   return String(value);
+}
+
+function recordTitle(row: FeishuRow) {
+  return (firstField.value && display(row.values[firstField.value.key]))
+    || (table.value?.kind === 'sheets' ? `第 ${row.id} 行` : row.id);
 }
 
 function original(field: FeishuField) {
@@ -162,10 +170,11 @@ onMounted(refresh);
 </script>
 
 <template>
-  <SDialog :open="true" :title="table?.title || source.label"
-    :description="isDoc ? '预览飞书知识库 / 云文档正文，并可归档到本地任务包' : '管理飞书原表中的记录'"
-    class="feishu-records-popup" :ui="{ content: 'field-focus-gutter' }"
-    @update:open="open => { if (!open && !busy) emit('close') }">
+  <section class="section-stack loom-source-workspace" aria-label="飞书表格工作区">
+    <header class="loom-workspace-heading">
+      <h2>{{ table?.title || source.label }}</h2>
+      <SButton variant="ghost" size="sm" :disabled="busy" @click="emit('close')">收起来源</SButton>
+    </header>
     <div class="section-stack" :aria-busy="busy">
       <SAlert v-if="error" color="warning" :description="error" title="操作提示" />
       <p v-if="message || busy" role="status">{{ busy ? (message || '正在与飞书同步…') : message }}</p>
@@ -193,7 +202,7 @@ onMounted(refresh);
         <div class="inline-group">
           <SInput v-model="search" placeholder="搜索文档正文" :control-props="{ 'aria-label': '搜索飞书文档' }" clearable />
           <SButton size="sm" variant="outline" :disabled="busy" @click="refresh">刷新</SButton>
-          <SButton size="sm" color="primary" :disabled="busy" @click="archiveDoc">归档最新</SButton>
+          <SButton class="loom-primary-action" size="sm" :disabled="busy" @click="archiveDoc">生成 Agent 任务包</SButton>
         </div>
         <div class="inline-group">
           <STag color="primary" variant="soft" size="sm">飞书知识库文档</STag>
@@ -218,34 +227,45 @@ onMounted(refresh);
       <template v-else>
         <div class="inline-group">
           <SInput v-model="search" placeholder="搜索记录内容或编号" :control-props="{ 'aria-label': '搜索飞书记录' }" clearable />
-          <SButton size="sm" variant="outline" :disabled="busy" @click="refresh">刷新</SButton>
-          <SButton size="sm" color="primary" :disabled="busy || !editable.length" @click="openForm('new')">新增记录</SButton>
+          <SButton class="loom-primary-action" size="sm" :disabled="busy" @click="refresh">立即同步</SButton>
+          <SButton size="sm" variant="outline" :disabled="busy || !editable.length" @click="openForm('new')">新增记录</SButton>
         </div>
         <SEmpty v-if="table && !matches.length" description="没有匹配的记录" size="sm" />
-        <SList v-else-if="visible.length" size="sm">
-          <SListItem v-for="row in visible" :key="row.id">
-            <div class="record-row">
-              <strong>{{ table?.kind === 'sheets' ? `第 ${row.id} 行` : row.id }}</strong>
-              <div class="inline-group">
-                <SButton size="sm" variant="pure" :disabled="busy || !editable.length" @click="openForm(row)">编辑</SButton>
-                <SButton size="sm" variant="pure" color="destructive" :disabled="busy" @click="remove(row)">删除</SButton>
-              </div>
+        <div v-else-if="selected" class="loom-master-detail">
+          <SCard title-as="h3" :title="`同步列表 (${matches.length} 项)`" split :scrollable="false">
+            <div class="loom-source-records">
+              <SButton v-for="row in visible" :key="row.id" variant="ghost" :aria-pressed="row.id === selected.id"
+                @click="selectedId = row.id">
+                <code>{{ row.id }}</code><span>{{ recordTitle(row) }}</span>
+              </SButton>
             </div>
+            <template #footer>
+              <div class="inline-group">
+                <SButton size="sm" variant="outline" :disabled="page === 0" @click="page--">上一页</SButton>
+                <span>{{ page + 1 }} / {{ pages }} · 共 {{ matches.length }} 条</span>
+                <SButton size="sm" variant="outline" :disabled="page + 1 >= pages" @click="page++">下一页</SButton>
+              </div>
+            </template>
+          </SCard>
+          <SCard title-as="h3" :title="recordTitle(selected)" description="飞书原表记录" split :scrollable="false">
+            <SClipboard :value="selected.id" :copy-text="'ID · ' + selected.id" copied-text="已复制" size="sm" variant="outline" />
             <dl class="record-fields">
               <template v-for="field in table?.fields" :key="field.key">
-                <dt>{{ field.label }}</dt><dd>{{ display(row.values[field.key]) || '—' }}</dd>
+                <dt>{{ field.label }}</dt><dd>{{ display(selected.values[field.key]) || '—' }}</dd>
               </template>
             </dl>
-          </SListItem>
-        </SList>
-        <div v-if="matches.length" class="inline-group">
-          <SButton size="sm" variant="pure" :disabled="page === 0" @click="page--">上一页</SButton>
-          <span>{{ page + 1 }} / {{ pages }} · 共 {{ matches.length }} 条</span>
-          <SButton size="sm" variant="pure" :disabled="page + 1 >= pages" @click="page++">下一页</SButton>
+            <template #footer>
+              <div class="inline-group">
+                <SButton class="loom-primary-action" size="sm" :disabled="busy" @click="archiveDoc">生成来源任务包</SButton>
+                <SButton size="sm" variant="outline" :disabled="busy || !editable.length" @click="openForm(selected)">编辑</SButton>
+                <SButton size="sm" variant="ghost" color="destructive" :disabled="busy" @click="remove(selected)">删除</SButton>
+              </div>
+            </template>
+          </SCard>
         </div>
       </template>
     </div>
-  </SDialog>
+  </section>
 </template>
 
 <style scoped>

@@ -60,6 +60,28 @@ try {
   assert.equal(await page.getByRole('button', { name: '管理资料源' }).count(), 0);
   await nav.getByRole('button', { name: '飞书表格', exact: true }).click();
   await page.getByText('Pear feishu-table', { exact: true }).waitFor();
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: '命令面板' });
+  const commandSearch = palette.getByRole('combobox', { name: '搜索命令' });
+  await commandSearch.waitFor();
+  assert.equal(await commandSearch.evaluate(element => element === document.activeElement), true);
+  await commandSearch.fill('操作记录');
+  await commandSearch.press('ArrowDown');
+  await commandSearch.press('Enter');
+  await palette.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: '操作记录' }).waitFor();
+  await nav.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: /Geist Light/ }).click();
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--loom-panel').trim() === '#fff');
+  await page.getByRole('button', { name: /Geist Dark/ }).click();
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--loom-panel').trim() === '#0a0a0a');
+  await page.getByRole('switch', { name: '全局命令快捷键' }).click();
+  await page.keyboard.press('Control+k');
+  assert.equal(await palette.count(), 0);
+  await page.getByRole('button', { name: '搜索工作台' }).click();
+  await commandSearch.waitFor();
+  await page.keyboard.press('Escape');
+  await palette.waitFor({ state: 'hidden' });
   assert.deepEqual(errors, []);
 
   for (const [userAgent, nativeLabel, nativeAvailable] of [
@@ -71,6 +93,7 @@ try {
     try {
       await setup.goto('http://127.0.0.1:' + server.httpServer.address().port);
       await setup.getByRole('button', { name: 'AI 接入', exact: true }).click();
+      await setup.getByText('MCP 端点', { exact: true }).click();
       const tools = setup.getByLabel('选择 AI 工具', { exact: true });
       const switches = setup.locator('section.page-content .record-list').getByRole('switch');
       const names = () => switches.evaluateAll(items => items.map(item => item.getAttribute('aria-label')));

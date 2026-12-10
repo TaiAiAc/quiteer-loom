@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef } from 'vue';
-import { SButton, SDialog, SIcon, SInput } from '@vean/ui';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { SButton, SIcon } from '@vean/ui';
+import CommandPalette, { type PaletteCommand } from './CommandPalette.vue';
 import { pluginIcon } from './plugins/pluginIcons';
 
 interface NavigationItem {
@@ -13,35 +14,32 @@ const props = defineProps<{
   destinations: NavigationItem[];
   active: string;
   version: string;
+  shortcutsEnabled: boolean;
+  commands: PaletteCommand[];
 }>();
-const emit = defineEmits<{ navigate: [id: string] }>();
+const emit = defineEmits<{ navigate: [id: string]; execute: [id: string] }>();
 
 const searching = ref(false);
-const query = ref('');
-const searchTrigger = useTemplateRef<InstanceType<typeof SButton>>('searchTrigger');
-const searchList = useTemplateRef<HTMLElement>('searchList');
-const matches = computed(() => {
-  const term = query.value.trim().toLocaleLowerCase();
-  return props.destinations.filter(item => (item.label + ' ' + item.id).toLocaleLowerCase().includes(term));
-});
+const commands = computed<PaletteCommand[]>(() => [
+  ...props.commands.filter(item => item.group === '快捷操作'),
+  ...props.destinations.map((item): PaletteCommand => ({
+    ...item, id: 'page:' + item.id, group: '切换页面', icon: 'lucide:panels-top-left', keywords: item.id,
+  })),
+  ...props.commands.filter(item => item.group === '切换插件开关'),
+]);
 
-async function openSearch() {
-  query.value = '';
-  searching.value = true;
-  await nextTick();
-  searchList.value?.querySelector('input')?.focus();
-}
-
-function navigate(id: string) {
+async function execute(id: string) {
   searching.value = false;
-  emit('navigate', id);
-  void nextTick(() => (searchTrigger.value?.$el as HTMLElement | undefined)?.focus());
+  await nextTick();
+  if (id.startsWith('page:')) emit('navigate', id.slice(5));
+  else emit('execute', id);
 }
 
 function shortcuts(event: KeyboardEvent) {
-  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+  if (!props.shortcutsEnabled || event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)
+    || event.key.toLowerCase() !== 'k' || document.querySelector('[aria-modal="true"], dialog[open]')) return;
   event.preventDefault();
-  void openSearch();
+  searching.value = true;
 }
 
 onMounted(() => window.addEventListener('keydown', shortcuts));
@@ -59,9 +57,9 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts));
         <span class="loom-slash" aria-hidden="true">/</span>
         <div class="loom-workspace"><slot name="workspace" /></div>
         <div class="loom-top-actions">
-          <SButton ref="searchTrigger" class="loom-search" variant="outline" size="sm" @click="openSearch">
+          <SButton class="loom-search" variant="outline" size="sm" @click="searching = true">
             <SIcon :icon="pluginIcon('lucide:search')" aria-hidden="true" />
-            <span>搜索工作台</span><kbd>Ctrl+K</kbd>
+            <span>搜索工作台</span><kbd v-if="shortcutsEnabled">Ctrl+K</kbd>
           </SButton>
           <slot name="actions" />
         </div>
@@ -82,15 +80,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts));
 
     <footer class="loom-status"><slot name="status" /></footer>
 
-    <SDialog v-model:open="searching" title="搜索工作台">
-      <div ref="searchList" class="loom-command-list">
-        <SInput v-model="query" placeholder="搜索页面…" :control-props="{ 'aria-label': '搜索页面' }"
-          @keydown.enter.prevent="matches[0] && navigate(matches[0].id)" />
-        <div class="loom-command-results">
-          <SButton v-for="item in matches" :key="item.id" variant="ghost" @click="navigate(item.id)">{{ item.label }}</SButton>
-          <p v-if="!matches.length" role="status">没有符合条件的页面。</p>
-        </div>
-      </div>
-    </SDialog>
+    <CommandPalette v-if="searching" :commands="commands" :version="version"
+      @dismiss="searching = false" @execute="execute" />
   </div>
 </template>

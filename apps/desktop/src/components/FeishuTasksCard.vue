@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useId, watch } from 'vue';
-import { SAlert, SButton, SCard, SClipboard, SDialog, SEmpty, SLabel, SSelect, SSwitch, STable, STag, STextarea, type TableColumn } from '@vean/ui';
+import { SAlert, SButton, SCard, SClipboard, SEmpty, SInput, SLabel, SSelect, SSwitch, STable, STag, STextarea, type TableColumn } from '@vean/ui';
 import type { FeishuTaskDetail, FeishuTaskStatus, FeishuTaskSummary } from '@shadow/protocol';
 import { postFeishuTaskComment, readFeishuTasks, type FeishuSessionState } from '../composables/useShadowBridge';
 
@@ -11,6 +11,11 @@ const status = shallowRef<FeishuTaskStatus>('open');
 const refreshKey = shallowRef(0);
 const lists = shallowRef<Array<{ guid: string; name: string }>>([]);
 const tasks = shallowRef<FeishuTaskSummary[]>([]);
+const search = shallowRef('');
+const matchingTasks = computed(() => {
+  const term = search.value.trim().toLowerCase();
+  return tasks.value.filter(task => [task.title, task.task_id, task.task_guid].some(value => value?.toLowerCase().includes(term)));
+});
 const pending = shallowRef(false);
 const listError = shallowRef('');
 const allowComplete = shallowRef<boolean>();
@@ -238,15 +243,17 @@ watch(selected, async (task, _, onCleanup) => {
 </script>
 
 <template>
-  <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }">
+  <div class="loom-master-detail">
+  <SCard :scrollable="false" split :header-props="{ class: 'panel-heading' }">
     <template #header>
-      <h2 class="panel-title">飞书任务</h2>
+      <h2 class="panel-title">同步列表 ({{ matchingTasks.length }} 项)</h2>
     </template>
     <div class="section-stack task-body">
       <div class="inline-group">
+        <SInput v-model="search" size="sm" placeholder="搜索标题、编号或 GUID" :control-props="{ 'aria-label': '搜索飞书任务' }" clearable />
         <SSelect v-model="tasklist" :items="listOptions" size="sm" class="task-list-filter" :trigger-props="{ 'aria-label': '任务清单' }" />
         <SSelect v-model="status" :items="filters" size="sm" class="task-status-filter" :trigger-props="{ 'aria-label': '任务状态' }" />
-        <SButton size="sm" variant="outline" :disabled="pending" @click="refreshKey++">刷新</SButton>
+        <SButton size="sm" class="loom-primary-action" :disabled="pending" @click="refreshKey++">立即同步</SButton>
         <label class="inline-group task-policy">
           <SSwitch size="sm" :model-value="allowComplete ?? false" :disabled="saving || allowComplete === undefined"
             :control-props="{ 'aria-label': '允许 Harness 标记完成' }" @update:model-value="saveSetting" />
@@ -258,8 +265,9 @@ watch(selected, async (task, _, onCleanup) => {
       <p v-else-if="pending" class="muted" role="status">正在读取飞书任务…</p>
       <SEmpty v-else-if="!tasks.length" size="sm"
         :description="session.loggedIn || refreshKey ? '当前筛选下暂无任务。' : '请先在上方绑定飞书个人账号。'" />
+      <SEmpty v-else-if="!matchingTasks.length" size="sm" description="没有匹配的任务。" />
       <div v-else class="task-scroll" tabindex="0" role="region" aria-label="飞书任务表格">
-        <STable :data="tasks" :columns="columns" :row-key="row => row.task_guid" size="md" bordered rounded
+        <STable :data="matchingTasks" :columns="columns" :row-key="row => row.task_guid" size="md"
           :content-props="{ 'aria-label': '飞书任务列表' }"
           @row-click="(event, { rowData }) => openTask(event, rowData)">
           <template #task_id="{ row }">
@@ -270,7 +278,7 @@ watch(selected, async (task, _, onCleanup) => {
           </template>
           <template #title="{ row }">
             <SButton class="task-title-button" size="sm" variant="link" fit-content
-              @click.stop="openTask($event, row)">{{ row.title || '未命名任务' }}</SButton>
+              :aria-pressed="selected?.task_guid === row.task_guid" @click.stop="openTask($event, row)">{{ row.title || '未命名任务' }}</SButton>
           </template>
           <template #status="{ row }">
             <STag size="sm" variant="soft" :color="row.status === 'completed' ? 'primary' : 'accent'">
@@ -285,17 +293,22 @@ watch(selected, async (task, _, onCleanup) => {
     </div>
   </SCard>
 
-  <SDialog :open="Boolean(selected)" :title="taskTitle" class="feishu-task-popup"
-    :ui="{ content: 'feishu-task-popup-body', title: 'feishu-task-popup-title', footer: 'feishu-task-popup-footer' }"
-    :title-props="{ title: taskTitle }"
-    :close-props="{ 'aria-label': '关闭任务详情' }"
-    @update:open="open => { if (!open) closeTask() }">
+  <SCard split :scrollable="false" class="task-detail-card">
+    <template #header>
+      <div class="loom-workspace-heading">
+        <div><div class="muted">详情面板</div><h2 v-if="selected" class="task-detail-heading">{{ taskTitle }}</h2></div>
+        <SButton v-if="selected" size="sm" variant="ghost" aria-label="关闭任务详情" @click="closeTask">收起</SButton>
+      </div>
+    </template>
+    <SEmpty v-if="!selected" size="sm" description="选择列表中的任务查看详情及评论。" />
     <div v-if="selected" class="task-detail">
       <div class="task-reference">
         <span>{{ taskNumber ? '任务编号' : '任务 GUID' }}</span>
         <SClipboard class="task-number" size="xs" variant="ghost" fit-content
           :value="taskNumber || selected.task_guid" :copy-text="taskNumber || selected.task_guid"
           copied-text="已复制" :aria-label="taskNumber ? `复制任务编号 ${taskNumber}` : `复制任务 GUID ${selected.task_guid}`" />
+        <SClipboard v-if="taskNumber" :value="selected.task_guid" :copy-text="'GUID · ' + selected.task_guid"
+          copied-text="已复制" size="xs" variant="outline" aria-label="复制任务 GUID" />
       </div>
       <dl class="task-overview">
         <div>
@@ -341,7 +354,7 @@ watch(selected, async (task, _, onCleanup) => {
                 <p v-if="commentError" :id="`${commentId}-error`" class="task-comment-error" role="alert">{{ commentError }}</p>
                 <div class="task-comment-actions">
                   <span class="task-caption" role="status">{{ commentSent ? '评论已发送到飞书' : '' }}</span>
-                  <SButton type="submit" size="sm" :disabled="postingComment">{{ postingComment ? '发送中…' : '发送评论' }}</SButton>
+                  <SButton type="submit" size="sm" class="loom-primary-action" :disabled="postingComment">{{ postingComment ? '发送中…' : '发送评论' }}</SButton>
                 </div>
               </form>
             </section>
@@ -370,11 +383,8 @@ watch(selected, async (task, _, onCleanup) => {
         </details>
       </template>
     </div>
-    <template #footer>
-      <SClipboard v-if="selected && taskNumber" :value="selected.task_guid" copy-text="复制任务 GUID" copied-text="已复制" size="sm" variant="outline" />
-      <SButton size="sm" @click="closeTask">关闭</SButton>
-    </template>
-  </SDialog>
+  </SCard>
+  </div>
 </template>
 
 <style scoped>

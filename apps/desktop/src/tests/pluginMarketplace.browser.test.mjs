@@ -102,7 +102,7 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     await lanhu.getByRole('switch').click();
     await lanhuLink.waitFor();
     await lanhu.getByRole('button', { name: '进入管理页' }).click();
-    await page.getByRole('heading', { name: '蓝湖', exact: true }).waitFor();
+    await page.getByRole('heading', { name: '蓝湖原型', exact: true }).waitFor();
 
     await runtime.click();
     const row = operations.getByRole('row', { name: /Graphify 代码图谱/ }).first();

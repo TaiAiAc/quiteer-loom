@@ -421,7 +421,7 @@ onBeforeUnmount(() => {
     :description="draftSavedText || undefined"
     :popup-props="{ onKeydown: handleShortcut }"
     :ui="{ content: 'field-focus-gutter' }"
-    class="composer-popup"
+    class="composer-popup loom-dialog"
     @update:open="(next) => { if (!next) handleSaveDraftAndClose() }"
   >
     <div class="composer-fields">
@@ -436,8 +436,20 @@ onBeforeUnmount(() => {
         />
       </div>
 
+      <div class="composer-priority">
+        <div class="composer-field">
+          <span class="composer-label">优先级</span>
+          <SSegment :model-value="priority" :items="priorityItems" :list-props="{ 'aria-label': '优先级' }" size="sm"
+            @update:model-value="value => { if (value === 'high' || value === 'normal') priority = value }" />
+        </div>
+        <div v-if="editingTodo" class="composer-field">
+          <span class="composer-label">状态</span>
+          <SSegment :model-value="status" :items="statusItems" :list-props="{ 'aria-label': '状态' }" size="sm"
+            @update:model-value="value => { if (value === 'pending' || value === 'in-progress' || value === 'done') status = value }" />
+        </div>
+      </div>
       <div class="composer-field">
-        <span class="composer-label">正文</span>
+        <span class="composer-label">详细描述</span>
         <SCard class="composer-editor" size="sm" split :scrollable="false">
           <template #header>
             <SToolbar v-if="editor" class="composer-toolbar" size="sm" aria-label="正文编辑工具">
@@ -500,7 +512,7 @@ onBeforeUnmount(() => {
               <div class="composer-tool-group" role="group" aria-label="附件与编辑历史">
                 <SToolbarButton aria-label="撤销" title="撤销" @click="editor.chain().focus().undo().run()">↶</SToolbarButton>
                 <SToolbarButton aria-label="重做" title="重做" @click="editor.chain().focus().redo().run()">↷</SToolbarButton>
-                <SToolbarButton @click="fileInputRef?.click()">上传图片</SToolbarButton>
+                <SToolbarButton title="支持 Ctrl+V 粘贴截图" @click="fileInputRef?.click()">添加图片</SToolbarButton>
               </div>
             </SToolbar>
             <input ref="fileInputRef" type="file" accept="image/*" multiple hidden @change="handleFilePick" />
@@ -522,23 +534,7 @@ onBeforeUnmount(() => {
 
     <template #footer>
       <div class="composer-footer">
-        <div class="inline-group">
-          <SSegment
-            :model-value="priority"
-            :items="priorityItems"
-            :list-props="{ 'aria-label': '优先级' }"
-            size="sm"
-            @update:model-value="(value) => { if (value === 'high' || value === 'normal') priority = value }"
-          />
-          <SSegment
-            v-if="editingTodo"
-            :model-value="status"
-            :items="statusItems"
-            :list-props="{ 'aria-label': '状态' }"
-            size="sm"
-            @update:model-value="(value) => { if (value === 'pending' || value === 'in-progress' || value === 'done') status = value }"
-          />
-        </div>
+        <span class="muted">支持粘贴截图 · Ctrl+Enter 保存</span>
         <div class="inline-group">
           <SButton v-if="!editingTodo && draftSavedText" variant="pure" size="sm" @click="requestClearDraft">
             清空草稿
@@ -546,14 +542,15 @@ onBeforeUnmount(() => {
           <SButton v-if="!editingTodo" variant="pure" size="sm" @click="handleSaveDraftAndClose">
             存为草稿
           </SButton>
+          <SButton v-else variant="outline" size="sm" :disabled="saving" @click="handleSaveDraftAndClose">取消</SButton>
           <SButton
-            color="primary"
+            class="loom-primary-action"
             size="sm"
             title="Ctrl+Enter / Cmd+Enter 快速提交"
             :disabled="!title.trim() || saving || !!pendingImages || !!inlineImageError || !editor"
             @click="handleSubmit"
           >
-            {{ editingTodo ? '保存修改' : '创建待办' }}
+            {{ editingTodo ? '保存修改' : '保存待办' }}
           </SButton>
         </div>
       </div>
@@ -562,6 +559,17 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.composer-priority { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }
+.attachment-list .attachment-item {
+  display: flex;
+  align-items: center;
+  padding: .35rem .6rem;
+  border: 1px solid var(--loom-line);
+  border-radius: 6px;
+  background: var(--loom-inset);
+}
+.attachment-item :deep(.attachment-preview img) { inline-size: 3rem; block-size: 2rem; object-fit: cover; }
+.attachment-item > .inline-group { justify-content: space-between; flex: 1; min-inline-size: 0; }
 .composer-field {
   display: grid;
   gap: 0.375rem;
