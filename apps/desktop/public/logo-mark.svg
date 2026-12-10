@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor">
+
+  <!-- Top vertical weaving band -->
+  <path d="M86 32H170V78H146V56H110V140H86V32Z"/>
+  <!-- Bottom vertical weaving band -->
+  <path d="M170 224H86V178H110V200H146V116H170V224Z"/>
+  <!-- Left horizontal weaving band -->
+  <path d="M32 170V86H78V110H56V146H140V170H32Z"/>
+  <!-- Right horizontal weaving band -->
+  <path d="M224 86V170H178V146H200V110H116V86H224Z"/>
+</svg>

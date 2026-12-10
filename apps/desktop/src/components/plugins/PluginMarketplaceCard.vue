@@ -22,7 +22,7 @@ const status = computed(() => {
   if (props.plugin.doctorStatus === 'warn' && (props.plugin.status === 'idle' || props.plugin.status === 'running')) {
     return { label: '体检警告', color: 'warning' } as const;
   }
-  if (props.plugin.status === 'idle' || props.plugin.status === 'running') return { label: '正常', color: 'success' } as const;
+  if (props.plugin.status === 'idle' || props.plugin.status === 'running') return { label: '运行就绪', color: 'success' } as const;
   return runtimeStates[props.plugin.status];
 });
 </script>
@@ -34,7 +34,7 @@ const status = computed(() => {
       <div class="marketplace-card-title">
         <h3>{{ plugin.name }}</h3>
         <div class="marketplace-tags">
-          <STag size="md" variant="soft" color="secondary">{{ plugin.category }}</STag>
+          <code class="marketplace-mode">{{ plugin.mode }}</code>
           <STag v-if="plugin.recommended" size="md" variant="soft" color="primary">本项目推荐</STag>
         </div>
       </div>
@@ -53,7 +53,7 @@ const status = computed(() => {
     </div>
     <div v-else-if="surface.actions === 'details'" class="marketplace-actions">
       <SButton size="sm" variant="outline" color="secondary" :disabled="busy" @click="emit('open', 'doctor')">环境体检</SButton>
-      <SButton size="sm" variant="outline" color="secondary" :disabled="busy" @click="emit('open', 'config')">配置与详情</SButton>
+      <SButton size="sm" variant="outline" color="secondary" :disabled="busy" @click="emit('open', 'config')">配置</SButton>
     </div>
     <div v-else-if="plugin.uiSurface === 'workspace-page' && plugin.workspacePage" class="marketplace-actions">
       <SButton size="sm" variant="outline" color="secondary" :disabled="!plugin.enabled" @click="emit('workspace')">进入管理页</SButton>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { pluginIcon } from './pluginIcons';
-import { computed, nextTick, reactive, shallowRef, useId, useTemplateRef, watch } from 'vue';
-import { SAlert, SButton, SEmpty, SIcon, SInput, SSelect, SSheet, SSwitch, STag } from '@vean/ui';
+import { computed, onMounted, reactive, shallowRef, useId, useTemplateRef, watch } from 'vue';
+import { SAlert, SButton, SEmpty, SIcon, SInput, SSegment, SSwitch, STag } from '@vean/ui';
 import type { ConfigField, PluginConfig, PluginDetails, PluginEntry } from '../../services/pluginMarketplaceApi';
 import { PLUGIN_SECRET_MASK } from '@shadow/protocol';
 import { formatBytes, inputType } from '../../modules/pluginMarketplace';
@@ -11,7 +11,6 @@ const props = defineProps<{
   details?: PluginDetails;
   busy: boolean;
   error: string;
-  initialView: 'doctor' | 'config';
 }>();
 const emit = defineEmits<{
   close: [];
@@ -24,10 +23,10 @@ const emit = defineEmits<{
   retry: [];
 }>();
 const prefix = useId();
-const configHeading = useTemplateRef('configHeading');
+const pageHeading = useTemplateRef<HTMLElement>('pageHeading');
+onMounted(() => pageHeading.value?.focus());
 const draft = reactive<PluginConfig>({});
 const revealed = reactive<Record<string, boolean>>({});
-const initialized = shallowRef(false);
 const fieldError = shallowRef('');
 const checkState = {
   pass: { label: '通过', color: 'success', icon: 'lucide:circle-check' },
@@ -40,16 +39,11 @@ const toolState = {
   unavailable: { label: '不可用', color: 'secondary' },
 } as const;
 
-watch(() => props.details?.config, async config => {
+watch(() => props.details?.config, config => {
   if (!config) return;
   for (const key of Object.keys(draft)) delete draft[key];
   for (const key of Object.keys(revealed)) delete revealed[key];
   Object.assign(draft, config);
-  if (!initialized.value && props.initialView === 'config') {
-    await nextTick();
-    configHeading.value?.focus();
-  }
-  initialized.value = true;
 }, { immediate: true });
 
 const dirty = computed(() => props.details?.configSchema.some(field =>
@@ -86,20 +80,16 @@ function save() {
 </script>
 
 <template>
-  <SSheet open side="right" title="插件详情" class="marketplace-drawer" @update:open="open => { if (!open) emit('close'); }">
-    <template #close="{ close }">
-      <SButton type="button" variant="ghost" color="secondary" size="sm" aria-label="关闭插件详情" @click="close">
-        <SIcon :icon="pluginIcon('lucide:x')" />
-      </SButton>
-    </template>
-    <div class="marketplace-drawer-body">
-      <header class="marketplace-drawer-intro">
+  <section class="marketplace-detail" aria-label="插件详情">
+    <SButton type="button" size="sm" variant="ghost" class="marketplace-back" @click="emit('close')">← 返回插件列表</SButton>
+    <div class="marketplace-detail-body">
+      <header class="marketplace-detail-intro">
         <span class="marketplace-icon"><SIcon :icon="pluginIcon(plugin.icon)" aria-hidden="true" /></span>
         <div>
-          <h2>{{ plugin.name }}</h2>
+          <h1 ref="pageHeading" tabindex="-1">{{ plugin.name }}</h1>
           <div class="marketplace-tags">
             <STag size="md" color="secondary" variant="soft">v{{ plugin.version }}</STag>
-            <STag size="md" color="primary" variant="soft">{{ plugin.category }}</STag>
+            <STag size="md" color="secondary" variant="soft">{{ plugin.mode }}</STag>
             <STag v-if="plugin.recommended" size="md" color="primary" variant="soft">本项目推荐</STag>
           </div>
         </div>
@@ -108,7 +98,7 @@ function save() {
       </header>
 
       <SAlert v-if="error" color="destructive" title="插件操作失败" :description="error" role="alert" />
-      <section class="marketplace-drawer-section">
+      <section class="marketplace-detail-section">
         <div class="marketplace-section-heading">
           <h3>环境体检 <small>Doctor</small></h3>
           <SButton size="sm" variant="outline" color="secondary" :disabled="busy" @click="emit('doctor')">
@@ -139,9 +129,9 @@ function save() {
         <SButton v-else size="sm" variant="outline" color="secondary" @click="emit('retry')">重新读取配置</SButton>
       </div>
       <template v-else>
-        <form class="marketplace-drawer-section" @submit.prevent="save">
+        <form class="marketplace-detail-section" @submit.prevent="save">
           <div class="marketplace-section-heading">
-            <h3 ref="configHeading" tabindex="-1">插件配置</h3>
+            <h2>配置与环境变量</h2>
             <SButton v-if="details.configSchema.length" type="submit" size="sm" color="primary" :disabled="busy || !dirty">保存配置</SButton>
           </div>
           <p v-if="!details.configSchema.length">此插件无需额外配置。</p>
@@ -149,8 +139,8 @@ function save() {
             <label :for="`${prefix}-${field.key}`">{{ field.label }}</label>
             <SSwitch v-if="field.type === 'boolean'" :id="`${prefix}-${field.key}`" :aria-label="field.label" :disabled="busy"
               :model-value="Boolean(draft[field.key])" @update:model-value="value => updateValue(field, value)" />
-            <SSelect v-else-if="field.type === 'select'" :items="field.options" size="sm" :disabled="busy"
-              :model-value="String(draft[field.key] ?? '')" :trigger-props="{ id: `${prefix}-${field.key}`, 'aria-label': field.label }"
+            <SSegment v-else-if="field.type === 'select'" :items="field.options" size="sm" :disabled="busy"
+              :model-value="String(draft[field.key] ?? '')" :list-props="{ id: `${prefix}-${field.key}`, 'aria-label': field.label }"
               @update:model-value="value => updateValue(field, value)" />
             <div v-else class="marketplace-row">
               <SInput class="marketplace-field-input" size="sm" :disabled="busy" :type="inputType(field, revealed[field.key])"
@@ -168,7 +158,7 @@ function save() {
           <SAlert v-if="fieldError" color="destructive" :title="fieldError" role="alert" />
         </form>
 
-        <section class="marketplace-drawer-section">
+        <section class="marketplace-detail-section">
           <div class="marketplace-section-heading">
             <h3>零侵入外置缓存</h3>
             <STag color="secondary" variant="soft" size="md">{{ formatBytes(plugin.cacheBytes) }}</STag>
@@ -180,7 +170,7 @@ function save() {
           <SButton size="sm" variant="outline" color="secondary" :disabled="busy || !plugin.cacheBytes" @click="emit('clear')">一键清理缓存</SButton>
         </section>
 
-        <section v-if="details.aiTools" class="marketplace-drawer-section">
+        <section v-if="details.aiTools" class="marketplace-detail-section">
           <div class="marketplace-section-heading">
             <h3>同步至 AI 工具</h3>
             <SButton size="sm" color="primary" :disabled="busy || !details.aiTools.some(tool => tool.status === 'pending')" @click="emit('sync')">立即同步配置</SButton>
@@ -194,7 +184,7 @@ function save() {
           <SEmpty v-if="!details.aiTools.length" size="sm" description="当前没有可同步的 AI 工具。" />
         </section>
 
-        <section class="marketplace-drawer-section">
+        <section class="marketplace-detail-section">
           <h3>声明能力</h3>
           <ul v-if="details.capabilities.length" class="marketplace-capabilities">
             <li v-for="tool in details.capabilities" :key="tool"><code>{{ tool }}</code></li>
@@ -203,5 +193,5 @@ function save() {
         </section>
       </template>
     </div>
-  </SSheet>
+  </section>
 </template>
