@@ -1,7 +1,7 @@
 import { computed, onUnmounted, ref, watch, type Ref } from 'vue';
 import { configureHarness, isTauriRuntime, type HarnessReport } from './useShadowBridge';
 
-export function useAutoHarness(project: Ref<string>, disabled: Ref<string>) {
+export function useAutoHarness(project: Ref<string>, disabled: Ref<string>, enabled: Readonly<Ref<boolean>>) {
   const report = ref<HarnessReport | null>(null);
   const error = ref('');
   const busy = ref(false);
@@ -10,20 +10,29 @@ export function useAutoHarness(project: Ref<string>, disabled: Ref<string>) {
   let queue = Promise.resolve();
   let latest = 0;
   function run(action: 'on' | 'off' | 'sync') {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime() || !enabled.value) return;
+    const target = project.value.trim();
+    const groups = disabled.value;
     const generation = ++latest;
     busy.value = true;
     queue = queue.then(async () => {
-      if (action === 'sync' && generation !== latest) return;
+      if (!enabled.value || target !== project.value.trim() || (action === 'sync' && generation !== latest)) return;
       try {
-        const result = await configureHarness(action, project.value.trim(), disabled.value);
+        const result = await configureHarness(action, target, groups);
         if (generation === latest) { report.value = result; error.value = ''; }
       } catch (e) { if (generation === latest) error.value = String(e); }
       finally { if (generation === latest) busy.value = false; }
     });
   }
-  watch([project, disabled], () => {
-    if (started) { clearTimeout(timer); timer = setTimeout(() => run('sync'), 200); }
+  watch([project, disabled, enabled], ([target, , isEnabled], [previous]) => {
+    clearTimeout(timer);
+    if (!isEnabled || target !== previous) {
+      latest++;
+      report.value = null;
+      error.value = '';
+      busy.value = false;
+    }
+    if (started && isEnabled) timer = setTimeout(() => run('sync'), 200);
   }, { flush: 'sync' });
   onUnmounted(() => { started = false; clearTimeout(timer); });
   const details = computed(() => {

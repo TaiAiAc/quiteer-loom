@@ -164,6 +164,7 @@ function isInstallingSkill(id: string): boolean {
   return installingSkillIds.value.includes(id);
 }
 const marketplace = usePluginMarketplace(() => projectRoot.value);
+const aiHarnessEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'ai-harness' && plugin.enabled));
 const marketplacePages = new Set<string>(['sources-feishu', 'sources-lanhu'] as const satisfies WorkspacePage[]);
 const visibleSourcePages = computed(() => sourcePages.filter(page =>
   !marketplacePages.has(page.id) || marketplace.workspaceTabs.value.some(id => id === page.id)
@@ -309,7 +310,7 @@ function enableAllIntegrations(): void {
   }
   showToast('已开启当前工具的全部集成能力');
 }
-const autoHarness = useAutoHarness(projectRoot, disabledCapabilities);
+const autoHarness = useAutoHarness(projectRoot, disabledCapabilities, aiHarnessEnabled);
 const agentGuides = computed(() =>
   buildAgentAdapterGuides(projectRoot.value, {
     ...integrationToggles.value,
@@ -1200,7 +1201,7 @@ const navigation = computed(() => [
   ...visibleSourcePages.value.filter(page => marketplace.workspaceTabs.value.some(id => id === page.id)).map(page => ({
     id: page.id, label: page.id === 'sources-feishu' ? '飞书表格' : '蓝湖原型',
   })),
-  { id: 'setup', label: 'AI 接入' },
+  ...(aiHarnessEnabled.value ? [{ id: 'setup', label: 'AI 接入' }] : []),
   { id: 'settings', label: '设置' },
 ]);
 const destinations = computed(() => navigation.value.filter(item => item.id !== 'workspaces').concat(
@@ -1258,6 +1259,7 @@ async function executePaletteCommand(id: string) {
 
 function switchTab(id: string): void {
   if (id !== 'overview' && !Object.hasOwn(pageDetails, id)) return;
+  if (id === 'setup' && !aiHarnessEnabled.value) id = 'plugins-hub';
   if (marketplacePages.has(id) && marketplace.result.value && !visibleSourcePages.value.some(page => page.id === id)) {
     id = 'plugins-hub';
   }
@@ -1270,6 +1272,10 @@ function switchTab(id: string): void {
   if (id === 'setup') void loadRules();
   if (id === 'git-safety' || id === 'overview') void refreshGitSafety();
 }
+
+watch(aiHarnessEnabled, enabled => {
+  if (!enabled && activeTab.value === 'setup') switchTab('plugins-hub');
+});
 
 watch(marketplace.result, result => {
   if (!result || !marketplacePages.has(activeTab.value)) return;
@@ -1383,7 +1389,10 @@ onMounted(async () => {
   if (projectRoot.value.trim()) {
     await connectAndStart();
   }
-  pollTimer = window.setInterval(() => void pollLiveCockpit(), 4000);
+  pollTimer = window.setInterval(() => {
+    void pollLiveCockpit();
+    if (!document.hidden && activeTab.value !== 'runtime') void marketplace.pollHarness();
+  }, 4000);
 });
 
 async function pollLiveCockpit(): Promise<void> {
@@ -1933,7 +1942,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         </STabs>
       </section>
 
-      <section v-else-if="activeTab === 'setup'" class="page-content loom-ai">
+      <section v-else-if="activeTab === 'setup' && aiHarnessEnabled" class="page-content loom-ai">
         <header class="loom-workspace-heading loom-ai-heading">
           <div class="inline-group"><h1>AI 接入与 Skills</h1><STag size="sm" variant="soft">{{ desktopVersion }}</STag></div>
           <SSegment v-model="aiView" size="sm" :list-props="{ 'aria-label': 'AI 接入视图' }"

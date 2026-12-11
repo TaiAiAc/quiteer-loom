@@ -4,7 +4,7 @@
   "name": "Graphify",
   "version": "0.1.0",
   "description": "用本地 AST 和 Leiden 聚类构建代码知识图谱。",
-  "category": "code-intel",
+  "category": "ai-knowledge",
   "tags": ["ast", "graph", "tree-sitter"],
   "recommendedForStacks": ["rust", "vue", "electron", "tauri", "flutter", "typescript", "javascript", "python", "go", "java", "c", "cpp"],
   "runtimeMode": "external-cli",

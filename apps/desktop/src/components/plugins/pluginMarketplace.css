@@ -501,3 +501,10 @@
 .marketplace-calls { font-family: var(--loom-mono); }
 .marketplace-call-scroll { max-block-size: 16rem; }
 .marketplace-isolation { position: static; }
+
+.marketplace-categories {
+  max-width: 100%;
+  overflow-x: auto;
+  padding-block: 2px;
+  white-space: nowrap;
+}

@@ -140,7 +140,7 @@ export class PluginRuntimeManager {
       const plugin = this.get(id);
       const matchedStacks = plugin.manifest.recommendedForStacks.filter((stack) => stacks.has(stack));
       return {
-        manifest: structuredClone(plugin.manifest), enabled: this.settings(plugin).enabled,
+        manifest: structuredClone(plugin.manifest), category: plugin.manifest.category, enabled: this.settings(plugin).enabled,
         doctor: plugin.doctor && { ...plugin.doctor }, recommended: matchedStacks.length > 0, matchedStacks,
       };
     });

@@ -7,8 +7,10 @@ import {
 import { createMarketplaceMock } from './pluginMarketplaceMock';
 
 const categoryLabels = {
-  requirements: '需求与设计', 'code-intel': '代码智能', docs: '文档', database: '数据库',
-  verify: '多端验证', 'security-ops': '安全与运维', diagnostics: '诊断与运维',
+  collaboration: '协作与资料源',
+  'ai-knowledge': 'AI 接入与知识',
+  'dev-diagnostics': '研发诊断与工具',
+  'dev-ops': '研发运维与安全',
 } as const satisfies Record<LoomPluginCategory, string>;
 export const categories = Object.values(categoryLabels);
 export type PluginCategory = typeof categories[number];
@@ -161,7 +163,9 @@ function readList(items: readonly PluginListItem[]) {
       || (item.doctor !== null && (!item.doctor || !['pass', 'warn', 'fail'].includes(item.doctor.status)))) {
       invalid('plugin_list');
     }
-    return { ...item, manifest: parseLoomPluginManifest(item.manifest) };
+    const manifest = parseLoomPluginManifest(item.manifest);
+    if (item.category !== undefined && item.category !== manifest.category) invalid('plugin_list');
+    return { ...item, category: manifest.category, manifest };
   });
 }
 
@@ -169,9 +173,10 @@ const routePages: Readonly<Partial<Record<string, WorkspacePage>>> = {
   'feishu-tables': 'sources-feishu', lanhu: 'sources-lanhu',
 };
 const categoryIcons: Record<LoomPluginCategory, string> = {
-  requirements: 'lucide:table-2', 'code-intel': 'lucide:network', docs: 'lucide:book-open',
-  database: 'lucide:database', verify: 'lucide:panels-top-left', 'security-ops': 'lucide:terminal',
-  diagnostics: 'lucide:activity',
+  collaboration: 'lucide:table-2',
+  'ai-knowledge': 'lucide:network',
+  'dev-diagnostics': 'lucide:activity',
+  'dev-ops': 'lucide:terminal',
 };
 
 function readRuntime(state: PluginRuntimeState, command: string): PluginRuntimeState {
@@ -292,7 +297,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
       if (!item.doctor) checks.delete(manifest.id);
       const plugin: MarketplacePlugin = {
         id: manifest.id, name: manifest.name, description: manifest.description, version: manifest.version,
-        category: categoryLabels[manifest.category], icon: categoryIcons[manifest.category], enabled: item.enabled,
+        category: categoryLabels[manifest.category], icon: categoryIcons[manifest.category], enabled: state.status !== 'disabled',
         recommended: item.recommended, recommendation: item.matchedStacks.join(' · '), mode: state.runtimeMode,
         status: state.status === 'circuit_open' ? 'circuit-open' : state.status,
         statusDetail: state.lastError?.message,
@@ -337,5 +342,12 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
     };
   }
 
-  return { request, native };
+  async function harnessEnabled(projectRoot: string): Promise<boolean> {
+    const status = await call(projectRoot, 'plugin_status', {});
+    if (!Array.isArray(status?.plugins)) invalid('plugin_status');
+    const harness = status.plugins.find(plugin => plugin?.id === 'ai-harness');
+    return Boolean(harness && readRuntime(harness, 'plugin_status').status !== 'disabled');
+  }
+
+  return { request, native, harnessEnabled };
 }

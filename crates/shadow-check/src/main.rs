@@ -747,7 +747,8 @@ fn run_compact_response(response: Result<String, String>, json_output: bool, str
 fn managed_hook_options(mut opts: CliOptions) -> Option<CliOptions> {
     if env::args().any(|arg| arg == "--loom-managed") {
         let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-        let state = home.map(std::path::PathBuf::from).and_then(|dir| std::fs::read_to_string(dir.join(".config/quiteer-loom/harness/state.json")).ok())
+        let home = home.map(std::path::PathBuf::from)?;
+        let state = std::fs::read_to_string(home.join(".config/quiteer-loom/harness/state.json")).ok()
             .and_then(|raw| parse_json(&raw).ok());
         let Some(state) = state else { return None };
         if state.get("enabled").and_then(JsonValue::as_bool) != Some(true) { return None; }
@@ -757,7 +758,9 @@ fn managed_hook_options(mut opts: CliOptions) -> Option<CliOptions> {
         if disabled.is_some_and(|items| items.iter().any(|v| v.as_str() == Some(group))) { return None; }
         let Ok(cwd) = std::fs::canonicalize(&opts.project_root) else { return None };
         let Ok(root) = std::fs::canonicalize(project) else { return None };
-        if !cwd.starts_with(&root) { return None; }
+        if !cwd.starts_with(&root) || !shadow_core::workspace::plugin_is_enabled(&home, project, "ai-harness") {
+            return None;
+        }
         opts.project_root = project.to_string();
     }
     Some(opts)

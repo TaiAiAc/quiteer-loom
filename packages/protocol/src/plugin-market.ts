@@ -1,6 +1,6 @@
 /** Version 1 of the plugin market contract. Legacy source manifests remain supported. */
 export const LOOM_PLUGIN_CATEGORIES = [
-  'requirements', 'code-intel', 'docs', 'database', 'verify', 'security-ops', 'diagnostics',
+  'collaboration', 'ai-knowledge', 'dev-diagnostics', 'dev-ops',
 ] as const;
 export const LOOM_PLUGIN_RUNTIME_MODES = ['in-process', 'external-cli', 'mcp-bridge', 'daemon-sidecar'] as const;
 export type LoomPluginCategory = typeof LOOM_PLUGIN_CATEGORIES[number];
@@ -121,6 +121,7 @@ export interface PluginLogEntry {
 
 export interface PluginListItem {
   manifest: LoomPluginManifest;
+  category: LoomPluginCategory;
   enabled: boolean;
   /** Latest explicit doctor result. Null until a check has run in this workspace. */
   doctor: { status: PluginDoctorStatus; pass: number; warn: number; fail: number } | null;

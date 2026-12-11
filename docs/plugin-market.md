@@ -14,6 +14,17 @@
 
 `capabilities` 的每项由 `kind` 和 `name` 组成，供调用方展示。声明执行模式或能力不会注册可执行入口。Loom 随运行时分发经集成的适配器。仅提供清单的插件会出现在列表和推荐中，体检返回缺少适配器，启用返回 `PLUGIN_RUNTIME_UNAVAILABLE`。目录在 daemon 首次访问市场时读取，更新清单后重新启动工作区 daemon。推荐检查工作区及三层内的子项目清单，不安装依赖或访问网络。
 
+清单用 `category` 声明分类。`loom plugin list --json` 与 Tauri `plugin_list` 都在列表项及其 `manifest` 中返回同一规范值。
+
+| 分类 | 含义 | 内置插件 |
+| --- | --- | --- |
+| `collaboration` | 协作与资料源 | 飞书、蓝湖 |
+| `ai-knowledge` | AI 接入与知识 | AI 接入、Context7、Graphify |
+| `dev-diagnostics` | 研发诊断与工具 | Flutter/Dart、DBHub、Web/Electron 验证 |
+| `dev-ops` | 研发运维与安全 | 后续接入 |
+
+旧清单的 `requirements` 映射到协作与资料源，`code-intel` 和 `docs` 映射到 AI 接入与知识，`security-ops` 映射到研发运维与安全，`database`、`verify`、`diagnostics` 及未识别或缺省值映射到研发诊断与工具。
+
 适配器实现 `doctor(ctx)`，输出 `{ key, label, status, version?, detail?, installCmd? }[]`。`installCmd` 是供用户复制的文本。体检失败时返回 `PLUGIN_DOCTOR_FAILED` 及 `doctor.checks`，CLI 退出码为 1。列表只显示已运行体检的摘要，首次读取为 `null`。飞书使用只读的 CLI 安装检测，登录和安装仍通过既有命令执行。
 
 `configSchema` 支持 `string`、`number` 和 `boolean`。必填字段在调用插件时检查。密钥字段使用 `type: "string"` 和 `secret: true`，禁止声明默认值。设置存于 `~/.config/quiteer-loom/plugin-settings/<project-hash>/<plugin-id>.json`，Unix 文件权限为 `0600`。配置读写响应均将已保存密钥替换为 `********`。CLI 按字段类型解析文本，Tauri 传入 JSON 原生类型。
@@ -45,3 +56,9 @@
 - `recover` 清零失败次数并解除熔断，保留延迟采样和最近体检。`restart` 还清除延迟与体检并执行已注册的重启逻辑。按次启动的 CLI 适配器在下一次调用时启动新进程。超时进程仍在退出时，恢复和清缓存返回 `PLUGIN_BUSY`。
 - `status` 包含总数、按运行态计数、缓存字节数、每个插件状态与最近 50 条调用。延迟以毫秒表示，`p50LatencyMs` 取最近 100 个采样的下中位数，尚无调用时为 `null`。每个插件保留最近 500 条运行日志，默认 `tail` 为 100。遥测按完成顺序追加，时间戳标记调用开始时间。运行态、日志与调用流随工作区 daemon 的生命周期重置。
 - 飞书工作区表格、来源拉取/回填和 daemon 的任务调用纳入运行时。延续既有不带工作区的飞书账户授权、安装和桌面个人任务入口。
+
+## AI 接入
+
+`ai-harness` 默认启用。桌面「AI 接入」页签跟随当前工作区的插件开关。停用会暂停该工作区的托管 MCP 和 Hooks，保留外部工具已同步的配置与既有全局偏好。重新启用后可继续同步。需要移除 Loom 管理的配置时，仍可使用 `loom harness off`。
+
+`loom plugin doctor ai-harness --json` 检查本机 Codex、Claude Code、Cursor、Antigravity 和 DeepSeek Harness 的客户端配置、可用启动程序及 Loom 管理项是否仍匹配。`loom harness status|on|off|sync` 继续沿用现有状态和参数。DeepSeek 项目启动配置默认可生成，可在插件详情或通过 `loom plugin config set ai-harness --key deepseekProjectOverlay --value false --json` 按工作区关闭。

@@ -26,10 +26,10 @@ function sourceStacks(dir, stacks, depth = 0) {
 export function connectGraphify(runtime, project, command, id, projectStacks, runProcess) {
   if (command !== 'plugin_list' && command !== 'plugin_status' && id !== 'graphify') return;
   const found = new Set();
-  if (command === 'plugin_list' || (id !== 'graphify' && !runtime.has('graphify'))) {
+  if (command === 'plugin_list') {
     sourceStacks(project, found);
   }
-  if ((found.size || id === 'graphify') && !runtime.has('graphify')) {
+  if (!runtime.has('graphify')) {
     runtime.register(JSON.parse(fs.readFileSync(manifest, 'utf8')), {
       doctor: async ctx => JSON.parse(await runProcess(entry, ['doctor', '--checks', '--project', project], ctx)),
     });

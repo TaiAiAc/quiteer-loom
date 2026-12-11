@@ -1,0 +1,29 @@
+{
+  "manifestVersion": 1,
+  "id": "ai-harness",
+  "name": "AI 接入",
+  "version": "0.4.0",
+  "description": "体检并同步本机 AI 工具的 Loom MCP 与 Hooks 配置。",
+  "category": "ai-knowledge",
+  "tags": ["harness", "mcp", "hooks"],
+  "recommendedForStacks": [],
+  "runtimeMode": "in-process",
+  "uiSurface": "drawer",
+  "configSchema": [
+    {
+      "key": "deepseekProjectOverlay",
+      "label": "允许生成 DeepSeek 项目启动配置",
+      "type": "boolean",
+      "default": true
+    }
+  ],
+  "capabilities": [
+    { "kind": "cli", "name": "loom harness status" },
+    { "kind": "cli", "name": "loom harness on" },
+    { "kind": "cli", "name": "loom harness off" },
+    { "kind": "cli", "name": "loom harness sync" },
+    { "kind": "cli", "name": "loom setup deepseek" },
+    { "kind": "mcp", "name": "Loom managed MCP" },
+    { "kind": "hook", "name": "Loom managed hooks" }
+  ]
+}

@@ -1,8 +1,11 @@
 // Edit only Loom's entries. Keep user-owned keys, hooks, comments and TOML tables.
 import { isDeepStrictEqual as same } from 'node:util';
-import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
-import { parse as parseToml } from 'smol-toml';
-import { isSeq, parseDocument } from 'yaml';
+import type { ParseError } from 'jsonc-parser';
+import { toolchainRequire } from './dependencies.js';
+
+const { applyEdits, modify, parse }: typeof import('jsonc-parser') = toolchainRequire('jsonc-parser');
+const { parse: parseToml }: typeof import('smol-toml') = toolchainRequire('smol-toml');
+const { isSeq, parseDocument }: typeof import('yaml') = toolchainRequire('yaml');
 
 export type Format = 'json' | 'hooks' | 'toml' | 'dsh';
 export type Fields = Record<string, unknown>;
