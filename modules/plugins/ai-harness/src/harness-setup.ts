@@ -33,7 +33,7 @@ function hooks(agent: string, binary: string): Fields {
     PostToolUse: hook('PostToolUse', '--fresh', edit),
     ...(agent === 'antigravity' ? {} : { UserPromptSubmit: hook('UserPromptSubmit', 'source-prompt') }) };
 }
-export function clientConfigs(includeMissing = false) {
+function clientConfigs(includeMissing = false) {
   const home = os.homedir();
   const codex = process.env.CODEX_HOME || path.join(home, '.codex');
   const claude = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
@@ -84,7 +84,7 @@ function targets(binary: string, entry: string, contributions: Record<string, Co
   for (const { agent, file, format } of clientConfigs()) add(agent, file, format);
   return plans;
 }
-export function replaceConfig(file: string, before: string | undefined, text: string) {
+function replaceConfig(file: string, before: string | undefined, text: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = path.join(path.dirname(file), '.loom-' + randomUUID() + '.tmp');
   try {
@@ -254,7 +254,11 @@ export async function publishManual(host: HarnessHost, project: string, plans: M
       assertExternalConfig(project, file);
       if ((read(file) ?? null) !== before) throw new Error('配置刚被更新，请重试。');
       const previous = journal.files[file];
-      if (previous && !previous.manualProject) throw new Error('自动接入已管理该文件，请先关闭自动接入。');
+      if (previous && !previous.manualProject) {
+        const managed = editHostConfig(previous.format, after, previous.fields, previous.fields);
+        if (managed.conflicts.length || managed.text !== after) throw new Error('手动写入与当前自动接入条目冲突。');
+        return { file, before, text: after, claim: previous };
+      }
       if (!client) return { file, before, text: after, claim: undefined };
       const edit = editHostConfig(client.format, after, previous?.fields ?? {}, {
         plugins: pluginEntries(client.format, catalog.contributions),

@@ -457,6 +457,10 @@ export class PluginMarket {
         default: badRequest();
       }
     } catch (error) {
+      const request = raw as { id?: string; command?: string } | null;
+      if (request?.id && this.runtime.has(request.id) && ['plugin_enable', 'plugin_disable'].includes(request.command ?? '')) {
+        this.runtime.recordLifecycleFailure(request.id, error);
+      }
       return pluginFailure(error);
     }
   }

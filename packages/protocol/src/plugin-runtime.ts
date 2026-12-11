@@ -157,9 +157,12 @@ export class PluginRuntimeManager {
   list(stacks: ReadonlySet<string>): PluginListItem[] {
     return [...this.plugins.keys()].sort().map((id) => {
       const plugin = this.get(id);
+      let enabled = false;
+      try { enabled = this.settings(plugin).enabled; }
+      catch (error) { if (!(error instanceof PluginError)) throw error; }
       const matchedStacks = plugin.manifest.recommendedForStacks.filter((stack) => stacks.has(stack));
       return {
-        manifest: structuredClone(plugin.manifest), category: plugin.manifest.category, enabled: this.settings(plugin).enabled,
+        manifest: structuredClone(plugin.manifest), category: plugin.manifest.category, enabled,
         doctor: plugin.doctor && { ...plugin.doctor }, recommended: matchedStacks.length > 0, matchedStacks,
       };
     });
@@ -182,6 +185,7 @@ export class PluginRuntimeManager {
   private unavailableState(id: string, error: unknown): PluginRuntimeState {
     const plugin = this.get(id);
     const failure = error instanceof PluginError ? error : new PluginError('PLUGIN_STORAGE_ERROR', 'Plugin status unavailable.');
+    if (!plugin.open) this.recordFailure(plugin, failure);
     return {
       id, status: plugin.open ? 'circuit_open' : 'degraded', runtimeMode: plugin.manifest.runtimeMode,
       lastLatencyMs: plugin.latencies.at(-1) ?? null, p50LatencyMs: null,
@@ -250,11 +254,20 @@ export class PluginRuntimeManager {
     this.assertIdle(plugin);
     const blockers = enabled ? this.conflicts(plugin, switchConflicts) : [];
     for (const other of blockers) this.assertIdle(other);
-    for (const other of blockers) {
-      this.storage.write(other.manifest.id, { ...this.settings(other), enabled: false });
-      this.log(other, 'Disabled by explicit switch to ' + id);
+    const target = this.settings(plugin);
+    const disabled = new Map<string, PluginSettings>();
+    try {
+      for (const other of blockers) {
+        const before = this.settings(other);
+        this.storage.write(other.manifest.id, { ...before, enabled: false });
+        disabled.set(other.manifest.id, before);
+      }
+      this.storage.write(id, { ...target, enabled });
+    } catch (error) {
+      for (const [other, settings] of disabled) this.storage.write(other, settings);
+      throw error;
     }
-    this.storage.write(id, { ...this.settings(plugin), enabled });
+    for (const other of blockers) this.log(other, 'Disabled by explicit switch to ' + id);
     this.log(plugin, enabled ? 'Plugin enabled.' : 'Plugin disabled.');
     return this.state(id);
   }
@@ -272,6 +285,20 @@ export class PluginRuntimeManager {
     plugin.failures = failures;
     const settings = this.settings(plugin);
     this.storage.write(plugin.manifest.id, { ...settings, failures });
+  }
+
+  recordLifecycleFailure(id: string, error: unknown): void {
+    if (error instanceof PluginError && ['PLUGIN_STORAGE_ERROR', 'PLUGIN_STORAGE_UNSAFE', 'PLUGIN_TIMEOUT',
+      'PLUGIN_PROCESS_EXIT', 'PLUGIN_CALL_FAILED'].includes(error.code)) this.recordFailure(this.get(id), error);
+  }
+
+  private recordFailure(plugin: Runtime, failure: PluginError): void {
+    const failures = plugin.failures + 1;
+    plugin.open = failures >= (this.options.threshold ?? 3);
+    plugin.lastError = failure.failure();
+    try { this.persistFailures(plugin, failures); }
+    catch { this.log(plugin, 'Could not persist circuit state.', 'PLUGIN_STORAGE_ERROR'); }
+    if (plugin.open) this.log(plugin, 'Plugin circuit opened.', 'PLUGIN_CIRCUIT_OPEN');
   }
 
   private reset(plugin: Runtime): void {
@@ -383,13 +410,8 @@ export class PluginRuntimeManager {
     } catch (error) {
       const code = error instanceof PluginError && Object.hasOwn(messages, error.code) ? error.code : 'PLUGIN_CALL_FAILED';
       const failure = new PluginError(code, messages[code]!);
-      if (options.countFailure?.(error) !== false) {
-        this.persistFailures(plugin, plugin.failures + 1);
-        plugin.open = plugin.failures >= (this.options.threshold ?? 3);
-        plugin.lastError = failure.failure();
-      }
+      if (options.countFailure?.(error) !== false) this.recordFailure(plugin, failure);
       this.log(plugin, failure.message, code);
-      if (plugin.open) this.log(plugin, 'Plugin circuit opened.', 'PLUGIN_CIRCUIT_OPEN');
       record('failed', failure.message);
       throw error instanceof PluginDoctorError ? error : failure;
     } finally {

@@ -99,7 +99,7 @@ export class LocalPluginStorage implements PluginStorage {
   }
 
   resolveCachePath(id: string, relative: string): string {
-    if (!relative || path.win32.isAbsolute(relative) || relative.includes(':') ||
+    if (!relative || relative.includes('\0') || path.win32.isAbsolute(relative) || relative.includes(':') ||
       relative.split(/[\\/]/).some(part => !part || part === '..' || part === '.')) unsafe();
     const root = this.ensureCache(id);
     return path.join(root, ...relative.split(/[\\/]/));

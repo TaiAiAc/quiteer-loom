@@ -297,3 +297,25 @@ test('nested cache paths reject traversal and outside hard links', t => {
   fs.linkSync(outside, path.join(storage.cachePath('fixture'), 'link'));
   assert.throws(() => storage.ensureCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
 });
+
+test('repeated status failures survive a daemon restart and recover reprobes the adapter', async t => {
+  const { storage, project } = fixture(t);
+  let probes = 0;
+  const make = () => {
+    const runtime = new PluginRuntimeManager(storage);
+    runtime.register(manifest, { doctor: async () => { probes++; return goodDoctor(); } }, true);
+    return runtime;
+  };
+  const first = make();
+  const file = path.join(storage.ensureCache('fixture'), 'outside');
+  fs.symlinkSync(project, file, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const expected of ['degraded', 'degraded', 'circuit_open']) {
+    assert.equal((await first.statusAsync()).plugins[0].status, expected);
+  }
+  if (process.platform === 'win32') fs.rmdirSync(file); else fs.unlinkSync(file);
+  const next = make();
+  await assert.rejects(next.doctor('fixture'), { code: 'PLUGIN_CIRCUIT_OPEN' });
+  assert.equal((await next.recover('fixture')).status, 'idle');
+  assert.equal(probes, 1);
+  assert.equal(make().state('fixture').consecutiveFailures, 0);
+});

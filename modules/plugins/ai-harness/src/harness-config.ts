@@ -78,9 +78,11 @@ export function editConfig(format: Format, input: string, owned: Fields, desired
     if (doc.errors.length || (doc.contents && !isSeq(doc.contents))) throw new Error('Cordis patch 必须是有效的 YAML 列表。');
     const entries: unknown[] = doc.toJS() ?? [];
     const index = owned.mcp ? entries.findIndex(row => same(row, owned.mcp)) : -1;
+    const providerId = name === 'shadow-toolchain' ? 'quiteer-loom' : name;
+    const serverName = name === 'shadow-toolchain' ? 'loom' : name;
     const collision = entries.some((row, n) => n !== index && object(row) && Array.isArray(row.insert)
-      && row.insert.some((p: Fields) => p?.id === (name === 'shadow-toolchain' ? 'quiteer-loom' : name) || (object(p?.config) && p.config.serverName === (name === 'shadow-toolchain' ? 'loom' : name))));
-    if (collision) return { text, claims, conflicts: ['loom'] };
+      && row.insert.some((p: Fields) => p?.id === providerId || (object(p?.config) && p.config.serverName === serverName)));
+    if (collision) return { text, claims, conflicts: [serverName] };
     if (index >= 0 && same(owned.mcp, desired.mcp)) return { text, claims, conflicts };
     if (index >= 0) doc.delete(index);
     if (desired.mcp) {
