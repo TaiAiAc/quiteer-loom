@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { resolveSolutionTypecheckConfig } from '../src/config/tsconfig-generator.js';
+import { resolveSolutionTypecheckConfig } from '../../plugins/frontend-diagnostics/src/tsconfig-generator.js';
 import { DiagnosticsStore } from '../src/diagnostics/store.js';
-import { TscWatchStreamParser, TypecheckEngine } from '../src/engines/typecheck-engine.js';
+import { TscWatchStreamParser, TypecheckEngine } from '../../plugins/frontend-diagnostics/src/typecheck-engine.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 
 test('only follows an unambiguous solution reference, preserving multi-project config', (t) => {

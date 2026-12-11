@@ -11,6 +11,7 @@ const props = defineProps<{
   project: string;
   workspace?: string;
   diagnosticNotice: string;
+  frontendDiagnosticsEnabled: boolean;
   checkError: string;
   health: DaemonHealthResult | null;
   diagnostics: GetDiagnosticsResult | null;
@@ -46,8 +47,10 @@ const activity = computed(() => {
 const metrics = computed(() => {
   const summary = props.diagnosticNotice ? undefined : props.diagnostics?.summary;
   return [
-    { label: '类型检查', value: summary ? (summary.bySource.ts7 + summary.bySource['vue-tsc']) + ' 项' : '—' },
-    { label: 'Oxlint', value: summary ? summary.bySource.oxlint + ' 项' : '—' },
+    ...(props.frontendDiagnosticsEnabled ? [
+      { label: '类型检查', value: summary ? (summary.bySource.ts7 + summary.bySource['vue-tsc']) + ' 项' : '—' },
+      { label: 'Oxlint', value: summary ? summary.bySource.oxlint + ' 项' : '—' },
+    ] : []),
     { label: '安全快照', value: props.isGit ? props.snapshots.length : '—' },
     { label: '已启用插件', value: props.plugins ? props.plugins.filter(plugin => plugin.enabled).length + ' / ' + props.plugins.length : '—' },
   ];
@@ -67,17 +70,17 @@ function snapshotDate(label: string) {
         <h1>{{ workspace || project || '工作台' }}</h1>
         <div class="inline-group">
           <code v-if="project">{{ project }}</code>
-          <STag v-if="project" :color="diagnosticNotice ? 'secondary' : 'success'" variant="soft" size="sm">
+          <STag v-if="project && frontendDiagnosticsEnabled" :color="diagnosticNotice ? 'secondary' : 'success'" variant="soft" size="sm">
             {{ diagnosticNotice || ('诊断已就绪 · ' + diagnostics?.summary.errorCount + ' 错误') }}
           </STag>
-          <p v-else>选择本地工作区以连接影子工具链。</p>
+          <p v-if="!project">选择本地工作区以连接影子工具链。</p>
         </div>
       </div>
       <div class="inline-group">
         <SButton v-if="isGit" size="sm" variant="outline" @click="emit('snapshot')">创建快照</SButton>
-        <SButton v-if="health" size="sm" color="primary" @click="emit('scan')"><SIcon :icon="pluginIcon('lucide:activity')" /> 快速诊断</SButton>
-        <SButton v-else-if="project" size="sm" color="primary" :disabled="connecting" @click="emit('connect')">{{ connecting ? '连接中…' : '连接守护进程' }}</SButton>
-        <SButton v-else size="sm" color="primary" @click="emit('pick')">选择项目文件夹</SButton>
+        <SButton v-if="health && frontendDiagnosticsEnabled" size="sm" color="primary" @click="emit('scan')"><SIcon :icon="pluginIcon('lucide:activity')" /> 快速诊断</SButton>
+        <SButton v-else-if="project && !health" size="sm" color="primary" :disabled="connecting" @click="emit('connect')">{{ connecting ? '连接中…' : '连接守护进程' }}</SButton>
+        <SButton v-if="!project" size="sm" color="primary" @click="emit('pick')">选择项目文件夹</SButton>
       </div>
     </header>
 

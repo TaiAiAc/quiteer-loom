@@ -1,5 +1,7 @@
 import { resolveCanonicalPath } from '../workspace/shadow-workspace.js';
 import path from 'node:path';
+import { PROJECT_DIAGNOSTIC_FILE } from '../../runtime/diagnostic-paths.mjs';
+export { PROJECT_DIAGNOSTIC_FILE } from '../../runtime/diagnostic-paths.mjs';
 import type {
   DiagnosticQueryOptions,
   DiagnosticSeverity,
@@ -7,9 +9,6 @@ import type {
   DiagnosticSummary,
   UnifiedDiagnostic,
 } from '@shadow/protocol';
-
-/** Sentinel path for compiler errors that have no filename or line number (e.g. TS2688). */
-export const PROJECT_DIAGNOSTIC_FILE = '<project>';
 
 export function isProjectLevelDiagnostic(file: string): boolean {
   return file === PROJECT_DIAGNOSTIC_FILE || file === '' || file === '.';
@@ -39,13 +38,23 @@ export class DiagnosticsStore {
   /**
    * 替换某个引擎的全量诊断（适用于 ts7 / vue-tsc --watch 完整编译轮次结束）
    */
-  public replaceSourceDiagnostics(source: DiagnosticSource, items: UnifiedDiagnostic[]): void {
+  public replaceSourceDiagnostics(
+    source: DiagnosticSource,
+    items: UnifiedDiagnostic[],
+    preserve: ReadonlySet<string> = new Set(),
+  ): void {
     const fileMap = new Map<string, UnifiedDiagnostic[]>();
     for (const raw of items) {
       const normalized = this.normalizeDiagnostic(raw, source);
+      if (preserve.has(normalized.file)) continue;
       const list = fileMap.get(normalized.file) ?? [];
       list.push(normalized);
       fileMap.set(normalized.file, list);
+    }
+    const previous = this.buckets.get(source);
+    for (const file of preserve) {
+      const diagnostics = previous?.get(file);
+      if (diagnostics) fileMap.set(file, diagnostics);
     }
     this.buckets.set(source, fileMap);
   }

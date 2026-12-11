@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import type { DiagnosticsWorkspace } from './host.js';
 
 const execFileAsync = promisify(execFile);
+const require = createRequire(new URL('../../../toolchain/package.json', import.meta.url));
 
 const FLAT_ESLINT_CONFIGS = [
   'eslint.config.mjs',
@@ -106,7 +108,7 @@ function hashFileContent(filePath: string): string {
  * 宿主目录保持严格只读。
  */
 export async function ensureShadowOxlintConfig(
-  workspace: ShadowWorkspace,
+  workspace: DiagnosticsWorkspace,
   options: MigrateRunnerOptions = {},
 ): Promise<OxlintMigrationResult> {
   workspace.ensureInitialized();
@@ -140,8 +142,12 @@ export async function ensureShadowOxlintConfig(
 
     try {
       // 将 cwd 设在影子 configDir，使 @oxlint/migrate 把 .oxlintrc.json 写到影子目录而非宿主目录
-      const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-      await runner(npxCmd, ['--no-install', '@oxlint/migrate', detected.filePath], workspace.paths.configDir);
+      const cli = require.resolve.paths('@oxlint/migrate')
+        ?.map(dir => path.join(dir, '@oxlint', 'migrate', 'dist', 'bin', 'oxlint-migrate.mjs'))
+        .find(file => fs.existsSync(file));
+      if (!cli) throw new Error('Missing bundled @oxlint/migrate');
+      fs.rmSync(hashStampPath, { force: true });
+      await runner(process.execPath, [cli, detected.filePath, '--output-file', targetPath], workspace.paths.configDir);
 
       if (fs.existsSync(targetPath)) {
         fs.writeFileSync(hashStampPath, srcHash, 'utf8');
@@ -155,13 +161,14 @@ export async function ensureShadowOxlintConfig(
         configPath: targetPath,
         mode: 'default-fallback',
         sourceConfig: detected.filePath,
-        warning: `@oxlint/migrate failed (${err instanceof Error ? err.message : String(err)}); using default Vue+TS oxlint config`,
+        warning: `@oxlint/migrate failed (${err instanceof Error ? err.message : String(err)}); host lint coverage is unavailable`,
       };
     }
   }
 
   // 3. 宿主使用 ESLint v8 Legacy Config 或无 Lint 配置：Phase 1 使用默认 Vue+TS 规则集（Phase 2 可选桥接 ESLint v8）
   const fallback = createDefaultOxlintConfig();
+  fs.rmSync(hashStampPath, { force: true });
   fs.writeFileSync(targetPath, JSON.stringify(fallback, null, 2) + '\n', 'utf8');
   return {
     configPath: targetPath,

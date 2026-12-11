@@ -204,12 +204,13 @@ test('catalog recommends one descriptor for both Web and Flutter without writing
   assert.ok(list.ok && Array.isArray(list.result));
   assert.deepEqual(list.result.map(item => [item.manifest.id, item.matchedStacks]), [
     ['ai-harness', []], ['context7', ['node', 'vue', 'dart', 'flutter']], ['dbhub', []], ['fixture', ['vue', 'flutter']],
-    ['flutter-dart', ['flutter']], ['graphify', ['vue', 'flutter']], ['lanhu-design', []], [FEISHU_PLUGIN_ID, []], ['sentry-observability', []], ['web-electron-verify', ['vue']],
+    ['flutter-dart', ['flutter']], ['frontend-diagnostics', ['frontend-diagnostics']], ['graphify', ['vue', 'flutter']],
+    ['lanhu-design', []], [FEISHU_PLUGIN_ID, []], ['sentry-observability', []], ['web-electron-verify', ['vue']],
   ]);
   assert.ok(list.result.every(item => item.category === item.manifest.category));
   assert.deepEqual(list.result.map(item => item.category), [
     'ai-knowledge', 'ai-knowledge', 'dev-diagnostics', 'dev-diagnostics', 'dev-diagnostics',
-    'ai-knowledge', 'collaboration', 'collaboration', 'dev-ops', 'dev-diagnostics',
+    'dev-diagnostics', 'ai-knowledge', 'collaboration', 'collaboration', 'dev-ops', 'dev-diagnostics',
   ]);
   const doctor = await market.command({ command: 'plugin_doctor', id: 'fixture' });
   assert.ok(!doctor.ok && doctor.incomplete && doctor.doctor?.checks[0].status === 'fail');

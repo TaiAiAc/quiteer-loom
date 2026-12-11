@@ -239,7 +239,7 @@ export function createShadowMcpServer(
             includeCompactText: true,
             caller,
           });
-          if (res.lintFailure) hasError = true;
+          if (res.lintFailure || (res.typecheckFreshness && 'detail' in res.typecheckFreshness)) hasError = true;
           if (grouped.size > 1) {
             sections.push(`[${path.basename(targetRoot)}]\n${res.compactText}`);
           } else {

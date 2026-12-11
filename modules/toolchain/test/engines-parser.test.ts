@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractFilesFromHookPayload } from '../src/cli/shadow-check.js';
-import { parseOxlintJsonOutput } from '../src/engines/oxlint-engine.js';
-import { TscWatchStreamParser } from '../src/engines/typecheck-engine.js';
+import { parseOxlintJsonOutput } from '../../plugins/frontend-diagnostics/src/oxlint-engine.js';
+import { TscWatchStreamParser } from '../../plugins/frontend-diagnostics/src/typecheck-engine.js';
 
 test('parseOxlintJsonOutput parses standard oxlint JSON diagnostics', () => {
   const sample = JSON.stringify({

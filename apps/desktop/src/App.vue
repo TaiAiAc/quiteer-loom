@@ -164,6 +164,7 @@ function isInstallingSkill(id: string): boolean {
   return installingSkillIds.value.includes(id);
 }
 const marketplace = usePluginMarketplace(() => projectRoot.value);
+const frontendDiagnosticsEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'frontend-diagnostics' && plugin.enabled));
 const aiHarnessEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'ai-harness' && plugin.enabled));
 const marketplacePages = new Set<string>(['sources-feishu', 'sources-lanhu'] as const satisfies WorkspacePage[]);
 const visibleSourcePages = computed(() => sourcePages.filter(page =>
@@ -445,7 +446,8 @@ async function connectAndStart(): Promise<void> {
       );
       showToast(`守护进程已就绪，并同步拉起工作区其余 ${siblingFolders.length} 个子仓`);
     } else {
-      showToast('守护进程已就绪并同步诊断');
+      showToast(h.engines.lint.status === 'disabled' && h.engines.typecheck.status === 'disabled'
+        ? '守护进程已就绪' : '守护进程已就绪并同步诊断');
     }
   } catch (err) {
     if (targetRoot !== projectRoot.value) return;
@@ -483,7 +485,7 @@ async function stopCurrentDaemon(): Promise<void> {
 }
 
 async function runLintNow(): Promise<void> {
-  if (!health.value || scanning.value || loading.value) return;
+  if (!frontendDiagnosticsEnabled.value || !health.value || scanning.value || loading.value) return;
   const project = projectRoot.value;
   scanning.value = true;
   lintError.value = '';
@@ -1185,17 +1187,17 @@ const settingsPages = [
   { id: 'skills-hub', label: 'Skills' },
   { id: 'sources-api', label: '接口文档' },
   { id: 'sources-other', label: '其他资料源' },
+  { id: 'port-radar', label: '端口雷达' },
 ];
 const navigationGroups = [
   [{ id: 'overview', label: '概览' }, { id: 'cockpit', label: '驾驶舱' }, { id: 'todos', label: '待办队列' }],
-  [{ id: 'toolchain', label: '代码诊断' }, { id: 'port-radar', label: '端口雷达' }],
   [{ id: 'runtime', label: '运行时监控' }, { id: 'history', label: '操作记录' }],
   settingsPages,
 ];
 const secondaryNavigation = computed(() => navigationGroups.find(group => group.some(item => item.id === activeTab.value)));
 const navigation = computed(() => [
   { id: 'overview', label: '概览' },
-  { id: 'toolchain', label: '诊断' },
+  ...(frontendDiagnosticsEnabled.value ? [{ id: 'toolchain', label: '项目诊断' }] : []),
   { id: 'plugins-hub', label: '插件' },
   { id: 'runtime', label: '运行态' },
   ...visibleSourcePages.value.filter(page => marketplace.workspaceTabs.value.some(id => id === page.id)).map(page => ({
@@ -1220,7 +1222,7 @@ const daemonLatency = ref<number | null>(null);
 
 const paletteCommands = computed<PaletteCommand[]>(() => {
   const available: PaletteCommand[] = [];
-  if (health.value && !scanning.value && !loading.value) {
+  if (frontendDiagnosticsEnabled.value && health.value && !scanning.value && !loading.value) {
     available.push({ id: 'diagnose', group: '快捷操作', label: '执行增量诊断', icon: 'lucide:terminal', keywords: 'lint' });
   }
   if (projectRoot.value) {
@@ -1260,6 +1262,7 @@ async function executePaletteCommand(id: string) {
 function switchTab(id: string): void {
   if (id !== 'overview' && !Object.hasOwn(pageDetails, id)) return;
   if (id === 'setup' && !aiHarnessEnabled.value) id = 'plugins-hub';
+  if (id === 'toolchain' && !frontendDiagnosticsEnabled.value) id = 'overview';
   if (marketplacePages.has(id) && marketplace.result.value && !visibleSourcePages.value.some(page => page.id === id)) {
     id = 'plugins-hub';
   }
@@ -1275,6 +1278,10 @@ function switchTab(id: string): void {
 
 watch(aiHarnessEnabled, enabled => {
   if (!enabled && activeTab.value === 'setup') switchTab('plugins-hub');
+});
+
+watch(frontendDiagnosticsEnabled, enabled => {
+  if (!enabled && activeTab.value === 'toolchain') switchTab('overview');
 });
 
 watch(marketplace.result, result => {
@@ -1391,7 +1398,7 @@ onMounted(async () => {
   }
   pollTimer = window.setInterval(() => {
     void pollLiveCockpit();
-    if (!document.hidden && activeTab.value !== 'runtime') void marketplace.pollHarness();
+    if (!document.hidden && activeTab.value !== 'runtime') void marketplace.pollRoutes();
   }, 4000);
 });
 
@@ -1541,7 +1548,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
       <WorkspaceOverview v-if="activeTab === 'overview'"
         :project="folderBasename(projectRoot)" :workspace="activeWorkspace?.name"
         :snapshots="snapshots" :diagnostics="diagResult" :is-git="Boolean(currentWorktree)"
-        :plugins="runtimeSnapshot?.plugins" @snapshot="handleCreateSnapshot"
+        :plugins="runtimeSnapshot?.plugins" :frontend-diagnostics-enabled="frontendDiagnosticsEnabled" @snapshot="handleCreateSnapshot"
         @scan="runLintNow" @toggle-todo="handleToggleTodoStatus" @add-todo="openCreateTodoModal"
         :diagnostic-notice="diagnosticNotice" :check-error="selfCheckError" :health="health" :telemetry="telemetry" :todos="todos" :checks="selfCheck" :connecting="loading"
         @pick="handlePickTopbarDir" @connect="connectAndStart" @recheck="triggerSelfCheck(true)"
@@ -1555,7 +1562,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
       />
 
       <OperationHistory v-else-if="activeTab === 'history'" :project-root="projectRoot" @request-confirm="requestConfirm" @restored="refreshRestoredData" />
-      <DesktopDiagnostics v-else-if="activeTab === 'toolchain'" :result="diagResult" :health="health"
+      <DesktopDiagnostics v-else-if="activeTab === 'toolchain' && frontendDiagnosticsEnabled" :result="diagResult" :health="health"
         :notice="diagnosticNotice" :history="telemetry?.convergenceHistory ?? []" :preflight="preflight" :error="errorMsg"
         :project="projectRoot" :scanning="scanning" :loading="loading"
         @connect="connectAndStart" @scan="runLintNow"
