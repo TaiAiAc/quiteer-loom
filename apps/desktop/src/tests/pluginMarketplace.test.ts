@@ -58,12 +58,12 @@ test('real v1 replies align all 11 commands, runtime state, route and redacted c
   const drawer: LoomPluginManifest = {
     manifestVersion: 1, id: 'checks', name: 'Checks', version: '1.0.0', description: 'Fixture',
     category: 'dev-diagnostics', tags: ['test'], recommendedForStacks: ['vue'], runtimeMode: 'external-cli',
-    uiSurface: 'drawer', capabilities: [{ kind: 'mcp', name: 'query_checks' }],
+    uiSurface: 'drawer', capabilities: [{ kind: 'mcp', name: 'checks_query' }],
     configSchema: [{ key: 'token', type: 'string', label: 'Token', secret: true }],
   };
   const feishu: LoomPluginManifest = {
-    ...drawer, id: 'real-feishu', name: '真实飞书', category: 'collaboration', uiSurface: 'workspace-page',
-    workspaceRoute: { routeId: 'feishu-tables', label: '飞书', icon: 'lucide:table-2' },
+    ...drawer, capabilities: [], id: 'quiteer-plugin-feishu-tables', name: '真实飞书', category: 'collaboration', uiSurface: 'workspace-page',
+    workspaceRoute: { routeId: 'quiteer-plugin-feishu-tables', label: '飞书', icon: 'lucide:table-2' },
   };
   const list: PluginListItem[] = [
     { manifest: drawer, category: drawer.category, enabled: true, doctor: { status: 'fail', pass: 0, warn: 0, fail: 1 }, recommended: true, matchedStacks: ['vue'] },
@@ -84,7 +84,7 @@ test('real v1 replies align all 11 commands, runtime state, route and redacted c
         kpis: { total: 2, idle: 0, running: 1, degraded: 0, circuit_open: 1, disabled: 0, cacheBytes: 512 },
         plugins: [state, { ...state, id: feishu.id, status: list[1].enabled ? 'running' : 'disabled', cacheBytes: 0 }],
         recentInvocations: [{ timestamp: '2026-12-09T00:00:00Z', caller: 'cli', pluginId: drawer.id,
-          toolName: 'query_checks', durationMs: 80, status: 'blocked', summary: 'Circuit open.' }],
+          toolName: 'checks_query', durationMs: 80, status: 'blocked', summary: 'Circuit open.' }],
       } };
       case 'plugin_doctor': return { ok: false, code: 'PLUGIN_DOCTOR_FAILED', message: 'Missing dependency.', incomplete: true,
         doctor: { id: drawer.id, status: 'fail', checks: [{ key: 'cli', label: 'CLI', status: 'fail',
@@ -117,7 +117,7 @@ test('real v1 replies align all 11 commands, runtime state, route and redacted c
   assert.equal(initial.snapshot.plugins[0].p50Ms, 41);
   assert.equal(initial.snapshot.plugins[0].statusDetail, 'Timed out.');
   assert.equal(initial.snapshot.calls[0].status, 'blocked');
-  assert.equal(initial.snapshot.calls[0].tool, 'query_checks');
+  assert.equal(initial.snapshot.calls[0].tool, 'checks_query');
   assert.deepEqual(workspacePageTabs(initial.snapshot.plugins), ['sources-feishu']);
   const checked = await api.request(root, { action: 'doctor', pluginId: drawer.id });
   assert.match(checked.warning!, /PLUGIN_DOCTOR_FAILED/);
@@ -128,7 +128,7 @@ test('real v1 replies align all 11 commands, runtime state, route and redacted c
   const details = (await api.request(root, { action: 'details', pluginId: drawer.id })).details!;
   assert.equal(details.config.token, PLUGIN_SECRET_MASK);
   assert.equal(details.cachePath, state.cachePath);
-  assert.deepEqual(details.capabilities, ['mcp · query_checks']);
+  assert.deepEqual(details.capabilities, ['mcp · checks_query']);
   assert.equal(details.aiTools, undefined);
   const saved = await api.request(root, { action: 'save-config', pluginId: drawer.id, config: { token: 'new-secret' } });
   assert.equal(saved.details?.config.token, PLUGIN_SECRET_MASK);

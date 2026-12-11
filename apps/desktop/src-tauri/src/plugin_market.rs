@@ -81,11 +81,12 @@ pub async fn plugin_doctor(
 
 #[tauri::command]
 pub async fn plugin_enable(
+    switch_conflicts: Option<bool>,
     state: State<'_, ManagedDaemons>,
     project_root: String,
     id: String,
 ) -> Result<Value, Value> {
-    Ok(call(state, project_root, "plugin_enable", json!({ "id": id })).await)
+    Ok(call(state, project_root, "plugin_enable", json!({ "id": id, "switchConflicts": switch_conflicts.unwrap_or(false) })).await)
 }
 
 #[tauri::command]

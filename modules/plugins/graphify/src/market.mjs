@@ -1,9 +1,5 @@
 import * as fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const manifest = new URL('../plugin.json', import.meta.url);
-const entry = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 const sources = new Map(Object.entries({
   '.rs': 'rust', '.vue': 'vue', '.dart': 'flutter', '.ts': 'typescript', '.tsx': 'typescript',
   '.js': 'javascript', '.jsx': 'javascript', '.mjs': 'javascript', '.py': 'python', '.go': 'go',
@@ -23,25 +19,8 @@ function sourceStacks(dir, stacks, depth = 0) {
   }
 }
 
-export function connectGraphify(runtime, project, command, id, projectStacks, runProcess) {
-  if (command !== 'plugin_list' && command !== 'plugin_status' && id !== 'graphify') return;
+export function graphifyStacks(project) {
   const found = new Set();
-  if (command === 'plugin_list') {
-    sourceStacks(project, found);
-  }
-  if (!runtime.has('graphify')) {
-    runtime.register(JSON.parse(fs.readFileSync(manifest, 'utf8')), {
-      doctor: async ctx => JSON.parse(await runProcess(entry, ['doctor', '--checks', '--project', project], ctx)),
-    });
-  }
-  if (command === 'plugin_list') {
-    const stacks = projectStacks(project);
-    const list = runtime.list(stacks);
-    const graphify = list.find(item => item.manifest.id === 'graphify');
-    if (graphify) {
-      graphify.matchedStacks = graphify.manifest.recommendedForStacks.filter(stack => stacks.has(stack) || found.has(stack));
-      graphify.recommended = graphify.matchedStacks.length > 0;
-    }
-    return list;
-  }
+  sourceStacks(project, found);
+  return found;
 }

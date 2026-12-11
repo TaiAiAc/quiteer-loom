@@ -13,7 +13,7 @@
   "runtimeMode": "in-process",
   "uiSurface": "workspace-page",
   "workspaceRoute": {
-    "routeId": "sources-lanhu",
+    "routeId": "lanhu-design",
     "label": "蓝湖原型",
     "icon": "lucide:layers"
   },
@@ -39,11 +39,8 @@
   "capabilities": [
     {
       "kind": "cli",
-      "name": "sources catalog"
+      "name": "lanhu-design sources catalog"
     },
-    {
-      "kind": "mcp",
-      "name": "pull_source"
-    }
+    "source-reader"
   ]
 }

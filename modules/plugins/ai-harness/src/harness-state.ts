@@ -4,7 +4,12 @@ import path from 'node:path';
 
 export const harnessDir = () => path.join(os.homedir(), '.config', 'quiteer-loom', 'harness');
 export const harnessStateFile = () => path.join(harnessDir(), 'state.json');
-export interface HarnessState { enabled: boolean; project: string; disabled?: string[] }
+export interface Contribution {
+  tools: string[];
+  skills: readonly { name: string; description: string; instructions: string }[];
+  server?: { command: string; args: string[] };
+}
+export interface HarnessState { enabled: boolean; project: string; disabled?: string[]; binary?: string; contributions?: Record<string, Contribution> }
 
 export function readHarnessState(): HarnessState {
   const state = JSON.parse(fs.readFileSync(harnessStateFile(), 'utf8'));

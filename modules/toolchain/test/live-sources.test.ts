@@ -282,7 +282,7 @@ async function verifyFeishuPulls(t: TestContext, Daemon = ShadowToolchainDaemon)
     const wsClient = (command: string) => ipc.call<any>('plugin_command', { command, id });
     const status = await wsClient('plugin_status');
     const state = status.result.plugins.find((item: any) => item.id === id);
-    assert.equal(state.cachePath, path.join(ws.paths.rootDir, 'plugins', 'feishu-tables'));
+    assert.equal(state.cachePath, path.join(ws.paths.rootDir, 'plugins', 'quiteer-plugin-feishu-tables'));
     assert.ok(state.cacheBytes > 0);
     assert.equal((await wsClient('plugin_cache_clear')).result.cacheBytes, 0);
     assert.equal(getTaskPacket(ws, 'SPRINT'), null);

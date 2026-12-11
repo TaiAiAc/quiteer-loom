@@ -1,5 +1,6 @@
 {
   "manifestVersion": 1,
+  "readonly": true,
   "id": "dbhub",
   "name": "DBHub",
   "version": "1.0.0",
@@ -16,7 +17,7 @@
     { "key": "queryTimeoutMs", "label": "探查超时（毫秒）", "type": "number", "default": 10000 }
   ],
   "capabilities": [
-    { "kind": "cli", "name": "plugin schema dbhub" },
+    { "kind": "cli", "name": "dbhub schema" },
     { "kind": "mcp", "name": "dbhub_schema" }
   ]
 }

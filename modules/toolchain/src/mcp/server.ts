@@ -5,7 +5,7 @@ import path, { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { feishuTaskMethods, type FeishuTaskMethod, type FeishuTaskResult } from '@shadow/protocol';
+import { feishuTaskTool, feishuTaskMethods, type FeishuTaskMethod, type FeishuTaskResult } from '@shadow/protocol';
 import type { AgentCaller, DaemonHealthResult, ProjectContextSummary, TelemetrySnapshot } from '@shadow/protocol';
 import { z } from 'zod';
 import type { WorkspaceTodo } from '../tools/todos.js';
@@ -154,14 +154,14 @@ export function createShadowMcpServer(
     };
     const readOnly = { readOnlyHint: true, destructiveHint: false };
     const tools = [
-      server.tool('sentry_list_issues', 'List issues from configured Sentry projects.', {
+      server.tool('sentry-observability_list_issues', 'List issues from configured Sentry projects.', {
         status: z.enum(['unresolved','resolved','ignored']).optional(), sort: z.enum(['freq','date','user']).optional(),
         environment: z.string().optional(), release: z.string().optional(),
       }, readOnly, callSentry('sentry_list_issues')),
-      server.tool('sentry_get_crash_packet', 'Read the latest event as JSON and Markdown.', {
+      server.tool('sentry-observability_get_crash_packet', 'Read the latest event as JSON and Markdown.', {
         issueId: z.string().regex(/^\d+$/),
       }, readOnly, callSentry('sentry_get_crash_packet')),
-      server.tool('sentry_release_regressions', 'List unresolved issues first seen in a release.', {
+      server.tool('sentry-observability_release_regressions', 'List unresolved issues first seen in a release.', {
         release: z.string().min(1), environment: z.string().optional(),
       }, readOnly, callSentry('sentry_release_regressions')),
     ];
@@ -194,16 +194,16 @@ export function createShadowMcpServer(
       return { isError: !result.ok, content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
     };
     const taskGuid = z.string().describe('Feishu Task v2 task GUID');
-    server.tool(feishuTaskMethods.list, 'List compact summaries of Feishu tasks assigned to you or belonging to a tasklist.', {
+    server.tool(feishuTaskTool(feishuTaskMethods.list), 'List compact summaries of Feishu tasks assigned to you or belonging to a tasklist.', {
       tasklist: z.string().optional(), status: z.enum(['open', 'completed']).optional(), mine: z.boolean().optional(),
     }, callTask(feishuTaskMethods.list));
-    server.tool(feishuTaskMethods.show, 'Read a Feishu task, its full fields, and its comments.', {
+    server.tool(feishuTaskTool(feishuTaskMethods.show), 'Read a Feishu task, its full fields, and its comments.', {
       task_guid: taskGuid,
     }, callTask(feishuTaskMethods.show));
-    server.tool(feishuTaskMethods.claim, 'Leave a Feishu takeover comment with the current project, Git branch and Loom snapshot.', {
+    server.tool(feishuTaskTool(feishuTaskMethods.claim), 'Leave a Feishu takeover comment with the current project, Git branch and Loom snapshot.', {
       task_guid: taskGuid, comment: z.string().optional(),
     }, callTask(feishuTaskMethods.claim));
-    server.tool(feishuTaskMethods.report, 'Post a Feishu progress or acceptance comment. Completion requires the local completion setting.', {
+    server.tool(feishuTaskTool(feishuTaskMethods.report), 'Post a Feishu progress or acceptance comment. Completion requires the local completion setting.', {
       task_guid: taskGuid, comment: z.string(), complete: z.boolean().optional(),
       requireCleanCheck: z.boolean().optional().describe('Require a fresh strict diagnostic pass before any write.'),
     }, callTask(feishuTaskMethods.report));

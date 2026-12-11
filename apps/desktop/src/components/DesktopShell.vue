@@ -70,6 +70,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts));
           :aria-current="active === item.id ? 'page' : undefined" @click="emit('navigate', item.id)">
           {{ item.label }}
         </SButton>
+        <slot name="overflow" />
         <span class="loom-nav-version">{{ version }}</span>
       </nav>
     </header>

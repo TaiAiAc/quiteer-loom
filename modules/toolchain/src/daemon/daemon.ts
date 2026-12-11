@@ -419,7 +419,7 @@ export class ShadowToolchainDaemon {
               throw new PluginError('PLUGIN_CALL_FAILED', 'Feishu task operation failed.');
             }
             return result;
-          }, { timeoutMs: 65_000 });
+          });
         } catch (error) {
           if (result && error instanceof PluginError && error.code === 'PLUGIN_CALL_FAILED') return result;
           return feishuTaskFailure(error, error instanceof PluginError ? error.code : undefined);

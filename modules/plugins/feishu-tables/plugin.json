@@ -35,7 +35,7 @@
     "recommendedForStacks": [],
     "uiSurface": "workspace-page",
     "workspaceRoute": {
-      "routeId": "feishu-tables",
+      "routeId": "quiteer-plugin-feishu-tables",
       "label": "飞书",
       "icon": "table"
     },
@@ -69,23 +69,35 @@
     "capabilities": [
       {
         "kind": "cli",
-        "name": "feishu list"
+        "name": "quiteer-plugin-feishu-tables feishu list"
       },
       {
         "kind": "cli",
-        "name": "feishu pull"
+        "name": "quiteer-plugin-feishu-tables feishu pull"
       },
       {
         "kind": "cli",
-        "name": "feishu-tasks list"
+        "name": "quiteer-plugin-feishu-tables feishu-tasks list"
       },
       {
         "kind": "cli",
-        "name": "feishu-tasks show"
+        "name": "quiteer-plugin-feishu-tables feishu-tasks show"
       },
       {
         "kind": "mcp",
-        "name": "pull_source"
+        "name": "quiteer-plugin-feishu-tables_list_feishu_tasks"
+      },
+      {
+        "kind": "mcp",
+        "name": "quiteer-plugin-feishu-tables_get_feishu_task"
+      },
+      {
+        "kind": "mcp",
+        "name": "quiteer-plugin-feishu-tables_claim_feishu_task"
+      },
+      {
+        "kind": "mcp",
+        "name": "quiteer-plugin-feishu-tables_report_feishu_task"
       }
     ]
   }

@@ -1,5 +1,6 @@
 {
   "manifestVersion": 1,
+  "readonly": true,
   "id": "sentry-observability",
   "name": "Sentry Observability",
   "version": "1.0.0",
@@ -46,27 +47,27 @@
   "capabilities": [
     {
       "kind": "cli",
-      "name": "plugin sentry_list_issues"
+      "name": "sentry-observability list_issues"
     },
     {
       "kind": "mcp",
-      "name": "sentry_list_issues"
+      "name": "sentry-observability_list_issues"
     },
     {
       "kind": "cli",
-      "name": "plugin sentry_get_crash_packet"
+      "name": "sentry-observability get_crash_packet"
     },
     {
       "kind": "mcp",
-      "name": "sentry_get_crash_packet"
+      "name": "sentry-observability_get_crash_packet"
     },
     {
       "kind": "cli",
-      "name": "plugin sentry_release_regressions"
+      "name": "sentry-observability release_regressions"
     },
     {
       "kind": "mcp",
-      "name": "sentry_release_regressions"
+      "name": "sentry-observability_release_regressions"
     }
   ]
 }

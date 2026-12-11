@@ -17,6 +17,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   close: [];
+  recover: [id: string];
+  logs: [id: string];
   toggle: [enabled: boolean];
   doctor: [];
   save: [config: PluginConfig];
@@ -132,6 +134,12 @@ function save() {
           @update:model-value="value => emit('toggle', Boolean(value))" />
       </header>
 
+      <div v-if="plugin.status === 'circuit-open'" role="alert" class="marketplace-actions">
+        <STag color="warning">已熔断</STag>
+        <SButton size="sm" :disabled="busy" @click="emit('logs', plugin.id)">查看日志</SButton>
+        <SButton size="sm" :disabled="busy" @click="emit('recover', plugin.id)">一键恢复</SButton>
+        <SButton size="sm" :disabled="busy" @click="emit('toggle', false)">禁用</SButton>
+      </div>
       <SAlert v-if="error" color="destructive" title="插件操作失败" :description="error" role="alert" />
       <section class="marketplace-detail-section">
         <div class="marketplace-section-heading">

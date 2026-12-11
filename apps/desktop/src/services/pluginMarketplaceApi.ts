@@ -48,6 +48,8 @@ export interface MarketplacePlugin {
   recommendation?: string;
   mode: RuntimeMode;
   status: RuntimeStatus;
+  navSlot?: { title: string; route: string };
+  conflictsWith?: readonly string[];
   statusDetail?: string;
   latestMs: number | null;
   p50Ms: number | null;
@@ -98,7 +100,7 @@ export interface MarketplaceSnapshot {
 }
 
 type PluginMutation =
-  | { action: 'set-enabled'; pluginId: string; enabled: boolean }
+  | { action: 'set-enabled'; pluginId: string; enabled: boolean; switchConflicts?: boolean }
   | { action: 'doctor'; pluginId?: string }
   | { action: 'save-config'; pluginId: string; config: PluginConfig }
   | { action: 'clear-cache' | 'sync-ai-tools' | 'restart' | 'recover'; pluginId: string };
@@ -118,7 +120,7 @@ export type MarketplaceMockTransport = (request: MarketplaceRequest) => Promise<
 export type MarketplaceResult = Extract<MarketplaceReply, { ok: true }> & { source: 'ipc' | 'mock'; warning?: string };
 
 // Schema inspection is a daemon command and has no Tauri handler.
-type DesktopPluginCommand = Exclude<PluginCommandName, 'plugin_schema'>;
+type DesktopPluginCommand = Exclude<PluginCommandName, 'plugin_schema' | 'plugin_mcp' | 'plugin_cli'>;
 type CommandArgs<K extends DesktopPluginCommand> = { projectRoot: string } & PluginCommands[K]['args'];
 export type PluginTransport = <K extends DesktopPluginCommand>(command: K, args: CommandArgs<K>) => Promise<unknown>;
 
@@ -171,7 +173,7 @@ function readList(items: readonly PluginListItem[]) {
 }
 
 const routePages: Readonly<Partial<Record<string, WorkspacePage>>> = {
-  'feishu-tables': 'sources-feishu', lanhu: 'sources-lanhu',
+  'quiteer-plugin-feishu-tables': 'sources-feishu', 'lanhu-design': 'sources-lanhu',
 };
 const categoryIcons: Record<LoomPluginCategory, string> = {
   collaboration: 'lucide:table-2',
@@ -253,7 +255,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
       warning = failures.length ? failures.join('\n') : undefined;
     } else if (action === 'set-enabled') {
       const name = operation.enabled ? 'plugin_enable' : 'plugin_disable';
-      readRuntime(await call(projectRoot, name, { id: operation.pluginId }), name);
+      readRuntime(await call(projectRoot, name, { id: operation.pluginId, ...(operation.switchConflicts && { switchConflicts: true }) }), name);
     } else if (action === 'details') {
       config = await call(projectRoot, 'plugin_config_get', { id: operation.pluginId });
     } else if (action === 'save-config') {
@@ -301,7 +303,10 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
         category: categoryLabels[manifest.category], icon: categoryIcons[manifest.category], enabled: state.status !== 'disabled',
         recommended: item.recommended, recommendation: item.matchedStacks.join(' · '), mode: state.runtimeMode,
         status: state.status === 'circuit_open' ? 'circuit-open' : state.status,
-        statusDetail: state.lastError?.message,
+        statusDetail: state.lastError?.message, navSlot: manifest.navSlot ?? (manifest.workspaceRoute &&
+          !Object.hasOwn(routePages, manifest.workspaceRoute.routeId) ? {
+            title: manifest.workspaceRoute.label, route: manifest.workspaceRoute.routeId,
+          } : undefined), conflictsWith: manifest.conflictsWith,
         latestMs: state.lastLatencyMs, p50Ms: state.p50LatencyMs, cacheBytes: state.cacheBytes,
         doctor: checks.get(manifest.id) ?? [], doctorStatus: item.doctor?.status,
       };
@@ -325,7 +330,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
       }
       details = {
         configSchema, config: values, cachePath: states.get(item.manifest.id)!.cachePath,
-        capabilities: item.manifest.capabilities.map(entry => `${entry.kind} · ${entry.name}`),
+        capabilities: (item.manifest.capabilities ?? []).map(entry => typeof entry === 'string' ? entry : `${entry.kind} · ${entry.name}`),
       };
     }
     const calls: PluginCall[] = [...status.recentInvocations].reverse().map((entry, index) => {
