@@ -69,7 +69,7 @@ try {
   await commandSearch.press('ArrowDown');
   await commandSearch.press('Enter');
   await palette.waitFor({ state: 'hidden' });
-  await page.getByRole('heading', { name: '操作记录' }).waitFor();
+  await page.getByRole('heading', { name: '操作记录', exact: true }).waitFor();
   await nav.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('button', { name: /Geist Light/ }).click();
   await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--loom-panel').trim() === '#fff');
