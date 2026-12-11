@@ -21,6 +21,7 @@ export interface PluginSettings {
   enabled: boolean;
   values: Readonly<Record<string, PluginConfigValue>>;
   failures?: number;
+  statusFailure?: boolean;
 }
 
 export interface PluginStorage {
@@ -41,6 +42,7 @@ interface Runtime {
   active?: AbortController;
   open: boolean;
   failures: number;
+  statusFailure: boolean;
   lastError: PluginFailure | null;
   doctor: PluginListItem['doctor'];
   latencies: number[];
@@ -96,7 +98,7 @@ export class PluginRuntimeManager {
     for (const claim of claims) this.claims.add(claim);
     this.plugins.set(parsed.id, {
       manifest: parsed, adapter, enabledByDefault, open: failures >= (this.options.threshold ?? 3), failures, lastError: null,
-      doctor: null, latencies: [], logs: [],
+      statusFailure: settings.statusFailure === true, doctor: null, latencies: [], logs: [],
     });
   }
 
@@ -185,7 +187,7 @@ export class PluginRuntimeManager {
   private unavailableState(id: string, error: unknown): PluginRuntimeState {
     const plugin = this.get(id);
     const failure = error instanceof PluginError ? error : new PluginError('PLUGIN_STORAGE_ERROR', 'Plugin status unavailable.');
-    if (!plugin.open) this.recordFailure(plugin, failure);
+    if (!plugin.open) this.recordFailure(plugin, failure, true);
     return {
       id, status: plugin.open ? 'circuit_open' : 'degraded', runtimeMode: plugin.manifest.runtimeMode,
       lastLatencyMs: plugin.latencies.at(-1) ?? null, p50LatencyMs: null,
@@ -194,9 +196,17 @@ export class PluginRuntimeManager {
     };
   }
 
+  private pollState(id: string, cacheBytes?: number): PluginRuntimeState {
+    const state = this.state(id, cacheBytes);
+    const plugin = this.get(id);
+    if (plugin.open || !plugin.statusFailure) return state;
+    this.reset(plugin);
+    return this.state(id, state.cacheBytes);
+  }
+
   async statusAsync(): Promise<PluginStatusResult> {
     const states = await Promise.all([...this.plugins.keys()].sort().map(async id => {
-      try { return this.state(id, await this.storage.measureCacheAsync?.(id)); }
+      try { return this.pollState(id, await this.storage.measureCacheAsync?.(id)); }
       catch (error) { return this.unavailableState(id, error); }
     }));
     return this.summarize(states);
@@ -204,7 +214,7 @@ export class PluginRuntimeManager {
 
   status(): PluginStatusResult {
     return this.summarize([...this.plugins.keys()].sort().map(id => {
-      try { return this.state(id); }
+      try { return this.pollState(id); }
       catch (error) { return this.unavailableState(id, error); }
     }));
   }
@@ -280,11 +290,12 @@ export class PluginRuntimeManager {
     return this.state(id);
   }
 
-  private persistFailures(plugin: Runtime, failures: number): void {
-    if (plugin.failures === failures) return;
+  private persistFailures(plugin: Runtime, failures: number, statusFailure = false): void {
+    if (plugin.failures === failures && plugin.statusFailure === statusFailure) return;
+    plugin.statusFailure = statusFailure;
     plugin.failures = failures;
     const settings = this.settings(plugin);
-    this.storage.write(plugin.manifest.id, { ...settings, failures });
+    this.storage.write(plugin.manifest.id, { ...settings, failures, statusFailure });
   }
 
   recordLifecycleFailure(id: string, error: unknown): void {
@@ -292,11 +303,11 @@ export class PluginRuntimeManager {
       'PLUGIN_PROCESS_EXIT', 'PLUGIN_CALL_FAILED'].includes(error.code)) this.recordFailure(this.get(id), error);
   }
 
-  private recordFailure(plugin: Runtime, failure: PluginError): void {
+  private recordFailure(plugin: Runtime, failure: PluginError, statusFailure = false): void {
     const failures = plugin.failures + 1;
     plugin.open = failures >= (this.options.threshold ?? 3);
     plugin.lastError = failure.failure();
-    try { this.persistFailures(plugin, failures); }
+    try { this.persistFailures(plugin, failures, statusFailure); }
     catch { this.log(plugin, 'Could not persist circuit state.', 'PLUGIN_STORAGE_ERROR'); }
     if (plugin.open) this.log(plugin, 'Plugin circuit opened.', 'PLUGIN_CIRCUIT_OPEN');
   }

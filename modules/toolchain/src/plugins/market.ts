@@ -263,14 +263,14 @@ export class PluginMarket {
       if (!isPluginId(id)) { this.reject(id, new Error('Invalid plugin directory ID.')); continue; }
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
+      if (this.runtime.has(id) || this.invalid.has(id)) {
+        console.error('Rejected plugin %s: bundled ID already registered.', id);
+        continue;
+      }
       try {
         const raw = readManifest(file);
         // Legacy source manifests keep their existing discovery path.
         if (!raw || typeof raw !== 'object' || !Object.hasOwn(raw, 'manifestVersion')) continue;
-        if (this.runtime.has(id) || this.invalid.has(id)) {
-          console.error('Rejected plugin %s: bundled ID already registered.', id);
-          continue;
-        }
         const manifest = parseLoomPluginManifest(raw);
         if (manifest.id !== id) throw new Error('Plugin ID and folder name differ.');
         // User-installed descriptors may contribute a Node stdio module. Never execute

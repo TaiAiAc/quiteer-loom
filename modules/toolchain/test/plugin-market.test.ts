@@ -309,6 +309,10 @@ test('repeated status failures survive a daemon restart and recover reprobes the
   const first = make();
   const file = path.join(storage.ensureCache('fixture'), 'outside');
   fs.symlinkSync(project, file, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal((await first.statusAsync()).plugins[0].consecutiveFailures, 1);
+  if (process.platform === 'win32') fs.rmdirSync(file); else fs.unlinkSync(file);
+  assert.equal((await first.statusAsync()).plugins[0].consecutiveFailures, 0);
+  fs.symlinkSync(project, file, process.platform === 'win32' ? 'junction' : 'dir');
   for (const expected of ['degraded', 'degraded', 'circuit_open']) {
     assert.equal((await first.statusAsync()).plugins[0].status, expected);
   }
@@ -318,4 +322,13 @@ test('repeated status failures survive a daemon restart and recover reprobes the
   assert.equal((await next.recover('fixture')).status, 'idle');
   assert.equal(probes, 1);
   assert.equal(make().state('fixture').consecutiveFailures, 0);
+});
+
+test('a malformed duplicate descriptor cannot shadow a bundled plugin', async t => {
+  const { workspace, config } = fixture(t);
+  const folder = path.join(config, 'plugins', 'context7');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'plugin.json'), '{');
+  const market = new PluginMarket(workspace, config);
+  assert.ok((await market.command({ command: 'plugin_enable', id: 'context7' })).ok);
 });
