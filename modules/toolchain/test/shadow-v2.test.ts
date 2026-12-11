@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { IpcClient } from '../src/ipc/client.js';
-import { acquireFileLocks } from '../src/tools/file-locks.js';
+import { acquireFileLocks } from '../../../plugins/git-safety/src/file-locks.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 
 function fixture(t: { after(fn: () => void): void }) {

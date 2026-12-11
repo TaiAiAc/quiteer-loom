@@ -65,6 +65,10 @@ try {
   const commandSearch = palette.getByRole('combobox', { name: '搜索命令' });
   await commandSearch.waitFor();
   assert.equal(await commandSearch.evaluate(element => element === document.activeElement), true);
+  assert.equal(await commandSearch.getAttribute('aria-activedescendant'), null);
+  await commandSearch.press('Enter');
+  assert.equal(await palette.isVisible(), true);
+  assert.equal(await commandSearch.getAttribute('aria-activedescendant'), null);
   await commandSearch.fill('操作记录');
   await commandSearch.press('ArrowDown');
   await commandSearch.press('Enter');

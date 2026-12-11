@@ -21,6 +21,7 @@ const props = defineProps<{
   snapshots: SafetySnapshotEntry[];
   plugins?: { enabled: boolean }[];
   isGit: boolean;
+  snapshotReady: boolean;
   connecting: boolean;
 }>();
 const emit = defineEmits<{
@@ -77,7 +78,7 @@ function snapshotDate(label: string) {
         </div>
       </div>
       <div class="inline-group">
-        <SButton v-if="isGit" size="sm" variant="outline" @click="emit('snapshot')">创建快照</SButton>
+        <SButton v-if="isGit" size="sm" variant="outline" :disabled="!snapshotReady" @click="emit('snapshot')">创建快照</SButton>
         <SButton v-if="health && frontendDiagnosticsEnabled" size="sm" color="primary" @click="emit('scan')"><SIcon :icon="pluginIcon('lucide:activity')" /> 快速诊断</SButton>
         <SButton v-else-if="project && !health" size="sm" color="primary" :disabled="connecting" @click="emit('connect')">{{ connecting ? '连接中…' : '连接守护进程' }}</SButton>
         <SButton v-if="!project" size="sm" color="primary" @click="emit('pick')">选择项目文件夹</SButton>

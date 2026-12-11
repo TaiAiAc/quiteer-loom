@@ -681,6 +681,15 @@ fn run_context_cmd(socket_path: &str, caller: &str, json_output: bool, strict: b
     ExitCode::from(1)
 }
 
+fn plugin_disabled(id: &str, json_output: bool) -> ExitCode {
+    let message = format!("Workspace plugin {id} is disabled or its settings are unavailable");
+    if json_output {
+        println!(r#"{{"ok":false,"error":{{"code":"PLUGIN_DISABLED","message":{},"incomplete":true}}}}"#, escape_json_string(&message));
+    }
+    eprintln!("[shadow-check] {message}");
+    ExitCode::from(1)
+}
+
 fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, strict: bool) -> ExitCode {
     run_compact_response(send_ndjson_request(socket_path, req), json_output, strict)
 }
@@ -994,6 +1003,9 @@ fn main() -> ExitCode {
             );
             if let Ok(raw) = send_ndjson_request(&ep.socket_path, &req) {
                 if let Ok(v) = parse_json(&raw) {
+                    if v.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str) == Some("PLUGIN_DISABLED") {
+                        return ExitCode::SUCCESS;
+                    }
                     if v.get("result").and_then(|r| r.get("ok")).and_then(|b| b.as_bool()) != Some(true) {
                         if v.get("error").is_some() { eprintln!("Lock acquisition failed: {}", raw); }
                         if let Some(msg) = v.get("result").and_then(|r| r.get("compactText")).and_then(|s| s.as_str()) {
@@ -1141,6 +1153,9 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Ports {
+        if !shadow_core::workspace::workspace_plugin_enabled(std::path::Path::new(&opts.project_root), "port-radar") {
+            return plugin_disabled("port-radar", opts.json_output);
+        }
         return match admin_ops::run_ports(&opts.files, opts.json_output) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -1245,6 +1260,9 @@ fn main() -> ExitCode {
         return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
     }
     if opts.subcommand == Subcommand::Snapshot {
+        if !shadow_core::workspace::workspace_plugin_enabled(std::path::Path::new(&opts.project_root), "git-safety") {
+            return plugin_disabled("git-safety", opts.json_output);
+        }
         if opts.files.first().map(|s| s.as_str()) == Some("list") {
             return match admin_ops::run_list_snapshots(&opts.project_root) {
                 Ok(()) => ExitCode::SUCCESS,

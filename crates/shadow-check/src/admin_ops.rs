@@ -631,32 +631,12 @@ pub fn run_ports(args: &[String], json_output: bool) -> Result<(), String> {
     if sub == "kill" {
         let pid_str = args.get(1).ok_or_else(|| "Usage: shadow-check ports kill <pid>".to_string())?;
         let pid: u32 = pid_str.parse().map_err(|_| "无效的 PID".to_string())?;
-        #[cfg(not(windows))]
-        let st = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-        #[cfg(windows)]
-        let st = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
-        return match st {
-            Ok(s) if s.success() => {
-                println!("OK: terminated process PID {}", pid);
-                Ok(())
-            }
-            _ => Err(format!("终止进程 PID {} 失败", pid)),
-        };
+        loom_plugin_port_radar::kill_process_by_pid(pid)?;
+        println!("OK: terminated process PID {}", pid);
+        return Ok(());
     }
 
-    #[cfg(not(windows))]
-    let out = Command::new("lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN"]).output();
-    #[cfg(windows)]
-    let out = Command::new("netstat").args(["-ano", "-p", "TCP"]).output();
-
-    let tool = if cfg!(windows) { "netstat" } else { "lsof" };
-    let output = out.map_err(|e| format!("{} 端口查询失败: {}", tool, e))?;
-    let no_matches = !cfg!(windows) && output.status.code() == Some(1)
-        && output.stdout.is_empty() && output.stderr.is_empty();
-    if !output.status.success() && !no_matches {
-        return Err(format!("{} 端口查询失败 ({}): {}", tool, output.status, String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = loom_plugin_port_radar::raw_listening_ports()?;
     if json_output {
         println!(r#"{{"raw":{}}}"#, escape_json_string(&text));
     } else {
@@ -722,19 +702,7 @@ pub fn run_worktrees(project_root: &str) -> Result<(), String> {
 }
 
 pub fn run_list_snapshots(project_root: &str) -> Result<(), String> {
-    let out = Command::new("git")
-        .args([
-            "-C",
-            project_root,
-            "for-each-ref",
-            "--sort=-version:refname",
-            "--format=%(objectname:short)  %(refname:short)",
-            "refs/quiteer-snapshots",
-        ])
-        .output()
-        .map_err(|e| format!("读取快照失败: {}", e))?;
-    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()); }
-    let txt = String::from_utf8_lossy(&out.stdout);
+    let txt = loom_plugin_git_safety::list_snapshot_refs(project_root, true)?;
     if txt.trim().is_empty() {
         println!("No safety snapshots found in refs/quiteer-snapshots/*");
     } else {

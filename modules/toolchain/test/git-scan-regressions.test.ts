@@ -1,3 +1,4 @@
+import { parsePorcelainV1Z } from '../src/tools/git-porcelain.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -5,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { analyzeFileImpact } from '../src/tools/file-impact.js';
-import { scanBranchFileOverlaps } from '../src/tools/file-locks.js';
+import { scanBranchFileOverlaps } from '../../../plugins/git-safety/src/file-locks.js';
 import { generateReleaseNotes } from '../src/tools/release-notes.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 
@@ -50,11 +51,11 @@ test('committed renames on trunk-based branches overlap edits at the old path', 
   git(a, 'mv', 'old.ts', 'new.ts'); git(a, 'commit', '-m', 'rename');
   fs.writeFileSync(path.join(b, 'old.ts'), 'edited');
   git(b, 'commit', '-am', 'edit');
-  const report = scanBranchFileOverlaps(repo);
+  const report = scanBranchFileOverlaps(repo, parsePorcelainV1Z);
   assert.equal(report.incomplete, false);
   assert.deepEqual(report.overlappingFiles, [{ file: 'old.ts', branches: ['a', 'b'] }]);
   git(repo, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
-  assert.equal(scanBranchFileOverlaps(repo).incomplete, true);
+  assert.equal(scanBranchFileOverlaps(repo, parsePorcelainV1Z).incomplete, true);
 });
 
 test('release notes preserve an empty explicit range and reject an invalid base', t => {

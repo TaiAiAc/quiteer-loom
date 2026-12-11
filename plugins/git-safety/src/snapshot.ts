@@ -10,6 +10,8 @@ export interface SnapshotResult {
   label: string;
   sha: string;
   compactText: string;
+  fullSha: string;
+  untrackedOmitted: boolean;
 }
 
 /**
@@ -48,6 +50,8 @@ export async function createGitSafetySnapshot(
     refName,
     label: safeLabel,
     sha: shortSha,
+    fullSha: sha,
+    untrackedOmitted: Boolean(untracked),
     compactText: `OK: snapshot '${safeLabel}' (${shortSha}) -> ${refName}` + (untracked ? '；未跟踪文件未包含在此快照中。' : ''),
   };
 }

@@ -93,6 +93,7 @@ import DesktopDiagnostics from './components/DesktopDiagnostics.vue';
 import { pluginIcon } from './components/plugins/pluginIcons';
 import { formatBytes } from './modules/pluginMarketplace';
 import CockpitPanel from './components/CockpitPanel.vue';
+import { canCreateGitSnapshot, normalizeWorkspacePath } from './modules/snapshot-availability';
 import WorkspaceOverview from './components/WorkspaceOverview.vue';
 import { formatTokens } from './modules/telemetry-display';
 import type { TodoSubmission } from './components/TodoComposerModal.vue';
@@ -165,6 +166,12 @@ function isInstallingSkill(id: string): boolean {
 }
 const marketplace = usePluginMarketplace(() => projectRoot.value);
 const frontendDiagnosticsEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'frontend-diagnostics' && plugin.enabled));
+const gitSafetyEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'git-safety' && plugin.enabled));
+const portRadarEnabled = computed(() => !projectRoot.value.trim() ||
+  marketplace.plugins.value.some(plugin => plugin.id === 'port-radar' && plugin.enabled));
+const snapshotReady = computed(() => canCreateGitSnapshot(
+  projectRoot.value, health.value?.projectRoot, gitSafetyEnabled.value, loading.value,
+));
 const aiHarnessEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'ai-harness' && plugin.enabled));
 const marketplacePages = new Set<string>(['sources-feishu', 'sources-lanhu'] as const satisfies WorkspacePage[]);
 const visibleSourcePages = computed(() => sourcePages.filter(page =>
@@ -200,6 +207,10 @@ watch(projectRoot, () => {
   scanning.value = false;
   worktrees.value = [];
   snapshots.value = [];
+  fileLocks.value = [];
+  branchOverlaps.value = [];
+  overlapWarnings.value = [];
+  ports.value = [];
   void refreshGitSafety();
   loading.value = false;
   health.value = null;
@@ -569,16 +580,20 @@ const filteredPorts = computed(() => {
 });
 
 async function refreshPorts(): Promise<void> {
+  if (!portRadarEnabled.value) return;
+  const project = projectRoot.value.trim();
   try {
-    ports.value = await scanListeningPorts();
+    const result = await scanListeningPorts(project || undefined);
+    if (project === projectRoot.value.trim() && portRadarEnabled.value) ports.value = result;
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err));
   }
 }
 
-async function handleKillPid(pid: number): Promise<void> {
+async function handleKillPid(pid: number, project: string): Promise<void> {
+  if (project !== projectRoot.value.trim() || !portRadarEnabled.value) return;
   try {
-    await killProcessByPid(pid);
+    await killProcessByPid(pid, project || undefined);
     showToast(`已终止进程 PID ${pid}`);
     pushNotify('端口雷达已释放进程', `已安全终止进程 PID ${pid}。`);
     await refreshPorts();
@@ -668,19 +683,25 @@ async function refreshGitSafety(): Promise<void> {
   try {
     const [wt, snaps] = await Promise.all([
       listGitWorktrees(project),
-      listSafetySnapshots(project),
+      gitSafetyEnabled.value ? listSafetySnapshots(project) : Promise.resolve([]),
     ]);
     if (project !== projectRoot.value.trim()) return;
     worktrees.value = wt;
-    snapshots.value = snaps;
+    snapshots.value = gitSafetyEnabled.value ? snaps : [];
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err));
   }
 }
 
 async function handleCreateSnapshot(): Promise<void> {
+  if (!snapshotReady.value) {
+    showToast('连接当前工作区的守护进程并启用 Git 安全后才能创建快照。');
+    return;
+  }
+  const project = projectRoot.value.trim();
   try {
-    const snap = await createSafetySnapshot(projectRoot.value, snapshotLabel.value || 'snapshot');
+    const snap = await createSafetySnapshot(project, snapshotLabel.value || 'snapshot');
+    if (project !== projectRoot.value.trim()) return;
     showToast(`快照已创建 (${snap.sha})` + (snap.untrackedOmitted ? '。未跟踪文件未备份。' : ''));
     pushNotify('Git 改前安全快照已创建', `标签 ${snap.label} (${snap.sha}) 已保存，未污染提交历史。`);
     await refreshGitSafety();
@@ -764,23 +785,27 @@ const branchOverlaps = ref<BranchOverlapEntry[]>([]);
 const overlapWarnings = ref<string[]>([]);
 async function refreshShieldState(): Promise<void> {
   const project = projectRoot.value;
+  if (!project || !gitSafetyEnabled.value) return;
   const [locks, overlaps] = await Promise.all([
-    queryFileLocks(projectRoot.value),
-    queryBranchOverlaps(projectRoot.value),
+    queryFileLocks(project),
+    queryBranchOverlaps(project),
   ]);
-  if (project !== projectRoot.value) return;
+  if (project !== projectRoot.value || !gitSafetyEnabled.value) return;
   fileLocks.value = locks;
   branchOverlaps.value = overlaps.files;
   overlapWarnings.value = overlaps.warnings;
 }
 function handleForceUnlock(file?: string, all = false): void {
+  const project = projectRoot.value;
+  if (!gitSafetyEnabled.value) return;
   requestConfirm({
     title: all ? '释放全部活跃文件锁？' : `强制解锁 ${file}？`,
     message: '解锁后其他并行 AI 会话可立即修改对应文件，请确认原会话已结束写入。',
     confirmLabel: all ? '全部解锁' : '确认解锁',
     danger: true,
     onConfirm: async () => {
-      await unlockFileLock(projectRoot.value, file, all);
+      if (project !== projectRoot.value || !gitSafetyEnabled.value) return;
+      await unlockFileLock(project, file, all);
       await refreshShieldState();
       showToast(all ? '已释放全部活跃文件锁' : `已强制解锁 ${file}`);
     },
@@ -1221,10 +1246,6 @@ const destinations = computed(() => navigation.value.filter(item => item.id !== 
   navigationGroups.flat().filter(item => !navigation.value.some(tab => tab.id === item.id) || item.id === 'workspaces'),
 ));
 const activeNav = computed(() => secondaryNavigation.value?.[0].id ?? activeTab.value);
-function normalizeWorkspacePath(path: string) {
-  const slashes = path.replaceAll('\\', '/').replace(/\/$/, '');
-  return /^[a-z]:/i.test(slashes) ? slashes.toLowerCase() : slashes;
-}
 const currentWorktree = computed(() => worktrees.value.find(tree => normalizeWorkspacePath(tree.path) === normalizeWorkspacePath(projectRoot.value)));
 const runtimeSnapshot = computed(() => marketplace.result.value?.source === 'ipc' ? marketplace.result.value.snapshot : undefined);
 const syncedTools = computed(() => autoHarness.report.value?.enabled && !autoHarness.report.value.errors.length ? autoHarness.report.value.agents : []);
@@ -1235,8 +1256,10 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
   if (frontendDiagnosticsEnabled.value && health.value && !scanning.value && !loading.value) {
     available.push({ id: 'diagnose', group: '快捷操作', label: '执行增量诊断', icon: 'lucide:terminal', keywords: 'lint' });
   }
-  if (projectRoot.value) {
+  if (snapshotReady.value) {
     available.push({ id: 'snapshot', group: '快捷操作', label: '创建 Git 安全快照', icon: 'lucide:git-branch' });
+  }
+  if (projectRoot.value) {
     available.push({ id: 'new-todo', group: '快捷操作', label: '新建工作区待办', icon: 'lucide:plus' });
   }
   if (runtimeSnapshot.value && !marketplace.busy.value) {
@@ -1284,6 +1307,33 @@ function switchTab(id: string): void {
   if (id === 'skills-hub') void refreshInstalledSkills();
   if (id === 'setup') void loadRules();
   if (id === 'git-safety' || id === 'overview') void refreshGitSafety();
+}
+
+watch(gitSafetyEnabled, enabled => {
+  if (!enabled) {
+    snapshots.value = [];
+    fileLocks.value = [];
+    branchOverlaps.value = [];
+    overlapWarnings.value = [];
+    return;
+  }
+  if (activeTab.value === 'overview' || activeTab.value === 'git-safety') void refreshGitSafety();
+  if (activeTab.value === 'cockpit') void refreshShieldState();
+});
+
+watch(portRadarEnabled, enabled => {
+  if (!enabled) ports.value = [];
+  else if (activeTab.value === 'port-radar') void refreshPorts();
+});
+
+function confirmKillPid(port: ListeningPortEntry) {
+  const project = projectRoot.value.trim();
+  if (!portRadarEnabled.value) return;
+  requestConfirm({
+    title: `终止进程 ${port.command} (PID ${port.pid})？`,
+    message: `将释放端口 :${port.port} 并结束对应进程。`,
+    confirmLabel: '确认终止', danger: true, onConfirm: () => handleKillPid(port.pid, project),
+  });
 }
 
 watch(aiHarnessEnabled, enabled => {
@@ -1563,7 +1613,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
       <WorkspaceOverview v-if="activeTab === 'overview'"
         :project="folderBasename(projectRoot)" :workspace="activeWorkspace?.name"
         :snapshots="snapshots" :diagnostics="diagResult" :is-git="Boolean(currentWorktree)"
-        :plugins="runtimeSnapshot?.plugins" :frontend-diagnostics-enabled="frontendDiagnosticsEnabled" @snapshot="handleCreateSnapshot"
+        :plugins="runtimeSnapshot?.plugins" :frontend-diagnostics-enabled="frontendDiagnosticsEnabled" :snapshot-ready="snapshotReady" @snapshot="handleCreateSnapshot"
         @scan="runLintNow" @toggle-todo="handleToggleTodoStatus" @add-todo="openCreateTodoModal"
         :diagnostic-notice="diagnosticNotice" :check-error="selfCheckError" :health="health" :telemetry="telemetry" :todos="todos" :checks="selfCheck" :connecting="loading"
         @pick="handlePickTopbarDir" @connect="connectAndStart" @recheck="triggerSelfCheck(true)"
@@ -1776,7 +1826,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
               placeholder="搜索地址、端口、PID 或进程…" :control-props="{ 'aria-label': '搜索监听端口' }"
               clearable
             />
-            <SButton color="primary" size="sm" @click="refreshPorts"><SIcon :icon="pluginIcon('lucide:refresh-cw')" /> 刷新扫描</SButton>
+            <SButton color="primary" size="sm" :disabled="!portRadarEnabled" @click="refreshPorts"><SIcon :icon="pluginIcon('lucide:refresh-cw')" /> 刷新扫描</SButton>
           </div>
         </header>
         <DesktopMetrics label="监听端口指标" :items="portMetrics" />
@@ -1784,7 +1834,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
           <SEmpty
             v-if="filteredPorts.length === 0"
             size="sm"
-            :description="ports.length === 0 ? '暂无检测到监听端口，点击右上角「刷新扫描」刷新' : '当前筛选下无匹配端口，可切换上方筛选条件或「全部」查看'"
+            :description="!portRadarEnabled ? '请在插件中心启用此工作区的端口雷达' : ports.length === 0 ? '暂无检测到监听端口，点击右上角「刷新扫描」刷新' : '当前筛选下无匹配端口，可切换上方筛选条件或「全部」查看'"
           />
           <STable v-else
             :data="filteredPorts"
@@ -1818,7 +1868,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
                   variant="outline"
                   color="destructive"
                   size="sm"
-                  @click="requestConfirm({ title: `终止进程 ${p.command} (PID ${p.pid})？`, message: `将释放端口 :${p.port} 并结束对应进程。`, confirmLabel: '确认终止', danger: true, onConfirm: () => handleKillPid(p.pid) })"
+                  @click="confirmKillPid(p)"
                 >
                   结束进程
                 </SButton>
@@ -1923,7 +1973,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
           </template>
           <div class="inline-group">
             <SInput v-model="snapshotLabel" size="sm" class="search-field" placeholder="快照标签（如 before-refactor）" clearable />
-            <SButton color="primary" size="sm" :disabled="!worktrees.length" @click="handleCreateSnapshot">
+            <SButton color="primary" size="sm" :disabled="!worktrees.length || !snapshotReady" @click="handleCreateSnapshot">
               立即打安全快照
             </SButton>
           </div>

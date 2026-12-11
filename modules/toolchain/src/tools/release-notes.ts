@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { parsePorcelainV1Z } from './file-locks.js';
+import { parsePorcelainV1Z } from './git-porcelain.js';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { listTaskPackets } from './task-packet.js';
 import { listWorkspaceTodos } from './todos.js';

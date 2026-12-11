@@ -1,0 +1,19 @@
+{
+  "manifestVersion": 1,
+  "id": "git-safety",
+  "name": "Git 安全",
+  "version": "0.4.0",
+  "description": "独立 Git 快照引用、跨会话文件锁与工作树重叠检查。",
+  "category": "dev-ops",
+  "tags": ["git", "snapshot", "locks"],
+  "runtimeMode": "in-process",
+  "uiSurface": "toggle",
+  "recommendedForStacks": [],
+  "capabilities": [
+    { "kind": "cli", "name": "git-safety snapshot" },
+    { "kind": "cli", "name": "git-safety locks" },
+    { "kind": "cli", "name": "git-safety overlaps" },
+    { "kind": "mcp", "name": "git-safety_create_snapshot" },
+    { "kind": "hook", "name": "loom guard" }
+  ]
+}

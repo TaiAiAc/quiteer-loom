@@ -2151,6 +2151,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "loom-plugin-git-safety"
+version = "0.4.0"
+
+[[package]]
+name = "loom-plugin-port-radar"
+version = "0.4.0"
+dependencies = [
+ "shadow-core",
+]
+
+[[package]]
 name = "mac-notification-sys"
 version = "0.6.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2856,6 +2867,8 @@ dependencies = [
 name = "quiteer-desktop"
 version = "0.3.9"
 dependencies = [
+ "loom-plugin-git-safety",
+ "loom-plugin-port-radar",
  "rusqlite",
  "serde_json",
  "shadow-core",
@@ -3445,6 +3458,8 @@ dependencies = [
 name = "shadow-check"
 version = "0.3.9"
 dependencies = [
+ "loom-plugin-git-safety",
+ "loom-plugin-port-radar",
  "serde_json",
  "shadow-core",
  "tempfile",

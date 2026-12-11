@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue';
 import { SButton, SIcon } from '@vean/ui';
+import { activePaletteCommand } from '../modules/palette-selection';
 import ModalLayer from './ModalLayer.vue';
 import { pluginIcon } from './plugins/pluginIcons';
 
@@ -16,30 +17,32 @@ const props = defineProps<{ commands: PaletteCommand[]; version: string }>();
 const emit = defineEmits<{ dismiss: []; execute: [id: string] }>();
 const id = useId();
 const query = ref('');
-const index = ref(0);
+const selectedId = ref<string>();
 const groups = ['快捷操作', '切换页面', '切换插件开关'] as const;
 const matches = computed(() => {
   const term = query.value.trim().toLowerCase();
   return props.commands.filter(command => (command.label + ' ' + (command.keywords ?? '')).toLowerCase().includes(term));
 });
-const active = computed(() => matches.value[index.value]);
+const active = computed(() => activePaletteCommand(query.value, matches.value, selectedId.value));
 const optionId = (command: PaletteCommand) => id + '-' + command.id;
 
-watch(query, () => { index.value = 0; }, { flush: 'sync' });
-watch(matches, commands => { index.value = Math.min(index.value, Math.max(0, commands.length - 1)); });
+watch(query, () => { selectedId.value = undefined; }, { flush: 'sync' });
 
 function move(event: KeyboardEvent, step: number) {
   if (event.isComposing || !matches.value.length) return;
   event.preventDefault();
-  index.value = (index.value + step + matches.value.length) % matches.value.length;
-  const item = active.value;
-  if (item) document.getElementById(optionId(item))?.scrollIntoView({ block: 'nearest' });
+  const items = matches.value;
+  const current = active.value;
+  const index = current ? (items.indexOf(current) + step + items.length) % items.length : step > 0 ? 0 : items.length - 1;
+  const item = items[index];
+  selectedId.value = item.id;
+  document.getElementById(optionId(item))?.scrollIntoView({ block: 'nearest' });
 }
 
 function execute(event: KeyboardEvent) {
-  if (event.isComposing || !active.value) return;
+  if (event.isComposing) return;
   event.preventDefault();
-  emit('execute', active.value.id);
+  if (active.value) emit('execute', active.value.id);
 }
 </script>
 
@@ -59,7 +62,7 @@ function execute(event: KeyboardEvent) {
           <div class="command-group-title" aria-hidden="true">{{ group }}</div>
           <div v-for="item in matches.filter(command => command.group === group)" :id="optionId(item)" :key="item.id"
             role="option" :aria-selected="active?.id === item.id" class="command-result"
-            @pointermove="index = matches.indexOf(item)" @mousedown.prevent @click="emit('execute', item.id)">
+            @mousedown.prevent @click="emit('execute', item.id)">
             <SIcon :icon="pluginIcon(item.icon)" aria-hidden="true" />
             <span>{{ item.label }}</span><kbd v-if="active?.id === item.id" aria-hidden="true">↵</kbd>
           </div>

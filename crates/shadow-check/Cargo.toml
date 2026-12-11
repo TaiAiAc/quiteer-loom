@@ -9,6 +9,8 @@ name = "shadow-check"
 path = "src/main.rs"
 
 [dependencies]
+loom-plugin-port-radar = { path = "../../plugins/port-radar" }
+loom-plugin-git-safety = { path = "../../plugins/git-safety" }
 shadow-core = { path = "../shadow-core" }
 serde_json = "1"
 toml_edit = "0.25"

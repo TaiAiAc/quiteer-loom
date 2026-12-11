@@ -1,18 +1,18 @@
+import { parsePorcelainV1Z } from '../src/tools/git-porcelain.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createGitSafetySnapshot } from '../src/tools/snapshot.js';
+import { createGitSafetySnapshot } from '../../../plugins/git-safety/src/snapshot.js';
 import { generateRepoMap } from '../src/tools/repo-map.js';
 import { analyzeFileImpact } from '../src/tools/file-impact.js';
 import {
   acquireFileLocks,
-  parsePorcelainV1Z,
   releaseFileLocksDetailed,
   scanBranchFileOverlaps,
-} from '../src/tools/file-locks.js';
+} from '../../../plugins/git-safety/src/file-locks.js';
 import {
   addWorkspaceTodo,
   deleteWorkspaceTodo,
@@ -117,7 +117,7 @@ test('Bug 2: worktree overlap radar preserves leading porcelain space across sta
   // Second worktree: unstaged edit ( M alpha.ts)
   fs.writeFileSync(path.join(wt2, 'alpha.ts'), 'export const a = 3;\n', 'utf8');
 
-  const report = scanBranchFileOverlaps(root);
+  const report = scanBranchFileOverlaps(root, parsePorcelainV1Z);
   assert.equal(report.overlappingFiles.length, 1);
   assert.equal(report.overlappingFiles[0].file, 'alpha.ts');
   assert.deepEqual(report.overlappingFiles[0].branches, ['feat-b', 'main']);
@@ -125,13 +125,13 @@ test('Bug 2: worktree overlap radar preserves leading porcelain space across sta
   fs.writeFileSync(path.join(root, 'new', 'job.ts'), 'main');
   fs.writeFileSync(path.join(wt2, 'new', 'job.ts'), 'branch');
   git(root, ['add', 'new/job.ts']);
-  assert.ok(scanBranchFileOverlaps(root).overlappingFiles.some(row => row.file === 'new/job.ts'));
+  assert.ok(scanBranchFileOverlaps(root, parsePorcelainV1Z).overlappingFiles.some(row => row.file === 'new/job.ts'));
   fs.renameSync(path.join(wt2, 'new', 'job.ts'), path.join(wt2, 'new', 'other.ts'));
-  assert.deepEqual(scanBranchFileOverlaps(root).overlappingFiles, report.overlappingFiles);
+  assert.deepEqual(scanBranchFileOverlaps(root, parsePorcelainV1Z).overlappingFiles, report.overlappingFiles);
   git(root, ['worktree', 'lock', wt2]);
   fs.renameSync(wt2, wt2 + '-offline');
   try {
-    const partial = scanBranchFileOverlaps(root);
+    const partial = scanBranchFileOverlaps(root, parsePorcelainV1Z);
     assert.equal(partial.incomplete, true);
     assert.ok(partial.compactText.includes(wt2.split(path.sep).join('/')));
   } finally {
@@ -140,7 +140,7 @@ test('Bug 2: worktree overlap radar preserves leading porcelain space across sta
   }
   git(root, ['checkout', '--detach', '--quiet']);
   git(wt2, ['checkout', '--detach', '--quiet']);
-  assert.deepEqual(scanBranchFileOverlaps(root).overlappingFiles, [{
+  assert.deepEqual(scanBranchFileOverlaps(root, parsePorcelainV1Z).overlappingFiles, [{
     file: 'alpha.ts', branches: [root, wt2].map(wt => 'detached (' + wt.split(path.sep).join('/') + ')').sort(),
   }]);
 });

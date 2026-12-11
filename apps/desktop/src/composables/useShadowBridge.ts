@@ -342,22 +342,17 @@ export async function runProjectPreflight(projectRoot: string): Promise<Prefligh
   return JSON.parse(raw) as PreflightReport;
 }
 
-export async function scanListeningPorts(): Promise<ListeningPortEntry[]> {
+export async function scanListeningPorts(projectRoot?: string): Promise<ListeningPortEntry[]> {
   const invoke = getTauriInvoke();
-  if (!invoke) {
-    return [
-      { command: 'node', pid: 41205, port: 5173, address: '127.0.0.1:5173' },
-      { command: 'Electron', pid: 41240, port: 9222, address: '127.0.0.1:9222' },
-    ];
-  }
-  const raw = await invoke<string>('scan_listening_ports');
+  if (!invoke) return [];
+  const raw = await invoke<string>('scan_listening_ports', { projectRoot });
   return JSON.parse(raw) as ListeningPortEntry[];
 }
 
-export async function killProcessByPid(pid: number): Promise<void> {
+export async function killProcessByPid(pid: number, projectRoot?: string): Promise<void> {
   const invoke = getTauriInvoke();
   if (!invoke) return;
-  await invoke<string>('kill_process', { pid });
+  await invoke<string>('kill_process', { pid, projectRoot });
 }
 
 export async function readProjectRules(projectRoot: string): Promise<ProjectRulesState> {
@@ -1340,7 +1335,10 @@ export async function queryFileLocks(projectRoot: string): Promise<FileLockEntry
 
 export async function unlockFileLock(projectRoot: string, file?: string, all = false): Promise<void> {
   if (isTauriRuntime()) {
-    await tauriInvoke<string>('unlock_file_lock', { projectRoot, file: file ?? null, all });
+    const reply = JSON.parse(await tauriInvoke<string>('unlock_file_lock', { projectRoot, file: file ?? null, all }));
+    if (reply?.ok !== true || !Array.isArray(reply.result?.locks)) {
+      throw new Error(reply?.error?.message ?? '未确认文件锁已释放');
+    }
   }
 }
 

@@ -351,7 +351,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
   async function routePluginStates(projectRoot: string) {
     const status = await call(projectRoot, 'plugin_status', {});
     if (!Array.isArray(status?.plugins)) invalid('plugin_status');
-    return ['ai-harness', 'frontend-diagnostics'].map(id => {
+    return ['ai-harness', 'frontend-diagnostics', 'git-safety', 'port-radar'].map(id => {
       const entry = status.plugins.find(plugin => plugin?.id === id);
       return [id, !!entry && readRuntime(entry, 'plugin_status').status !== 'disabled'] as const;
     });

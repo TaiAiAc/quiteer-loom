@@ -1,0 +1,8 @@
+[package]
+name = "loom-plugin-port-radar"
+version = "0.4.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+shadow-core = { path = "../../crates/shadow-core" }

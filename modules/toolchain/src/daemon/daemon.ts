@@ -23,12 +23,11 @@ import { FRONTEND_DIAGNOSTICS_ID, isFrontendConfig, loadFrontendDiagnostics } fr
 import { TelemetryTracker } from '../telemetry/tracker.js';
 import { analyzeFileImpact } from '../tools/file-impact.js';
 import { checkIpcBridge } from '../tools/ipc-bridge.js';
-import { createGitSafetySnapshot } from '../tools/snapshot.js';
 import { getTaskPacket, listTaskPackets, manageTaskVersion } from '../tools/task-packet.js';
 import { addWorkspaceTodo, deleteWorkspaceTodo, editWorkspaceTodo, formatTodosCompact, listWorkspaceTodos, resolveTodoWorkspace, updateWorkspaceTodoStatus, type TodoAttachmentInput, type TodoPriority, type TodoStatus } from '../tools/todos.js';
 import { generateRepoMap, readCodeSkeleton } from '../tools/repo-map.js';
+import { parsePorcelainV1Z } from '../tools/git-porcelain.js';
 import { generateReleaseNotes } from '../tools/release-notes.js';
-import { acquireFileLocks, checkFileLockConflicts, formatLocksCompact, listActiveFileLocks, releaseFileLocks, scanBranchFileOverlaps } from '../tools/file-locks.js';
 import { closeDocumentLogins, type LoginAction } from '../tools/document-session.js';
 import { promptSource, sourceCatalog } from '../tools/source-awareness.js';
 import { deleteConfiguredSource, formatSourcesCompact, manageDocumentLogin, manageLanhuCatalog, listConfiguredSources, pullConfiguredSource, reportBackConfiguredSource, reportBackParams, saveConfiguredSource, type ConfiguredDataSource } from '../tools/sources-registry.js';
@@ -430,7 +429,8 @@ export class ShadowToolchainDaemon {
         : await this.runFrontendLint(params);
       const summary = this.store.summarize();
       if (params.caller !== 'desktop') {
-        if (params.sessionId && res.scannedFiles.length > 0) {
+        if (params.sessionId && res.scannedFiles.length > 0 && this.market.gitSafetyEnabled()) {
+          const { acquireFileLocks } = await this.market.gitSafety();
           acquireFileLocks(this.workspace, {
             sessionId: params.sessionId,
             caller: params.caller ?? 'hook-cli',
@@ -460,6 +460,7 @@ export class ShadowToolchainDaemon {
             const api = new FeishuTaskApi(await openWorkspaceFeishuTaskRequest(ctx));
             result = await runFeishuTask(operation as FeishuTaskOperation, raw, {
               projectRoot: this.workspace.paths.projectRoot, caller, openApi: async () => api, signal: ctx.signal,
+              createSnapshot: async (project, label) => (await this.market.gitSafety()).createGitSafetySnapshot(project, label),
               requireCleanCheck: () => requireCleanFeishuCheck(
                 () => triggerLint({ caller }),
                 lintFailure => getDiagnostics({ fresh: true, freshTimeoutMs: 12_000, lintFailure, caller, maxItems: 10 }),
@@ -540,6 +541,7 @@ export class ShadowToolchainDaemon {
     this.ipcServer.register('create_snapshot', async (rawParams) => {
       const t0 = Date.now();
       const params = (rawParams ?? {}) as { label?: string; caller?: AgentCaller };
+      const { createGitSafetySnapshot } = await this.market.gitSafety();
       const res = await createGitSafetySnapshot(this.workspace.paths.projectRoot, params.label);
       if (params.caller !== 'desktop') {
         const summary = this.store.summarize();
@@ -821,12 +823,14 @@ export class ShadowToolchainDaemon {
       return res;
     });
 
-    this.ipcServer.register('list_file_locks', () => {
+    this.ipcServer.register('list_file_locks', async () => {
+      const { listActiveFileLocks, formatLocksCompact } = await this.market.gitSafety();
       const locks = listActiveFileLocks(this.workspace);
       return { locks, compactText: formatLocksCompact(locks) };
     });
 
-    this.ipcServer.register('check_file_locks', (rawParams) => {
+    this.ipcServer.register('check_file_locks', async (rawParams) => {
+      const { checkFileLockConflicts } = await this.market.gitSafety();
       const params = (rawParams ?? {}) as { sessionId?: string; files?: string[] };
       const res = checkFileLockConflicts(this.workspace, {
         sessionId: params.sessionId || 'unknown',
@@ -842,7 +846,8 @@ export class ShadowToolchainDaemon {
       return { ...res, compactText: 'OK' };
     });
 
-    this.ipcServer.register('acquire_file_locks', (rawParams) => {
+    this.ipcServer.register('acquire_file_locks', async (rawParams) => {
+      const { acquireFileLocks } = await this.market.gitSafety();
       const params = (rawParams ?? {}) as {
         sessionId?: string;
         caller?: AgentCaller;
@@ -878,14 +883,16 @@ export class ShadowToolchainDaemon {
       return { ...res, compactText: 'OK' };
     });
 
-    this.ipcServer.register('release_file_locks', (rawParams) => {
+    this.ipcServer.register('release_file_locks', async (rawParams) => {
+      const { releaseFileLocks, formatLocksCompact } = await this.market.gitSafety();
       const params = (rawParams ?? {}) as { file?: string; sessionId?: string; all?: boolean };
       const locks = releaseFileLocks(this.workspace, params);
       return { locks, compactText: formatLocksCompact(locks) };
     });
 
-    this.ipcServer.register('scan_branch_overlaps', () => {
-      return scanBranchFileOverlaps(this.options.projectRoot);
+    this.ipcServer.register('scan_branch_overlaps', async () => {
+      const { scanBranchFileOverlaps } = await this.market.gitSafety();
+      return scanBranchFileOverlaps(this.options.projectRoot, parsePorcelainV1Z);
     });
 
     this.ipcServer.register('generate_release_notes', (rawParams) => {
