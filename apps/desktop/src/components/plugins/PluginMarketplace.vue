@@ -1,30 +1,31 @@
 <script setup lang="ts">
 import type { QuiteerPluginManifest } from '@shadow/protocol';
 import { pluginIcon } from './pluginIcons';
-import { computed, onMounted, onUnmounted, shallowRef, watch, nextTick, useTemplateRef } from 'vue';
+import { computed, onMounted, shallowRef, watch, nextTick, useTemplateRef } from 'vue';
 import { SAlert, SButton, SCard, SDialog, SEmpty, SIcon, STag } from '@vean/ui';
 import { discoverExternalPlugins } from '../../composables/useShadowBridge';
+import { metaFor } from '../../modules/pluginCatalogMeta';
 import type { PluginMarketplace } from '../../composables/usePluginMarketplace';
-import type { MarketplaceOperation, PluginConfig, PluginDetails, PluginLog, WorkspacePage } from '../../services/pluginMarketplaceApi';
+import type { MarketplaceOperation, PluginConfig, PluginDetails, PluginLog } from '../../services/pluginMarketplaceApi';
 import type { ConfirmationRequest } from '../ConfirmActionDialog.vue';
 import PluginDetailPage from './PluginDetailPage.vue';
 import PluginMarketplaceView from './PluginMarketplaceView.vue';
 import PluginOperations from './PluginOperations.vue';
 import './pluginMarketplace.css';
 
-const props = defineProps<{ marketplace: PluginMarketplace; runtime: boolean }>();
+const props = defineProps<{ marketplace: PluginMarketplace; runtime: boolean; detailId?: string }>();
 const emit = defineEmits<{
-  workspace: [page: WorkspacePage];
+  closed: []; workspace: [page: string];
   copy: [value: string, label: string];
   confirm: [request: ConfirmationRequest];
   notify: [message: string];
 }>();
 
-const { result, plugins, busy, error, run, refresh, poll, needsProject } = props.marketplace;
+const { result, plugins, busy, error, run, refresh, needsProject } = props.marketplace;
 const discovered = shallowRef<QuiteerPluginManifest[]>([]);
 const discoveryError = shallowRef('');
 const detailsTarget = shallowRef<{ id: string; view: 'doctor' | 'config' }>();
-const detailsPlugin = computed(() => plugins.value.find(plugin => plugin.id === detailsTarget.value?.id && plugin.uiSurface === 'drawer'));
+const detailsPlugin = computed(() => plugins.value.find(plugin => plugin.id === detailsTarget.value?.id));
 const details = shallowRef<PluginDetails>();
 const logTarget = shallowRef<{ name: string; rows?: PluginLog[] }>();
 const mainArea = useTemplateRef<HTMLElement>('mainArea');
@@ -78,10 +79,11 @@ async function openDetails(id: string, initialView: 'doctor' | 'config') {
   details.value = undefined;
   detailsTarget.value = target;
   await loadDetails(target);
-  if (detailsTarget.value === target && detailsPlugin.value?.status !== 'circuit-open') await run({ action: 'doctor', pluginId: id });
+  if (detailsTarget.value === target && detailsPlugin.value?.status !== 'circuit_open') await run({ action: 'doctor', pluginId: id });
 }
 
 function closeDetails() {
+  emit('closed');
   detailsTarget.value = undefined;
   details.value = undefined;
   const trigger = detailTrigger;
@@ -139,15 +141,13 @@ async function openLogs(id: string) {
   if (response) logTarget.value = { name: plugin.name, rows: response.logs };
 }
 
-let timer: number | undefined;
+watch([() => props.detailId, () => Boolean(result.value)], ([id, ready]) => {
+  if (id && ready) void openDetails(id, 'doctor');
+}, { immediate: true });
 onMounted(() => {
   if (!result.value && !busy.value) void refresh();
   if (!props.runtime) void discover();
-  timer = window.setInterval(() => {
-    if (props.runtime && !logTarget.value && document.visibilityState === 'visible') void poll();
-  }, 5000);
 });
-onUnmounted(() => window.clearInterval(timer));
 watch(() => result.value?.source, (source, previous) => {
   if (source === previous) return;
   closeDetails();
@@ -172,7 +172,7 @@ watch(() => result.value?.source, (source, previous) => {
       </div>
     </header>
 
-    <div v-for="plugin in plugins.filter(p => !detailsPlugin && !runtime && p.status === 'circuit-open')" :key="plugin.id" role="alert">
+    <div v-for="plugin in plugins.filter(p => !detailsPlugin && !runtime && p.status === 'circuit_open')" :key="plugin.id" role="alert">
       <strong>{{ plugin.name }} · 已熔断</strong>
       <SButton size="sm" :disabled="busy" @click="openLogs(plugin.id)">查看日志</SButton>
       <SButton size="sm" :disabled="busy" @click="runAndNotify({ action: 'recover', pluginId: plugin.id }, '插件已重新探测')">一键恢复</SButton>
@@ -183,7 +183,7 @@ watch(() => result.value?.source, (source, previous) => {
     <SEmpty v-else-if="needsProject" description="请先选择工作区，再管理插件。" />
     <template v-if="result && !detailsPlugin">
       <template v-if="!runtime">
-        <PluginMarketplaceView :snapshot="result.snapshot" :busy="busy" @toggle="setEnabled" @open="openDetails"
+        <PluginMarketplaceView :snapshot="result.snapshot" :busy="busy" @apply="marketplace.applyPreset" @toggle="setEnabled" @open="openDetails"
           @workspace="page => emit('workspace', page)" @copy="value => emit('copy', value, '安装命令')" />
         <SAlert v-if="discoveryError" color="warning" :title="discoveryError" />
         <SCard v-if="discovered.length" :scrollable="false" class="marketplace-discovered">
@@ -202,7 +202,10 @@ watch(() => result.value?.source, (source, previous) => {
         @action="(pluginId, action) => runAndNotify({ action, pluginId }, action === 'recover' ? '插件熔断已解除' : '插件已重启')" />
     </template>
 
-    <PluginDetailPage @logs="id => openLogs(id)" @recover="pluginId => runAndNotify({ action: 'recover', pluginId }, '插件已重新探测')" v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :sentry="marketplace.sentry" :plugin="detailsPlugin" :details="details"
+    <PluginDetailPage v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :sentry="marketplace.sentry" :plugin="detailsPlugin" :details="details"
+      :pinned="marketplace.pins.value.includes(metaFor(detailsPlugin.id)?.page ?? '')"
+      @pin="marketplace.arrange(metaFor(detailsPlugin!.id)!.page!, 'pin')" @workspace="emit('workspace', metaFor(detailsPlugin!.id)!.page!)"
+      @recover="id => runAndNotify({ action: 'recover', pluginId: id }, '插件已重新探测')" @logs="openLogs(detailsPlugin!.id)" @restart="runAndNotify({action:'restart', pluginId:detailsPlugin!.id}, '插件已重启')"
       :busy="busy" :error="error" @close="closeDetails"
       @toggle="enabled => setEnabled(detailsPlugin!.id, enabled)"
       @doctor="runAndNotify({ action: 'doctor', pluginId: detailsPlugin.id }, '环境体检完成')"

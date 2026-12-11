@@ -904,6 +904,7 @@ html[data-loom-desktop] {
 .desktop-shell {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) 28px;
+  grid-template-columns: minmax(0, 1fr);
   --desktop-content-inset: clamp(1rem, 3vw, 2rem);
   color: var(--loom-ink);
   background: var(--loom-paper);

@@ -6,17 +6,10 @@ import {
 } from '@shadow/protocol';
 import { createMarketplaceMock } from './pluginMarketplaceMock';
 
-const categoryLabels = {
-  collaboration: '协作与资料源',
-  'ai-knowledge': 'AI 接入与知识',
-  'dev-diagnostics': '研发诊断与工具',
-  'dev-ops': '研发运维与安全',
-} as const satisfies Record<LoomPluginCategory, string>;
-export const categories = Object.values(categoryLabels);
-export type PluginCategory = typeof categories[number];
+export type PluginCategory = LoomPluginCategory;
 export type UiSurface = 'toggle' | 'drawer' | 'workspace-page';
 export type RuntimeMode = 'in-process' | 'external-cli' | 'mcp-bridge' | 'daemon-sidecar';
-export type RuntimeStatus = 'running' | 'idle' | 'degraded' | 'circuit-open' | 'disabled';
+export type RuntimeStatus = PluginRuntimeState['status'];
 export type WorkspacePage = 'sources-feishu' | 'sources-lanhu';
 
 export interface DoctorCheck {
@@ -50,6 +43,9 @@ export interface MarketplacePlugin {
   status: RuntimeStatus;
   navSlot?: { title: string; route: string };
   conflictsWith?: readonly string[];
+  /** Presentation text when a protocol adapter supplies a confirmed conflict. */
+  conflictNotice?: string;
+  lastError?: PluginRuntimeState['lastError'];
   statusDetail?: string;
   latestMs: number | null;
   p50Ms: number | null;
@@ -198,10 +194,10 @@ function checksOf(doctor: PluginDoctorResult): DoctorCheck[] {
   }));
 }
 
-export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
+export function createPluginMarketplaceApi(transport?: PluginTransport | null, previewMock?: MarketplaceMockTransport) {
   const native = tauriRuntime();
   const send = transport ?? (native ? tauriTransport : undefined);
-  const mock = !send && (transport === null || browserPreview()) ? createMarketplaceMock() : undefined;
+  const mock = !send && (transport === null || browserPreview()) ? previewMock ?? createMarketplaceMock() : undefined;
   let doctorProject: string | undefined;
   let recentChecks = new Map<string, DoctorCheck[]>();
 
@@ -300,9 +296,9 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
       if (!item.doctor) checks.delete(manifest.id);
       const plugin: MarketplacePlugin = {
         id: manifest.id, name: manifest.name, description: manifest.description, version: manifest.version,
-        category: categoryLabels[manifest.category], icon: categoryIcons[manifest.category], enabled: state.status !== 'disabled',
+        category: item.category, icon: categoryIcons[manifest.category], enabled: state.status !== 'disabled',
         recommended: item.recommended, recommendation: item.matchedStacks.join(' · '), mode: state.runtimeMode,
-        status: state.status === 'circuit_open' ? 'circuit-open' : state.status,
+        status: state.status, lastError: state.lastError,
         statusDetail: state.lastError?.message, navSlot: manifest.navSlot ?? (manifest.workspaceRoute &&
           !Object.hasOwn(routePages, manifest.workspaceRoute.routeId) ? {
             title: manifest.workspaceRoute.label, route: manifest.workspaceRoute.routeId,

@@ -50,7 +50,7 @@ const counts = computed(() => {
   const total = kpis.value?.total ?? props.snapshot.plugins.length;
   const active = kpis.value ? total - kpis.value.disabled : enabled.value.length;
   const ready = kpis.value ? kpis.value.idle + kpis.value.running : healthy.value;
-  const isolated = kpis.value?.circuit_open ?? enabled.value.filter(plugin => plugin.status === 'circuit-open').length;
+  const isolated = kpis.value?.circuit_open ?? enabled.value.filter(plugin => plugin.status === 'circuit_open').length;
   return { total, active, ready, isolated, bytes: kpis.value?.cacheBytes ?? cacheTotal.value };
 });
 const cards = computed(() => {

@@ -7,7 +7,7 @@ import { pluginIcon } from './plugins/pluginIcons';
 
 export interface PaletteCommand {
   id: string;
-  group: '快捷操作' | '切换页面' | '切换插件开关';
+  group: '快捷操作' | '切换页面' | '插件' | '未启用插件（回车前往开启）';
   label: string;
   icon: string;
   keywords?: string;
@@ -18,10 +18,10 @@ const emit = defineEmits<{ dismiss: []; execute: [id: string] }>();
 const id = useId();
 const query = ref('');
 const selectedId = ref<string>();
-const groups = ['快捷操作', '切换页面', '切换插件开关'] as const;
+const groups = ['快捷操作', '切换页面', '插件', '未启用插件（回车前往开启）'] as const;
 const matches = computed(() => {
   const term = query.value.trim().toLowerCase();
-  return props.commands.filter(command => (command.label + ' ' + (command.keywords ?? '')).toLowerCase().includes(term));
+  return props.commands.filter(command => (term || command.group !== '未启用插件（回车前往开启）') && (command.label + ' ' + (command.keywords ?? '')).toLowerCase().includes(term));
 });
 const active = computed(() => activePaletteCommand(query.value, matches.value, selectedId.value));
 const optionId = (command: PaletteCommand) => id + '-' + command.id;
@@ -61,7 +61,7 @@ function execute(event: KeyboardEvent) {
         <div v-if="matches.some(item => item.group === group)" role="group" :aria-label="group">
           <div class="command-group-title" aria-hidden="true">{{ group }}</div>
           <div v-for="item in matches.filter(command => command.group === group)" :id="optionId(item)" :key="item.id"
-            role="option" :aria-selected="active?.id === item.id" class="command-result"
+            role="option" :aria-selected="active?.id === item.id" class="command-result" :class="{ muted: item.group.startsWith('未启用') || item.label.endsWith('已隔离') }"
             @mousedown.prevent @click="emit('execute', item.id)">
             <SIcon :icon="pluginIcon(item.icon)" aria-hidden="true" />
             <span>{{ item.label }}</span><kbd v-if="active?.id === item.id" aria-hidden="true">↵</kbd>

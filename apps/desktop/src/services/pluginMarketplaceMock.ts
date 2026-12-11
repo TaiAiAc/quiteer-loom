@@ -1,4 +1,4 @@
-import { PLUGIN_SECRET_MASK } from '@shadow/protocol';
+import { parseLoomPluginManifest, PLUGIN_SECRET_MASK } from '@shadow/protocol';
 import type {
   MarketplacePlugin, MarketplaceRequest, MarketplaceSnapshot, MarketplaceMockTransport,
   PluginDetails, PluginEntry, PluginLog,
@@ -7,80 +7,31 @@ import type {
 const mib = 1024 ** 2;
 const sampleTime = '2026-12-09T21:04:12+08:00';
 
-function samplePlugin(
-  entry: Pick<MarketplacePlugin, 'id' | 'name' | 'description' | 'category' | 'icon' | 'mode'>,
-  state: Partial<MarketplacePlugin>,
-): MarketplacePlugin {
-  return {
-    version: '1.0.0', enabled: true, recommended: false, status: 'idle',
-    latestMs: null, p50Ms: null, cacheBytes: 0, doctor: [], ...entry, ...state,
-  };
+interface PreviewDescriptor {
+  id?: string; name?: string; description?: string; version?: string;
+  manifestVersion?: number; market?: Record<string, unknown>;
 }
 
-const catalog: PluginEntry[] = [
-  {
-    ...samplePlugin({ id: 'feishu', name: '飞书套件', description: '管理工作区表格、任务与知识库资料。', category: '协作与资料源', icon: 'lucide:table-2', mode: 'in-process' },
-      { status: 'running', latestMs: 142, p50Ms: 128, cacheBytes: 12.4 * mib }),
-    uiSurface: 'workspace-page', workspacePage: 'sources-feishu',
-  },
-  {
-    ...samplePlugin({ id: 'lanhu', name: '蓝湖设计稿', description: '查看原型快照，管理设计资料和缓存。', category: '协作与资料源', icon: 'lucide:layers', mode: 'daemon-sidecar' },
-      { status: 'running', latestMs: 210, p50Ms: 182, cacheBytes: 24.8 * mib }),
-    uiSurface: 'workspace-page', workspacePage: 'sources-lanhu',
-  },
-  {
-    ...samplePlugin({ id: 'ai-harness', name: 'AI 接入', description: '体检并同步本机 AI 工具的 Loom MCP 与 Hooks 配置。', category: 'AI 接入与知识', icon: 'lucide:network', mode: 'in-process' },
-      { enabled: true }),
-    uiSurface: 'drawer',
-  },
-  {
-    ...samplePlugin({ id: 'graphify', name: 'Graphify 代码图谱', description: '通过 AST 生成跨文件调用图，图谱存放在外置缓存。', category: 'AI 接入与知识', icon: 'lucide:network', mode: 'external-cli' },
-      { version: '0.9.127', status: 'circuit-open', statusDetail: '连续调用超时', cacheBytes: 5 * mib,
-        recommended: true, recommendation: 'TypeScript', doctor: [
-          { id: 'python', label: 'Python', version: '3.12.4', status: 'pass' },
-          { id: 'uv', label: 'uv', version: '0.5.11', status: 'pass' },
-          { id: 'graphify', label: 'Graphify CLI', version: '0.9.127', status: 'warning', message: '上次查询超时，可以解除熔断后重试。' },
-        ] }),
-    uiSurface: 'drawer',
-  },
-  {
-    ...samplePlugin({ id: 'context7', name: 'Context7', description: '按依赖版本查阅框架与库的官方文档。', category: 'AI 接入与知识', icon: 'lucide:book-open', mode: 'mcp-bridge' },
-      { status: 'degraded', statusDetail: '上游响应较慢', recommended: true, recommendation: 'Vue 3', latestMs: 412, p50Ms: 88, cacheBytes: 0.4 * mib }),
-    uiSurface: 'toggle',
-  },
-  {
-    ...samplePlugin({ id: 'playwright', name: 'Playwright CLI & DevTools', description: '通过本地浏览器检查桌面端 WebView 和 H5 页面。', category: '研发诊断与工具', icon: 'lucide:panels-top-left', mode: 'external-cli' },
-      { latestMs: 64, p50Ms: 61, recommended: true, recommendation: 'Vue 3 · Tauri', doctor: [
-        { id: 'node', label: 'Node.js', status: 'pass', version: '22.18.0' },
-        { id: 'chromium', label: 'Playwright Chromium', status: 'warning', message: '可按需安装 Playwright 管理的 Chromium。', installCommand: 'npx playwright install chromium' },
-      ] }),
-    uiSurface: 'drawer',
-  },
-  {
-    ...samplePlugin({ id: 'frontend-diagnostics', name: '前端项目诊断', description: 'Oxlint 和 TypeScript / Vue 类型检查。', category: '研发诊断与工具', icon: 'lucide:activity', mode: 'in-process' },
-      { enabled: true, recommended: true, recommendation: 'TypeScript' }),
-    uiSurface: 'drawer',
-  },
-  {
-    ...samplePlugin({ id: 'dbhub', name: 'DBHub 数据库', description: '只读查询数据库并查看表结构。', category: '研发诊断与工具', icon: 'lucide:database', mode: 'mcp-bridge' },
-      { enabled: false, status: 'degraded', statusDetail: '需要配置数据库连接', doctor: [
-        { id: 'mcp', label: '数据库连接', status: 'missing', message: '配置只读连接后重新体检。' },
-      ] }),
-    uiSurface: 'drawer',
-  },
-  {
-    ...samplePlugin({ id: 'vue-tools', name: 'Vue 语言工具', description: '为 Vue 单文件组件提供模板与 TypeScript 类型检查。', category: 'AI 接入与知识', icon: 'lucide:code-xml', mode: 'external-cli' },
-      { enabled: false, recommended: true, recommendation: 'Vue 3' }),
-    uiSurface: 'toggle',
-  },
-  {
-    ...samplePlugin({ id: 'shellcheck', name: 'ShellCheck', description: '检查 Shell 脚本中的语法问题与可移植性。', category: '研发运维与安全', icon: 'lucide:terminal', mode: 'external-cli' },
-      { enabled: false, status: 'degraded', statusDetail: '缺少 ShellCheck CLI', doctor: [
-        { id: 'cli', label: 'ShellCheck CLI', status: 'missing', installCommand: 'winget install --id koalaman.shellcheck --exact' },
-      ] }),
-    uiSurface: 'toggle',
-  },
-];
+function previewCatalog(descriptors: PreviewDescriptor[]): PluginEntry[] {
+  return descriptors.filter(raw => raw.manifestVersion || raw.market).map(raw => {
+    const { id, name, description, version } = raw;
+    const manifest = parseLoomPluginManifest(raw.market ? { ...raw.market, id, name, description, version } : raw);
+    const enabled = ['quiteer-plugin-feishu-tables','lanhu-design','ai-harness','graphify'].includes(manifest.id);
+    const plugin: MarketplacePlugin = {
+      id: manifest.id, name: manifest.name, description: manifest.description, version: manifest.version,
+      category: manifest.category, mode: manifest.runtimeMode, icon: 'lucide:layers', enabled,
+      recommended: manifest.recommendedForStacks.includes('vue'), status: enabled ? 'idle' : 'disabled',
+      latestMs: null, p50Ms: null, cacheBytes: 0, doctor: [],
+    };
+    if (manifest.id === 'graphify') {
+      plugin.status = 'circuit_open';
+      plugin.statusDetail = '连续调用超时';
+      plugin.cacheBytes = 5 * mib;
+    }
+    if (manifest.uiSurface !== 'workspace-page') return { ...plugin, uiSurface: manifest.uiSurface };
+    return { ...plugin, uiSurface: 'workspace-page', workspacePage: manifest.id === 'quiteer-plugin-feishu-tables' ? 'sources-feishu' : 'sources-lanhu' };
+  });
+}
 
 function sampleDetails(plugin: PluginEntry, cacheWorkspace: string): PluginDetails {
   const configSchema: PluginDetails['configSchema'] = plugin.id === 'dbhub'
@@ -115,7 +66,7 @@ interface MockWorkspace {
   sequence: number;
 }
 
-function createWorkspace(projectRoot: string): MockWorkspace {
+function createWorkspace(projectRoot: string, catalog: PluginEntry[]): MockWorkspace {
   const plugins = structuredClone(catalog);
   const stack = projectRoot ? ['Vue 3', 'TypeScript', 'Tauri'] : [];
   for (const plugin of plugins) plugin.recommended &&= stack.length > 0;
@@ -131,21 +82,24 @@ function createWorkspace(projectRoot: string): MockWorkspace {
     },
     details: new Map(plugins.map(entry => [entry.id, sampleDetails(entry, projectRoot ? hash.toString(16) : 'demo')])),
     logs: new Map(plugins.map(entry => [entry.id, [
-      { id: 'initial', timestamp: sampleTime, level: entry.status === 'circuit-open' ? 'error' : entry.status === 'degraded' ? 'warning' : 'info',
+      { id: 'initial', timestamp: sampleTime, level: entry.status === 'circuit_open' ? 'error' : entry.status === 'degraded' ? 'warning' : 'info',
         message: entry.statusDetail ?? (entry.enabled ? '插件运行环境已就绪。' : '插件尚未启用。') },
     ]])),
     sequence: 0,
   };
 }
 
-export function createMarketplaceMock(): MarketplaceMockTransport {
+export function createMarketplaceMock(descriptors = Object.values(import.meta.glob<PreviewDescriptor>(
+  ['../../../../modules/plugins/*/plugin.json', '../../../../plugins/*/plugin.json'], { eager: true, import: 'default' },
+))): MarketplaceMockTransport {
+  const catalog = previewCatalog(descriptors);
   const workspaces = new Map<string, MockWorkspace>();
 
   return async (request: MarketplaceRequest) => {
     const { projectRoot } = request;
     let state = workspaces.get(projectRoot);
     if (!state) {
-      state = createWorkspace(projectRoot);
+      state = createWorkspace(projectRoot, catalog);
       workspaces.set(projectRoot, state);
     }
     const pluginId = 'pluginId' in request ? request.pluginId : undefined;
@@ -172,6 +126,7 @@ export function createMarketplaceMock(): MarketplaceMockTransport {
         return success();
       case 'set-enabled':
         entry.enabled = request.enabled;
+        entry.status = entry.enabled ? 'idle' : 'disabled';
         log = request.enabled ? '已启用插件。' : '已停用插件。';
         break;
       case 'doctor':
@@ -201,8 +156,8 @@ export function createMarketplaceMock(): MarketplaceMockTransport {
         break;
       case 'recover':
       case 'restart':
-        if (!entry.enabled || (request.action === 'restart' && entry.status === 'circuit-open')
-          || (request.action === 'recover' && entry.status !== 'circuit-open')) {
+        if (!entry.enabled
+          || (request.action === 'recover' && entry.status !== 'circuit_open')) {
           return { ok: false, code: 'INVALID_PLUGIN_STATE', message: '当前状态无法执行此操作。', incomplete: true };
         }
         if (entry.doctor.some(check => check.status === 'missing')) {

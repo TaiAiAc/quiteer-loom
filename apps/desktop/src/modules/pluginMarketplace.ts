@@ -11,8 +11,16 @@ export const runtimeStates = {
   running: { label: '运行中', color: 'success' },
   idle: { label: '空闲', color: 'secondary' },
   degraded: { label: '降级', color: 'warning' },
-  'circuit-open': { label: '已熔断', color: 'destructive' },
+  'circuit_open': { label: '已熔断', color: 'destructive' },
 } as const satisfies Record<RuntimeStatus, { label: string; color: string }>;
+
+export function pluginIssue(plugin: Pick<PluginEntry, 'status' | 'doctorStatus' | 'doctor' | 'lastError' | 'conflictNotice'>) {
+  if (plugin.status === 'circuit_open') return { kind: 'isolated', label: '已隔离', color: 'destructive' } as const;
+  if (plugin.conflictNotice?.trim()) return { kind: 'conflict', label: '插件冲突', color: 'warning' } as const;
+  if (plugin.lastError?.code === 'PLUGIN_DOCTOR_FAILED' || plugin.doctorStatus === 'fail' || plugin.doctor.some(check => check.status === 'missing')) {
+    return { kind: 'doctor', label: '依赖待配置', color: 'warning' } as const;
+  }
+}
 
 export function workspacePageTabs(plugins: readonly PluginEntry[]) {
   return plugins.flatMap(plugin => plugin.enabled && plugin.uiSurface === 'workspace-page' && plugin.workspacePage
@@ -31,7 +39,7 @@ export function inputType(field: ConfigField, revealed: boolean): 'number' | 'pa
 
 export function runtimeAction(plugin: PluginEntry) {
   if (!plugin.enabled) return null;
-  return plugin.status === 'circuit-open'
+  return plugin.status === 'circuit_open'
     ? { action: 'recover', label: '解除熔断' } as const
     : { action: 'restart', label: '重启' } as const;
 }

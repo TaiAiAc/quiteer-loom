@@ -38,6 +38,19 @@ function fixture(t: TestContext) {
   return { root, project, config, cache, cacheBase, storage, workspace };
 }
 
+test('the packaged catalog reports unique plugin IDs and the Sentry manifest category through IPC', async t => {
+  const { workspace, config, project } = fixture(t);
+  fs.writeFileSync(path.join(project, 'main.ts'), 'export {};');
+  const response = await new PluginMarket(workspace, config).command({ command: 'plugin_list' });
+  assert.ok(response.ok && Array.isArray(response.result));
+  const ids = response.result.map(entry => entry.manifest.id);
+  assert.equal(new Set(ids).size, ids.length);
+  const sentry = response.result.find(entry => entry.manifest.id === 'sentry-observability');
+  assert.equal(sentry?.category, 'dev-ops');
+  assert.equal(sentry.manifest.category, sentry.category);
+  assert.notEqual(sentry.manifest.uiSurface, 'workspace-page');
+});
+
 const goodDoctor = async () => [{ key: 'tool', label: 'Fixture', status: 'pass' }];
 
 test('manifest validates the three surfaces and doctor output', () => {

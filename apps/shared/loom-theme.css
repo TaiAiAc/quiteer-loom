@@ -40,6 +40,7 @@ html.dark, html[data-theme="dark"] {
 }
 /* Desktop palette stays scoped so the documentation keeps its existing theme. */
 html[data-loom-desktop] {
+  --loom-border: var(--loom-line);
   color-scheme: light;
   --loom-paper: #fafafa;
   --loom-panel: #fff;
