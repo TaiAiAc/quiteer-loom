@@ -596,6 +596,54 @@ test('Lanhu stdio returns only the current prototype, selects sitemap pages and 
     assert.deepEqual(fs.readdirSync(project), []);
   });
 
+test('Lanhu reader confirms Axure blanks only with intact published page data', {
+  skip: !process.env.LOOM_TEST_LANHU_BROWSER,
+}, async t => {
+  const packaged = process.env.LOOM_TEST_PACKAGED_TOOLCHAIN;
+  const { launchDocumentBrowser } = packaged
+    ? await import(pathToFileURL(path.join(packaged, 'dist/tools/document-session.js')).href) as typeof import('../src/tools/document-session.js')
+    : await import('../src/tools/document-session.js');
+  const { readLanhu, readLanhuPagesBatch } = packaged
+    ? await import(pathToFileURL(path.join(packaged, 'dist/tools/lanhu-reader.js')).href) as typeof import('../src/tools/lanhu-reader.js')
+    : await import('../src/tools/lanhu-reader.js');
+  const browser = await launchDocumentBrowser(true);
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const newPage = context.newPage.bind(context);
+  t.mock.method(context, 'newPage', async () => {
+    const page = await newPage();
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      assert.equal(url.origin, 'https://axure-file.lanhuapp.com');
+      switch (url.pathname) {
+        case '/blank/data.js': return route.fulfill({ status: 200, contentType: 'text/javascript', body: '/* published page data */' });
+        case '/broken/data.js': return route.fulfill({ status: 503, body: 'unavailable' });
+        case '/blank.html':
+        case '/broken.html': {
+          const directory = url.pathname.slice(1, -5);
+          return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<html><head><title>Blank</title><script src="/' +
+            directory + '/data.js"></script></head><body><div id="base"></div></body></html>' });
+        }
+        case '/deferred.html': return route.fulfill({ contentType: 'text/html; charset=utf-8',
+          body: '<html><head><script data-src="/blank/data.js"></script></head><body><div id="base"></div></body></html>' });
+        case '/content.html': return route.fulfill({ contentType: 'text/html; charset=utf-8',
+          body: '<html><body><div id="base"><p class="ax_default">有效原型正文</p></div></body></html>' });
+        default: return route.fulfill({ status: 404 });
+      }
+    });
+    return page;
+  });
+  const source = new URL('https://axure-file.lanhuapp.com/blank.html');
+  const pages = await readLanhuPagesBatch(context, source, ['blank', 'broken', 'deferred', 'content'].map(title => ({
+    title, url: new URL('/' + title + '.html', source).href,
+  })), { delayRangeMs: [0, 0] });
+  assert.deepEqual(pages.map(page => [page.title, page.body, page.blank]), [
+    ['blank', '', true], ['broken', '', undefined], ['deferred', '', true], ['content', '有效原型正文', undefined],
+  ]);
+  assert.match(await readLanhu(context, source, '读取原型'), /已确认空白页（0 字）/);
+  await assert.rejects(readLanhu(context, new URL('/broken.html', source), '读取原型'), /页面数据加载失败/);
+});
+
 test('Lanhu cooldown survives daemon restart, shares a user slot, and keeps snapshot contents project-private', async t => {
   const { readLanhuSnapshot, retryAfter, requestsLanhuPull, clearLanhuCooldown, LanhuAuthError } = await import('../src/tools/lanhu-policy.js');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lanhu-policy-'));

@@ -47,6 +47,7 @@ export interface LanhuCatalogPage {
   playerUrl?: string;
   syncedAt?: number;
   charCount?: number;
+  blank?: true;
 }
 export interface LanhuCatalogState {
   url: string;
@@ -60,6 +61,7 @@ export interface LanhuCachedPage {
   title: string;
   url: string;
   body: string;
+  blank?: true;
   at: number;
   screenshotPath?: string;
 }
@@ -152,6 +154,10 @@ function cachedPageFile(projectDir: string, address: string, pageUrl: string): s
   return path.join(sourceCatalogDir(projectDir, address), 'pages', hash(pageUrl) + '.json');
 }
 
+function isConfirmedBlank(page: { body: string; blank?: true }): boolean {
+  return page.blank === true && page.body === '';
+}
+
 type StoredPage = Omit<LanhuCachedPage, 'screenshotPath'> & { screenshotHash?: string };
 
 function screenshotFile(pageFile: string, digest?: string): string | undefined {
@@ -162,7 +168,7 @@ function screenshotFile(pageFile: string, digest?: string): string | undefined {
 export function readLanhuCachedPage(projectDir: string, address: string, pageUrl: string): LanhuCachedPage | null {
   const file = cachedPageFile(projectDir, address, pageUrl);
   const cached = read<StoredPage>(file);
-  if (!cached) return null;
+  if (!cached || typeof cached.body !== 'string' || (!cached.body.trim() && !isConfirmedBlank(cached))) return null;
   const { screenshotHash, ...page } = cached;
   const screenshotPath = screenshotFile(file, screenshotHash);
   return screenshotPath && fs.existsSync(screenshotPath) ? { ...page, screenshotPath } : page;
@@ -175,7 +181,7 @@ function enrichCatalogPages(projectDir: string, address: string, pages: LanhuCat
       title: page.title,
       url: page.url,
       ...(page.playerUrl ? { playerUrl: page.playerUrl } : {}),
-      ...(cached?.body?.trim() ? { syncedAt: cached.at, charCount: cached.body.length } : {}),
+      ...(cached ? { syncedAt: cached.at, charCount: cached.body.length, ...(isConfirmedBlank(cached) && { blank: true }) } : {}),
     };
   });
 }
@@ -309,7 +315,7 @@ function listAllCachedPages(projectDir: string, address: string): LanhuCachedPag
   const catalog = read<LanhuCatalogState>(sourceCatalogFile(projectDir, address));
   return (catalog?.pages ?? []).flatMap(entry => {
     const page = readLanhuCachedPage(projectDir, address, entry.url);
-    return page?.body.trim() ? [page] : [];
+    return page ? [page] : [];
   });
 }
 
@@ -336,7 +342,7 @@ export function searchLanhuCachedPages(projectDir: string, address: string, ques
   let budget = 24000;
   for (const { page } of chosen) {
     const header = `## ${page.title}\n来源：${page.url}\n同步时间：${new Date(page.at).toISOString()}\n`;
-    const body = page.body.slice(0, Math.max(500, budget - header.length));
+    const body = isConfirmedBlank(page) ? '已确认空白页（0 字）' : page.body.slice(0, Math.max(500, budget - header.length));
     chunks.push(header + body);
     budget -= header.length + body.length;
     if (budget <= 500) break;
@@ -434,11 +440,17 @@ async function fetchSelectedPages(
   let marked = false;
   let failuresRecorded = false;
   const persistedUrls = new Set<string>();
+  const preservedUrls = new Set<string>();
   const persistPage = ({ screenshot, ...page }: LanhuCapturedPage) => {
-    if (!page.body.trim()) return;
+    const blank = isConfirmedBlank(page);
+    if (!page.body.trim() && !blank) return;
     const at = page.at || Date.now();
     const file = cachedPageFile(projectDir, address, page.url);
     const previous = read<StoredPage>(file);
+    if (blank && previous?.body?.trim()) {
+      preservedUrls.add(page.url);
+      return;
+    }
     const screenshotHash = screenshot && createHash('sha256').update(screenshot).digest('hex');
     const screenshotPath = screenshotFile(file, screenshotHash);
     let added = false;
@@ -496,7 +508,10 @@ async function fetchSelectedPages(
     const reason = queue?.cancelled ? '队列已手动停止' : '未提取到正文';
     const missedPages: LanhuFailedPage[] = targets
       .filter(p => !persistedUrls.has(p.url))
-      .map(p => ({ title: p.title, url: p.url, reason }));
+      .map(p => ({
+        title: p.title, url: p.url,
+        reason: !queue?.cancelled && preservedUrls.has(p.url) ? '本次原型为空白页，已保留上次有效正文和截图。' : reason,
+      }));
     if (queue) queue.failedPages = missedPages.length ? missedPages : undefined;
     recordCatalogFailures(projectDir, address, persistedUrls, missedPages);
     failuresRecorded = true;
