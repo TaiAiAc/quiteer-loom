@@ -158,6 +158,15 @@ pub async fn plugin_logs(
     Ok(call(state, project_root, "plugin_logs", args).await)
 }
 
+#[tauri::command]
+pub async fn plugin_sentry(
+    state: State<'_, ManagedDaemons>, project_root: String, action: String, input: Option<Value>,
+) -> Result<Value, Value> {
+    Ok(call(state, project_root, "plugin_sentry", json!({
+        "id": "sentry-observability", "action": action, "input": input.unwrap_or(json!({})), "caller": "desktop"
+    })).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

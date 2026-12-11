@@ -16,6 +16,8 @@ on:
       - modules/toolchain/src/tools/document-session.ts
       - modules/toolchain/src/tools/source-awareness.ts
       - modules/toolchain/test/live-sources.test.ts
+      - plugins/sentry-observability/**
+      - modules/toolchain/test/sentry-observability.test.ts
       - modules/plugins/feishu-tables/**
       - packages/protocol/**
 permissions:
@@ -37,6 +39,8 @@ jobs:
       - run: npm run build:ts
       - name: Verify IPC responses and Feishu attachment archives
         run: node --import tsx --test modules/toolchain/test/ipc-e2e.test.ts modules/plugins/feishu-tables/src/materializer.test.mjs
+      - name: Verify Sentry mock HTTP and MCP lifecycle
+        run: npx --no-install tsx --test modules/toolchain/test/sentry-observability.test.ts
       - name: Stage released v0.3.0 daemon
         shell: bash
         run: |
@@ -70,3 +74,11 @@ jobs:
         run: |
           cp -R apps/desktop/src-tauri/resources/toolchain "$RUNNER_TEMP/lanhu-toolchain"
           LOOM_TEST_PACKAGED_TOOLCHAIN="$RUNNER_TEMP/lanhu-toolchain" node --import tsx --test --test-name-pattern='Lanhu stdio' modules/toolchain/test/live-sources.test.ts
+
+      - name: Verify Sentry from the isolated plugin bundle
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/sentry-runtime/plugins"
+          cp -R apps/desktop/src-tauri/resources/toolchain "$RUNNER_TEMP/sentry-runtime/toolchain"
+          cp -R apps/desktop/src-tauri/resources/plugins/sentry-observability "$RUNNER_TEMP/sentry-runtime/plugins/"
+          LOOM_TEST_PACKAGED_TOOLCHAIN="$RUNNER_TEMP/sentry-runtime/toolchain" npx --no-install tsx --test --test-name-pattern="Sentry lifecycle" modules/toolchain/test/sentry-observability.test.ts

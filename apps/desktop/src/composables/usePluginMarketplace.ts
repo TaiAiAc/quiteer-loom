@@ -69,7 +69,8 @@ export function usePluginMarketplace(projectRoot: () => string) {
     void refresh();
   }, { immediate: true, flush: 'sync' });
 
-  return { result, plugins, workspaceTabs, busy, error, run, refresh, poll, pollHarness: () => poll(true), needsProject: computed(() => api.native && !projectRoot().trim()) };
+  const sentry = (action: string, input?: Record<string, string>) => api.sentry(projectRoot(), action, input);
+  return { sentry, result, plugins, workspaceTabs, busy, error, run, refresh, poll, pollHarness: () => poll(true), needsProject: computed(() => api.native && !projectRoot().trim()) };
 }
 
 export type PluginMarketplace = ReturnType<typeof usePluginMarketplace>;

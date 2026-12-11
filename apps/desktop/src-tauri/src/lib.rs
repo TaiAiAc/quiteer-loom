@@ -891,6 +891,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             plugin_market::plugin_list,
             plugin_market::plugin_doctor,
+            plugin_market::plugin_sentry,
             plugin_market::plugin_enable,
             plugin_market::plugin_disable,
             plugin_market::plugin_config_get,

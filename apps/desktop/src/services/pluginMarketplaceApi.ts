@@ -123,6 +123,7 @@ type CommandArgs<K extends DesktopPluginCommand> = { projectRoot: string } & Plu
 export type PluginTransport = <K extends DesktopPluginCommand>(command: K, args: CommandArgs<K>) => Promise<unknown>;
 
 const tauriCommands = {
+  plugin_sentry: (args) => invoke('plugin_sentry', args),
   plugin_list: (args) => invoke('plugin_list', args),
   plugin_status: (args) => invoke('plugin_status', args),
   plugin_doctor: (args) => invoke('plugin_doctor', args),
@@ -349,5 +350,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
     return Boolean(harness && readRuntime(harness, 'plugin_status').status !== 'disabled');
   }
 
-  return { request, native, harnessEnabled };
+  const sentry = (root: string, action: string, input?: Record<string, string>) =>
+    call(root, 'plugin_sentry', { id: 'sentry-observability', action, input });
+  return { request, native, harnessEnabled, sentry };
 }

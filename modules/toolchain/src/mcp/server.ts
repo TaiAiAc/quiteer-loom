@@ -142,7 +142,36 @@ export function createShadowMcpServer(
     version: '0.3.9',
   }, { instructions: liveSourceRule });
 
+  const sentrySettings = path.join(os.homedir(), '.config', 'quiteer-loom', 'plugin-settings',
+    workspace.paths.projectHash, 'sentry-observability.json');
+  let refreshSentry: (() => void) | undefined;
   if (isEnabled('plugins')) {
+    const callSentry = (action: string) => async (input: Record<string,string | undefined>) => {
+      const result = await client.call<{ ok: boolean }>('plugin_command',
+        { command: 'plugin_sentry', id: 'sentry-observability', action, input, caller: 'mcp' }, 310_000)
+        .catch(() => ({ ok: false, incomplete: true, code: 'PLUGIN_RUNTIME_UNAVAILABLE' }));
+      return { isError: !result.ok, content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
+    };
+    const readOnly = { readOnlyHint: true, destructiveHint: false };
+    const tools = [
+      server.tool('sentry_list_issues', 'List issues from configured Sentry projects.', {
+        status: z.enum(['unresolved','resolved','ignored']).optional(), sort: z.enum(['freq','date','user']).optional(),
+        environment: z.string().optional(), release: z.string().optional(),
+      }, readOnly, callSentry('sentry_list_issues')),
+      server.tool('sentry_get_crash_packet', 'Read the latest event as JSON and Markdown.', {
+        issueId: z.string().regex(/^\d+$/),
+      }, readOnly, callSentry('sentry_get_crash_packet')),
+      server.tool('sentry_release_regressions', 'List unresolved issues first seen in a release.', {
+        release: z.string().min(1), environment: z.string().optional(),
+      }, readOnly, callSentry('sentry_release_regressions')),
+    ];
+    refreshSentry = () => {
+      let enabled = false;
+      try { enabled = JSON.parse(readFileSync(sentrySettings, 'utf8')).enabled === true; }
+      catch { /* Missing settings, plugin disabled by default. */ }
+      for (const tool of tools) if (tool.enabled !== enabled) enabled ? tool.enable() : tool.disable();
+    };
+    refreshSentry();
     server.tool('dbhub_schema', 'Inspect database object names through the DBHub read-only Schema probe.', {
       objectType: z.enum(['schema', 'table', 'view', 'column', 'procedure', 'function', 'index']).optional(),
       pattern: z.string().max(128).optional().describe('SQL LIKE pattern for matching object names'),
@@ -369,9 +398,13 @@ export function createShadowMcpServer(
     caller = mcpCaller(caller, server.server.getClientVersion()?.name);
     connectedHealth = client.health().catch(() => undefined);
     watchFile(catalogFile, { persistent: false, interval: 500 }, refreshDescription);
+    if (refreshSentry) watchFile(sentrySettings, { persistent: false, interval: 250 }, refreshSentry);
     refreshDescription();
   };
-  server.server.onclose = () => unwatchFile(catalogFile, refreshDescription);
+  server.server.onclose = () => {
+    unwatchFile(catalogFile, refreshDescription);
+    if (refreshSentry) unwatchFile(sentrySettings, refreshSentry);
+  };
 
   // 2.7 修复完成后回填外部表格（如飞书多维表格）的状态与备注
   server.tool(

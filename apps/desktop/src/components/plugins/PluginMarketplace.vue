@@ -184,7 +184,7 @@ watch(() => result.value?.source, (source, previous) => {
         @action="(pluginId, action) => runAndNotify({ action, pluginId }, action === 'recover' ? '插件熔断已解除' : '插件已重启')" />
     </template>
 
-    <PluginDetailPage v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :plugin="detailsPlugin" :details="details"
+    <PluginDetailPage v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :sentry="marketplace.sentry" :plugin="detailsPlugin" :details="details"
       :busy="busy" :error="error" @close="closeDetails"
       @toggle="enabled => setEnabled(detailsPlugin!.id, enabled)"
       @doctor="runAndNotify({ action: 'doctor', pluginId: detailsPlugin.id }, '环境体检完成')"
