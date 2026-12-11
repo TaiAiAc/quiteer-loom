@@ -24,12 +24,22 @@ function wrapTab(event: KeyboardEvent): void {
 
 <template>
   <dialog ref="dialog" class="modal-layer" @cancel.prevent="emit('dismiss')"
-    @click.self="emit('dismiss')" @keydown.tab="wrapTab">
+    @click.self="event => { const box = dialog?.getBoundingClientRect(); if (box && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)) emit('dismiss') }"
+    @keydown.tab="wrapTab">
     <slot />
   </dialog>
 </template>
 
 <style scoped>
-.modal-layer { margin: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0; box-sizing: border-box; color: inherit; }
-.modal-layer::backdrop { background: transparent; }
+.modal-layer {
+  inline-size: min(40rem, calc(100vw - 2rem));
+  max-block-size: calc(100dvh - 2rem);
+  padding: 0;
+  border: 1px solid var(--loom-dialog-line);
+  border-radius: 12px;
+  color: var(--loom-ink);
+  background: var(--loom-panel);
+  box-shadow: 0 24px 80px #0005;
+}
+.modal-layer::backdrop { background: rgb(0 0 0 / 48%); }
 </style>

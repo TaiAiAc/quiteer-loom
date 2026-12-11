@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { SAlert, SButton, SCard, SEmpty, SInput, SList, SListItem, SSelect, STag } from '@vean/ui';
+import { SAlert, SButton, SCard, SEmpty, SInput, SSelect, STag } from '@vean/ui';
 import { operationHistory, revealHistoryExport, type OperationEntry } from '../composables/useShadowBridge';
 import type { ConfirmationRequest } from './ConfirmActionDialog.vue';
 
@@ -10,6 +10,8 @@ const search = ref(''), status = ref('all'), scope = ref('all'), page = ref(0);
 const rows = ref<OperationEntry[]>([]), total = ref(0), loading = ref(false), acting = ref(false);
 const error = ref(''), notice = ref(''), exported = ref('');
 const statusLabels: Record<string, string> = { success: '成功', failed: '失败', pending: '执行中', interrupted: '结果待核对' };
+const statusColors = { success: 'success', failed: 'destructive', pending: 'info', interrupted: 'warning' } as const;
+const timeOfDay = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const filters = computed(() => ({ project: scope.value === 'project' ? props.projectRoot : '', status: status.value === 'all' ? '' : status.value, search: search.value.trim() }));
 let generation = 0;
 async function load(targetPage = page.value) {
@@ -68,8 +70,8 @@ function exportRows() {
 </script>
 
 <template>
-  <section class="page-content">
-    <SCard :scrollable="false" :ui="{ content: 'section-stack' }">
+  <section class="page-content loom-history">
+    <SCard split title="操作记录" title-as="h1" :scrollable="false" :ui="{ content: 'section-stack' }">
       <div class="inline-group history-filters" role="group" aria-label="操作记录筛选">
         <SInput v-model="search" class="history-search" size="sm" placeholder="搜索操作、对象或编号"
           :control-props="{ 'aria-label': '搜索操作记录' }" clearable />
@@ -90,14 +92,19 @@ function exportRows() {
       </div>
       <p v-if="loading" role="status">正在读取操作记录…</p>
       <SEmpty v-else-if="!rows.length && !error" description="没有符合条件的操作记录" size="sm" />
-      <SList v-if="rows.length" size="sm">
-        <SListItem v-for="row in rows" :key="row.id">
+      <ol v-if="rows.length" class="history-timeline">
+        <li v-for="row in rows" :key="row.id">
           <div class="record-row">
             <div class="section-stack history-details">
-              <div class="inline-group"><strong>{{ row.action }}</strong><STag size="sm">{{ statusLabels[row.status] || row.status }}</STag></div>
+              <h2><time :datetime="new Date(row.at).toISOString()" :title="new Date(row.at).toLocaleString()">{{ timeOfDay.format(row.at) }}</time> · {{ row.action }}</h2>
+              <div class="inline-group">
+                <STag size="sm" variant="soft" :color="statusColors[row.status as keyof typeof statusColors] || 'accent'">
+                  <span class="history-status-dot" />{{ statusLabels[row.status] || row.status }}
+                </STag>
+                <span class="muted">{{ row.caller === 'desktop' ? '桌面端' : row.caller }} · {{ row.project || '本机' }}</span>
+              </div>
               <span v-if="row.target">{{ row.target }}</span>
               <small v-if="row.restoreUncertain">恢复请求已发出，请到飞书原表核对结果。</small>
-              <small class="muted">{{ new Date(row.at).toLocaleString() }} · {{ row.caller === 'desktop' ? '桌面端' : row.caller }} · {{ row.project || '本机' }}</small>
               <small class="muted">编号 {{ row.id }}<template v-if="row.parent"> · 来源 {{ row.parent }}</template></small>
             </div>
             <div class="inline-group">
@@ -105,8 +112,8 @@ function exportRows() {
               <SButton size="sm" variant="pure" :disabled="acting || row.status === 'pending'" @click="remove(row)">清理记录</SButton>
             </div>
           </div>
-        </SListItem>
-      </SList>
+        </li>
+      </ol>
       <div v-if="total" class="inline-group">
         <SButton size="sm" variant="pure" :disabled="page === 0 || loading" @click="load(page - 1)">上一页</SButton>
         <span>{{ page + 1 }} / {{ Math.ceil(total / 30) }} · 共 {{ total }} 条</span>

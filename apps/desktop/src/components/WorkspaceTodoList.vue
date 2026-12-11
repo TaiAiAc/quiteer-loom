@@ -27,8 +27,14 @@ const columns: TableColumn<WorkspaceTodoItem>[] = [
   { accessorKey: 'title', header: '待办' },
   { accessorKey: 'priority', header: '优先级' },
   { accessorKey: 'status', header: '状态' },
+  { accessorKey: 'createdAt', header: '创建时间' },
   { accessorKey: 'id', header: '操作', align: 'end' },
 ];
+const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' });
+function formatCreated(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : dates.format(date);
+}
 </script>
 
 <template>
@@ -45,6 +51,7 @@ const columns: TableColumn<WorkspaceTodoItem>[] = [
       <div class="inline-group">
         <STag :color="priority[todo.priority].color" variant="soft" size="sm">{{ priority[todo.priority].label }}</STag>
         <STag :color="status[todo.status].color" variant="soft" size="sm">{{ status[todo.status].label }}</STag>
+        <time class="muted" :datetime="todo.createdAt">{{ formatCreated(todo.createdAt) }}</time>
       </div>
       <WorkspaceTodoDetails :todo="todo" @preview="emit('preview', $event)" />
       <template #footer>
@@ -76,6 +83,7 @@ const columns: TableColumn<WorkspaceTodoItem>[] = [
     <template #status="{ row: todo }">
       <STag :color="status[todo.status].color" variant="soft" size="sm">{{ status[todo.status].label }}</STag>
     </template>
+    <template #createdAt="{ row: todo }"><time :datetime="todo.createdAt">{{ formatCreated(todo.createdAt) }}</time></template>
     <template #id="{ row: todo }">
       <div class="todo-actions">
         <SButton variant="pure" size="sm" @click="emit('edit', todo)">编辑</SButton>
@@ -125,5 +133,8 @@ const columns: TableColumn<WorkspaceTodoItem>[] = [
 :deep(.todo-table th:nth-child(1)) { inline-size: 3.5rem; }
 :deep(.todo-table th:nth-child(3)),
 :deep(.todo-table th:nth-child(4)) { inline-size: 5.25rem; }
-:deep(.todo-table th:nth-child(5)) { inline-size: 7rem; }
+:deep(.todo-table th:nth-child(5)), :deep(.todo-table th:nth-child(6)) { inline-size: 7rem; }
+:deep(.todo-table th) { background: var(--loom-inset); color: var(--loom-detail); }
+:deep(.todo-table td) { vertical-align: top; }
+:deep(.todo-table) { min-inline-size: 35rem; }
 </style>

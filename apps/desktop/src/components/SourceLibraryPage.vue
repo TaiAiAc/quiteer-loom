@@ -7,21 +7,22 @@ import type { ConfirmationRequest } from './ConfirmActionDialog.vue';
 import type { SourcePage } from '../modules/source-pages';
 import { openWorkspaceSourceLink, type RegisteredWorkspace, type WorkspaceSourceItem, type WorkspaceSourceKind } from '../composables/useShadowBridge';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   page: SourcePage;
   workspace?: RegisteredWorkspace;
   ready: boolean;
   error: string;
   saveSource: (workspace: RegisteredWorkspace, item: WorkspaceSourceItem, previousAlias?: string) => Promise<void>;
   deleteSource: (workspace: RegisteredWorkspace, alias: string) => Promise<void>;
-}>();
+  showSources?: boolean;
+}>(), { showSources: true });
 const emit = defineEmits<{
   requestConfirm: [request: ConfirmationRequest];
   notify: [message: string];
   archived: [];
 }>();
-const recordEditor = ref<{ source: WorkspaceSourceItem; root: string } | null>(null);
-const documentInspector = ref<WorkspaceSourceItem | null>(null);
+const selectedAlias = ref('');
+const inspectorAlias = ref('');
 const sourceKindOptions = computed(() => props.page.kinds.map(value => ({ value, label: sourceKindLabel(value) })));
 const sourceFormOpen = ref(false);
 const sourceSaving = ref(false);
@@ -43,6 +44,10 @@ const sourceDraft = ref<WorkspaceSourceItem>({
 
 const filteredWorkspaceSources = computed(() =>
   props.workspace?.sources.filter(source => props.page.kinds.includes(source.kind)) ?? []);
+const isLanhu = computed(() => props.page.id === 'sources-lanhu');
+const isFeishu = computed(() => props.page.id === 'sources-feishu');
+const selectedSource = computed(() => filteredWorkspaceSources.value.find(source => source.alias === selectedAlias.value));
+const documentInspector = computed(() => filteredWorkspaceSources.value.find(source => source.alias === inspectorAlias.value));
 function sourceKindLabel(kind: WorkspaceSourceKind): string {
   if (kind === 'api-doc') return '接口文档';
   if (kind === 'scenario') return '自定义场景';
@@ -150,18 +155,30 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
 <template>
   <section class="page-content">
     <slot />
-    <FeishuRecordsDialog v-if="recordEditor" :key="recordEditor.root + recordEditor.source.url"
-      :source="recordEditor.source" :project-root="recordEditor.root" @close="recordEditor = null"
+    <div v-if="showSources && (isLanhu || isFeishu)" class="loom-workspace-heading">
+      <h1 v-if="isLanhu">蓝湖原型</h1>
+      <SSelect v-if="filteredWorkspaceSources.length" size="sm" :model-value="selectedSource?.alias"
+        :items="filteredWorkspaceSources.map(source => ({ label: source.label, value: source.alias }))"
+        :placeholder="isLanhu ? '选择原型目录' : '选择飞书表格或文档'"
+        :trigger-props="{ 'aria-label': isLanhu ? '选择原型目录' : '选择飞书来源' }"
+        @update:model-value="value => selectedAlias = String(value || '')" />
+      <SButton v-if="ready && workspace" class="loom-primary-action" size="sm" @click="openNewSourceForm">+ 添加链接</SButton>
+    </div>
+    <FeishuRecordsDialog v-if="showSources && isFeishu && selectedSource && workspace" :key="selectedSource.url"
+      :source="selectedSource" :project-root="workspace.path" @close="selectedAlias = ''"
       @request-confirm="emit('requestConfirm', $event)" @archived="emit('archived')" />
+    <DocumentSourceDialog v-if="isLanhu && selectedSource && workspace" :key="workspace.path + selectedSource.alias + selectedSource.url"
+      inline :project-root="workspace.path" :source="selectedSource" @close="selectedAlias = ''"
+      @request-confirm="emit('requestConfirm', $event)" />
 
-    <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }">
+    <SCard v-if="showSources" class="loom-source-list" :scrollable="false" :header-props="{ class: 'panel-heading' }">
       <template #header>
         <div>
           <h2 class="panel-title">已登记链接 ({{ filteredWorkspaceSources.length }})</h2>
           <div v-if="workspace" class="muted">{{ workspace.name }} · {{ workspace.path }}</div>
         </div>
         <SButton
-          v-if="ready && workspace"
+          v-if="ready && workspace && !isLanhu && !isFeishu"
           color="primary"
           size="sm"
           @click="openNewSourceForm"
@@ -194,9 +211,9 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
           <template #url="{ row: src }">
             <div class="source-actions">
               <SButton v-if="src.kind === 'api-doc' || src.kind === 'scenario' || src.kind === 'lanhu'" size="sm" variant="outline"
-                @click="documentInspector = src">试读 / 登录</SButton>
+                @click="src.kind === 'lanhu' ? selectedAlias = src.alias : inspectorAlias = src.alias">试读 / 登录</SButton>
               <SButton v-if="src.kind === 'feishu-table' && workspace" variant="outline" size="sm"
-                @click="recordEditor = { source: src, root: workspace.path }">查看 / 管理</SButton>
+                @click="selectedAlias = src.alias">查看 / 管理</SButton>
               <SButtonIcon :icon="externalLinkIcon" variant="outline" size="sm"
                 :aria-label="`打开来源「${src.label}」`" title="在浏览器中打开" @click="handleOpenSource(src)" />
               <SButton variant="pure" size="sm" @click="openEditSourceForm(src)">编辑</SButton>
@@ -209,7 +226,7 @@ const sourceColumns: TableColumn<WorkspaceSourceItem>[] = [
 
     <DocumentSourceDialog v-if="documentInspector && workspace" :key="workspace.path + documentInspector.alias"
       :project-root="workspace.path" :source="documentInspector"
-      @close="documentInspector = null"
+      @close="inspectorAlias = ''"
       @request-confirm="emit('requestConfirm', $event)" />
 
     <SDialog :open="sourceFormOpen" class="source-popup" :ui="{ content: 'field-focus-gutter' }"

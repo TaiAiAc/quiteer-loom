@@ -5,7 +5,7 @@ import type { WorkspacePage } from './services/pluginMarketplaceApi';
 import SourceLibraryPage from './components/SourceLibraryPage.vue';
 import { sourcePages } from './modules/source-pages';
 import { SAlert, SIcon, SPopover, SButton, SCard, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import {
   createSafetySnapshot,
   detectInstalledAgents,
@@ -86,6 +86,8 @@ import DesktopThemeControls from './components/DesktopThemeControls.vue';
 import DesktopUpdater from './components/DesktopUpdater.vue';
 import DesktopPageHeader from './components/DesktopPageHeader.vue';
 import DesktopShell from './components/DesktopShell.vue';
+import DesktopSettings from './components/DesktopSettings.vue';
+import type { PaletteCommand } from './components/CommandPalette.vue';
 import DesktopMetrics from './components/DesktopMetrics.vue';
 import DesktopDiagnostics from './components/DesktopDiagnostics.vue';
 import { pluginIcon } from './components/plugins/pluginIcons';
@@ -109,6 +111,9 @@ if (rawSavedProject === '/path/to/your-vue-desktop-app') {
 }
 const projectRoot = ref(urlParams.get('project') || sanitizedSavedProject);
 const notificationsEnabled = ref(localStorage.getItem('quiteer_notify') !== '0');
+const shortcutsEnabled = ref(true);
+const feishuView = ref('tables');
+const aiView = ref('clients');
 
 const health = ref<DaemonHealthResult | null>(null);
 const folderHealthMap = ref<Record<string, DaemonHealthResult | null>>({});
@@ -329,6 +334,15 @@ function findInstalledSkill(id: string, flag?: string): InstalledSkillInfo | und
 const currentAgentGuide = computed(
   () => agentGuides.value.find((g) => g.id === activeAgent.value) ?? agentGuides.value[0],
 );
+const clientGuides = computed(() => (['codex', 'claude-code', 'cursor', 'antigravity'] as const)
+  .flatMap(id => agentGuides.value.filter(guide => guide.id === id)));
+
+async function showClientConfig(id: AgentAdapterId) {
+  activeAgent.value = id;
+  aiView.value = 'mcp';
+  await nextTick();
+  document.getElementById('client-configuration')?.focus();
+}
 
 function toggleNotifications(): void {
   notificationsEnabled.value = !notificationsEnabled.value;
@@ -710,6 +724,7 @@ async function handleWriteConfig(targetPath: string, content: string): Promise<v
 // 工作区人类待办队列（独立 Tiptap 富文本弹窗 + 剪贴板贴图 + 草稿自动保存）
 const todos = ref<WorkspaceTodoItem[]>([]);
 const todoFilter = ref<'all' | 'pending' | 'in-progress' | 'done'>('all');
+const todoPriority = ref<'all' | 'high' | 'normal'>('all');
 const todoSearch = ref('');
 const todoViewKey = 'quiteer-loom:todo-view';
 const todoView = ref<TodoViewMode>(localStorage.getItem(todoViewKey) === 'grid' ? 'grid' : 'table');
@@ -729,7 +744,7 @@ const filteredTodos = computed(() => {
       t.title.toLowerCase().includes(q) ||
       (t.note ?? '').toLowerCase().includes(q) ||
       t.id.toLowerCase().includes(q);
-    return okSt && okQ;
+    return okSt && okQ && (todoPriority.value === 'all' || t.priority === todoPriority.value);
   });
 });
 
@@ -1160,8 +1175,10 @@ const pageDetails: Record<string, { title: string; description: string }> = {
   'skills-hub': { title: '精选 Skills', description: '管理技能安装范围与上下文占用' },
   'git-safety': { title: 'Git 安全', description: '管理当前仓库的安全快照与工作树' },
   setup: { title: '接入 AI 工具', description: '选择集成能力，写入时会备份原配置' },
+  settings: { title: '设置', description: '外观、通知与本机存储' },
 };
 const settingsPages = [
+  { id: 'settings', label: '通用设置' },
   { id: 'workspaces', label: '工作区' },
   { id: 'git-safety', label: 'Git 安全' },
   { id: 'skills-hub', label: 'Skills' },
@@ -1184,7 +1201,7 @@ const navigation = computed(() => [
     id: page.id, label: page.id === 'sources-feishu' ? '飞书表格' : '蓝湖原型',
   })),
   { id: 'setup', label: 'AI 接入' },
-  { id: 'workspaces', label: '设置' },
+  { id: 'settings', label: '设置' },
 ]);
 const destinations = computed(() => navigation.value.filter(item => item.id !== 'workspaces').concat(
   visibleSourcePages.value.filter(page => page.id === 'sources-lanhu' && !navigation.value.some(tab => tab.id === page.id)),
@@ -1199,6 +1216,45 @@ const currentWorktree = computed(() => worktrees.value.find(tree => normalizeWor
 const runtimeSnapshot = computed(() => marketplace.result.value?.source === 'ipc' ? marketplace.result.value.snapshot : undefined);
 const syncedTools = computed(() => autoHarness.report.value?.enabled && !autoHarness.report.value.errors.length ? autoHarness.report.value.agents : []);
 const daemonLatency = ref<number | null>(null);
+
+const paletteCommands = computed<PaletteCommand[]>(() => {
+  const available: PaletteCommand[] = [];
+  if (health.value && !scanning.value && !loading.value) {
+    available.push({ id: 'diagnose', group: '快捷操作', label: '执行增量诊断', icon: 'lucide:terminal', keywords: 'lint' });
+  }
+  if (projectRoot.value) {
+    available.push({ id: 'snapshot', group: '快捷操作', label: '创建 Git 安全快照', icon: 'lucide:git-branch' });
+    available.push({ id: 'new-todo', group: '快捷操作', label: '新建工作区待办', icon: 'lucide:plus' });
+  }
+  if (runtimeSnapshot.value && !marketplace.busy.value) {
+    available.push({ id: 'doctor', group: '快捷操作', label: '一键体检全部插件', icon: 'lucide:shield-check' });
+    for (const plugin of marketplace.plugins.value) {
+      available.push({
+        id: 'plugin:' + plugin.id, group: '切换插件开关', label: (plugin.enabled ? '停用 ' : '启用 ') + plugin.name,
+        icon: plugin.icon, keywords: plugin.id,
+      });
+    }
+  }
+  return available;
+});
+
+async function executePaletteCommand(id: string) {
+  switch (id) {
+    case 'diagnose': switchTab('toolchain'); return runLintNow();
+    case 'snapshot': return handleCreateSnapshot();
+    case 'new-todo': switchTab('todos'); openCreateTodoModal(); return;
+    case 'doctor': {
+      const result = await marketplace.run({ action: 'doctor' });
+      showToast(result?.warning || marketplace.error.value || (result ? '插件体检已完成' : '插件正在处理其他操作'));
+      return;
+    }
+  }
+  const plugin = marketplace.plugins.value.find(item => id === 'plugin:' + item.id);
+  if (!plugin || !runtimeSnapshot.value) return;
+  const enabled = !plugin.enabled;
+  const result = await marketplace.run({ action: 'set-enabled', pluginId: plugin.id, enabled });
+  showToast(result?.warning || marketplace.error.value || (result ? (enabled ? '插件已启用' : '插件已停用') : '插件正在处理其他操作'));
+}
 
 function switchTab(id: string): void {
   if (id !== 'overview' && !Object.hasOwn(pageDetails, id)) return;
@@ -1239,6 +1295,8 @@ remember('activeAgent', activeAgent, id => agentGuides.value.some(guide => guide
 remember('selectedWorkspace', selectedWorkspacePath);
 remember('todoView', todoView, value => ['table','grid'].includes(value));
 remember('todoFilter', todoFilter);
+remember('shortcutsEnabled', shortcutsEnabled, value => typeof value === 'boolean');
+remember('aiView', aiView, value => ['clients', 'skills', 'mcp'].includes(value));
 remember('skillGlobal', skillGlobalScope);
 remember('portFilter', portFilterMode);
 remember('integrationToggles', integrationToggles, value => value && typeof value === 'object');
@@ -1414,7 +1472,8 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
 
 <template>
   <SConfigProvider :key="themeRevision" persist-theme :toast="{ position: 'bottom-right' }">
-  <DesktopShell :tabs="navigation" :active="activeNav" :destinations="destinations" :version="desktopVersion" @navigate="switchTab">
+  <DesktopShell :tabs="navigation" :active="activeNav" :destinations="destinations" :version="desktopVersion"
+    :shortcuts-enabled="shortcutsEnabled" :commands="paletteCommands" @navigate="switchTab" @execute="executePaletteCommand">
     <template #workspace>
       <SSelect v-if="workspaces.length" :key="activeWorkspace?.name" :model-value="activeWorkspace?.path ?? ''"
         :items="workspaceSelectItems" size="sm" placeholder="选择工作区" :trigger-props="{ 'aria-label': '选择工作区' }"
@@ -1464,7 +1523,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
       <SButton v-for="item in secondaryNavigation" :key="item.id" size="sm" variant="ghost"
         :aria-current="activeTab === item.id ? 'page' : undefined" @click="switchTab(item.id)">{{ item.label }}</SButton>
     </div>
-    <div v-if="sourcePage || ['cockpit', 'workspaces', 'todos', 'skills-hub', 'git-safety', 'setup', 'history'].includes(activeTab)" class="loom-legacy-heading">
+    <div v-if="(sourcePage && !marketplacePages.has(sourcePage.id)) || ['cockpit', 'workspaces', 'skills-hub', 'git-safety'].includes(activeTab)" class="loom-legacy-heading">
       <DesktopPageHeader :title="pageDetails[activeTab].title" :description="pageDetails[activeTab].description" />
     </div>
       <SAlert v-if="registryError" title="工作区读取失败" :description="registryError" color="warning" role="alert">
@@ -1495,6 +1554,11 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         @stop="requestConfirm({ title: '停止守护进程？', message: '将停止当前项目或工作区的后台守护进程。', confirmLabel: '停止', danger: true, onConfirm: stopCurrentDaemon })"
       />
 
+      <DesktopSettings v-else-if="activeTab === 'settings'" :project-root="projectRoot" :version="desktopVersion"
+        :notifications-enabled="notificationsEnabled" :shortcuts-enabled="shortcutsEnabled" :native="isTauriRuntime()"
+        :cache-bytes="runtimeSnapshot?.kpis?.cacheBytes" @notifications="toggleNotifications"
+        @shortcuts="shortcutsEnabled = $event" @workspaces="switchTab('workspaces')" @update="desktopUpdater?.show()"
+        @copy="(value, label) => copyText('settings-path', value, label)" />
       <section v-else-if="activeTab === 'workspaces'" class="page-content">
         <div class="split-workbench">
           <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }">
@@ -1614,38 +1678,45 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         </div>
       </section>
 
-      <section v-else-if="activeTab === 'todos'" class="page-content">
-        <SCard :scrollable="false" :header-props="{ class: 'panel-heading' }">
-          <template #header>
+      <section v-else-if="activeTab === 'todos'" class="page-content loom-todos">
+          <header class="loom-workspace-heading">
             <div class="inline-group">
-              <SButton color="primary" size="sm" @click="openCreateTodoModal">+ 新增待办</SButton>
-              <SButton v-if="hasTodoDraft" color="primary" variant="soft" size="sm" @click="openCreateTodoModal">继续草稿</SButton>
+              <h1>待办队列</h1><STag size="sm" variant="soft">{{ todos.length }} 项</STag>
               <SSegment v-model="todoFilter" size="sm" :list-props="{ 'aria-label': '筛选待办状态' }"
                 :items="[{ value: 'all', label: '全部' }, { value: 'pending', label: '待处理' }, { value: 'in-progress', label: '进行中' }, { value: 'done', label: '已完成' }]" />
             </div>
             <div class="inline-group">
-              <SInput v-model="todoSearch" size="sm" class="search-field" placeholder="搜索待办..." clearable />
+              <SInput v-model="todoSearch" size="sm" class="search-field" placeholder="搜索待办…" :control-props="{ 'aria-label': '搜索待办' }" clearable />
+              <SSelect v-model="todoPriority" size="sm" :trigger-props="{ 'aria-label': '筛选优先级' }"
+                :items="[{ value: 'all', label: '所有优先级' }, { value: 'high', label: 'P1 高优' }, { value: 'normal', label: 'P2 普通' }]" />
               <SSegment v-model="todoView" size="sm" :list-props="{ 'aria-label': '待办视图' }"
-                :items="[{ value: 'grid', label: '网格' }, { value: 'table', label: '表格' }]" />
+                :items="[{ value: 'grid', label: '卡片' }, { value: 'table', label: '表格' }]" />
+              <SButton v-if="hasTodoDraft" variant="outline" size="sm" @click="openCreateTodoModal">继续草稿</SButton>
+              <SButton class="loom-primary-action" size="sm" @click="openCreateTodoModal">+ 新建待办</SButton>
             </div>
-          </template>
+          </header>
 
           <p v-if="todoReadError" role="alert">{{ todoReadError }}</p>
-          <WorkspaceTodoList v-else :todos="filteredTodos" :mode="todoView" :is-filtered="todoFilter !== 'all' || Boolean(todoSearch.trim())"
+          <WorkspaceTodoList v-else :todos="filteredTodos" :mode="todoView" :is-filtered="todoFilter !== 'all' || todoPriority !== 'all' || Boolean(todoSearch.trim())"
             @toggle="handleToggleTodoStatus" @edit="openEditTodoModal" @remove="handleDeleteTodo" @preview="lightboxSrc = $event" />
-        </SCard>
 
       </section>
 
       <SourceLibraryPage v-else-if="sourcePage" :key="sourcePage.id + ':' + (activeWorkspace?.path ?? '')"
         :page="sourcePage" :workspace="activeWorkspace" :ready="registryReady" :error="registryError" :save-source="storeSource" :delete-source="deleteSource"
+        :show-sources="sourcePage.id !== 'sources-feishu' || feishuView === 'tables'"
         @notify="showToast" @request-confirm="requestConfirm">
+        <div v-if="sourcePage.id === 'sources-feishu'" class="loom-workspace-heading">
+          <h1>飞书表格与任务</h1>
+          <SSegment v-model="feishuView" size="sm" :list-props="{ 'aria-label': '飞书工作区' }"
+            :items="[{ value: 'tables', label: '多维表格' }, { value: 'tasks', label: '飞书任务 v2' }]" />
+        </div>
         <FeishuConnection v-if="sourcePage.id === 'sources-feishu'" :session="feishuSession" :progress="feishuProgress" :action="feishuAction"
           :error="feishuError || feishuSession.error || ''" @bind="handleStartFeishuQr" @logout="handleLogoutFeishu"
           @install="handleInstallFeishuCli" @uninstall="handleUninstallFeishuCli" @check="runFeishuAction('check')"
           @open="url => openWorkspaceSourceLink(url).catch(err => showToast(String(err)))"
           @copy="url => copyText('feishu-grant', url, '授权链接')" />
-        <FeishuTasksCard v-if="sourcePage.id === 'sources-feishu'" :session="feishuSession" />
+        <FeishuTasksCard v-if="sourcePage.id === 'sources-feishu' && feishuView === 'tasks'" :session="feishuSession" />
       </SourceLibraryPage>
 
       <PluginMarketplace v-else-if="['plugins-hub', 'runtime'].includes(activeTab)" :key="projectRoot + ':' + activeTab" :marketplace="marketplace" :runtime="activeTab === 'runtime'"
@@ -1862,7 +1933,42 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         </STabs>
       </section>
 
-      <section v-else-if="activeTab === 'setup'" class="page-content">
+      <section v-else-if="activeTab === 'setup'" class="page-content loom-ai">
+        <header class="loom-workspace-heading loom-ai-heading">
+          <div class="inline-group"><h1>AI 接入与 Skills</h1><STag size="sm" variant="soft">{{ desktopVersion }}</STag></div>
+          <SSegment v-model="aiView" size="sm" :list-props="{ 'aria-label': 'AI 接入视图' }"
+            :items="[{ value: 'clients', label: 'AI 客户端 (4)' }, { value: 'skills', label: 'Skills' }, { value: 'mcp', label: 'MCP 端点' }]" />
+          <SButton v-if="isTauriRuntime()" class="loom-primary-action" size="sm"
+            :disabled="autoHarness.busy.value || !autoHarness.report.value?.enabled" @click="autoHarness.run('sync')">
+            <SIcon :icon="pluginIcon('lucide:refresh-cw')" />一键同步全部
+          </SButton>
+        </header>
+        <div v-if="aiView === 'clients'" class="loom-client-grid">
+          <SCard v-for="guide in clientGuides" :key="guide.id" :scrollable="false" :content-props="{ class: 'loom-client-card' }">
+            <div class="loom-client-heading">
+              <span class="loom-client-icon"><SIcon :icon="pluginIcon(guide.id === 'codex' ? 'lucide:terminal' : guide.id === 'claude-code' ? 'lucide:sparkles' : guide.id === 'cursor' ? 'lucide:code-xml' : 'lucide:network')" /></span>
+              <div><h2>{{ guide.id === 'codex' ? 'Codex CLI' : guide.name }}</h2><small>{{ guide.tag }}</small></div>
+              <STag :color="installedAgents[guide.id] ? 'success' : 'accent'" variant="soft" size="sm">
+                {{ installedAgents[guide.id] ? '已检测到' : '未检测到' }}
+              </STag>
+            </div>
+            <SClipboard v-if="guide.blocks.find(block => block.format === 'JSON' || block.format === 'TOML')"
+              class="loom-client-path" size="sm" variant="outline"
+              :value="guide.blocks.find(block => block.format === 'JSON' || block.format === 'TOML')!.targetPath"
+              :copy-text="guide.blocks.find(block => block.format === 'JSON' || block.format === 'TOML')!.targetPath"
+              copied-text="已复制路径" />
+            <p class="muted">{{ guide.tipTitle }}</p>
+            <SButton size="sm" variant="outline" @click="showClientConfig(guide.id)">查看配置</SButton>
+          </SCard>
+        </div>
+        <SCard v-if="aiView !== 'mcp'" title="本地 Skills 清单" title-as="h2" :description="'已检测到 ' + installedSkills.length + ' 项'"
+          split :scrollable="false" :content-props="{ class: 'loom-skills-list' }">
+          <SEmpty v-if="!installedSkills.length" size="sm" description="当前没有检测到已安装的 Skills" />
+          <div v-for="skill in installedSkills" :key="skill.name" class="loom-settings-row">
+            <code>{{ skill.name }}</code><span class="muted">常驻 {{ skill.alwaysOnTokens }} · 按需 {{ skill.triggerTokens }} tokens</span>
+          </div>
+          <template #footer><SButton variant="outline" size="sm" @click="switchTab('skills-hub')">管理本地 Skills</SButton></template>
+        </SCard>
         <SCard v-if="isTauriRuntime()" :scrollable="false">
           <div class="panel-heading">
             <SLabel for="auto-harness">启动时自动接入 Harness</SLabel>
@@ -1873,6 +1979,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
           <p class="muted" role="status" style="white-space: pre-line">{{ autoHarness.details.value }}</p>
           <SButton size="sm" variant="pure" :disabled="autoHarness.busy.value" @click="autoHarness.run('sync')">重新检测</SButton>
         </SCard>
+        <div v-if="aiView === 'mcp'" id="client-configuration" tabindex="-1" class="section-stack">
         <SSegment v-model="activeAgent" size="md" :list-props="{ 'aria-label': '选择 AI 工具' }"
           :items="agentGuides.map(guide => ({ value: guide.id, label: guide.name + (installedAgents[guide.id] ? ' · 已安装' : '') }))" />
 
@@ -1990,6 +2097,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
             </SScrollArea>
           </div>
         </SCard>
+        </div>
       </section>
 
       <section v-else class="page-content">
@@ -2019,7 +2127,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         <SDialog
           :open="Boolean(lightboxSrc)"
           title="预览截图"
-          class="image-popup"
+          class="image-popup loom-dialog"
           @update:open="(open) => { if (!open) lightboxSrc = null }"
         >
           <img v-if="lightboxSrc" :src="lightboxSrc" class="preview-image" alt="待办附件截图" />

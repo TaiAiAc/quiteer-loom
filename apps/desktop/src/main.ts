@@ -5,6 +5,7 @@ import { dbGetAllSettings, dbSetSetting } from './composables/useShadowBridge';
 import { defaultDesktopTheme, migrateDesktopTheme, storedDesktopTheme, themeKey } from './desktop-theme';
 import '../../shared/loom-theme.css';
 import './style.css';
+import './workspaces.css';
 
 document.documentElement.dataset.loomDesktop = '';
 

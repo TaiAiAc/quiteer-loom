@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import {
   SAlert,
   SButton,
   SCheckbox,
+  SClipboard,
   SDialog,
   SInput,
   SSegment,
-  SSplitterGroup,
-  SSplitterPanel,
-  SSplitterResizeHandle,
   STag,
   STree,
   STreeItem,
@@ -26,7 +24,7 @@ import {
 } from '../composables/useShadowBridge';
 import DesktopPaneEmpty from './DesktopPaneEmpty.vue';
 
-const props = defineProps<{ projectRoot: string; source: WorkspaceSourceItem }>();
+const props = defineProps<{ projectRoot: string; source: WorkspaceSourceItem; inline?: boolean }>();
 const emit = defineEmits<{
   close: [];
   requestConfirm: [value: { title: string; message: string; danger: boolean; confirmLabel: string; onConfirm: () => Promise<void> }];
@@ -43,10 +41,11 @@ const queue = ref<LanhuQueueState | null>(null);
 const selectedUrls = ref<string[]>([]);
 const expandedKeys = ref<string[]>([]);
 const treeFilter = ref('');
-const selectedFilter = ref('');
-const syncedFilter = ref('');
-const activeStep = ref<'select' | 'preview'>('select');
+const treeScope = ref<'all' | 'selected' | 'synced'>('all');
 const activePreviewUrl = ref('');
+const screenshotPath = ref('');
+const previewPending = ref(false);
+let previewRevision = 0;
 const previewSearch = ref('');
 const nextPullAt = ref(0);
 const serviceNextPullAt = ref(0);
@@ -154,25 +153,10 @@ function collectFolderKeys(nodes: LanhuTreeNode[]): string[] {
   return allFolders;
 }
 
-function useExpandedFolders(items: Readonly<Ref<LanhuTreeNode[]>>, filter: Readonly<Ref<string>>) {
-  const collapsedKeys = ref(new Set<string>());
-  const folderKeys = computed(() => collectFolderKeys(items.value));
-  return computed<string[]>({
-    get: () => filter.value.trim()
-      ? folderKeys.value
-      : folderKeys.value.filter(key => !collapsedKeys.value.has(key)),
-    set: value => {
-      if (filter.value.trim()) return;
-      const expanded = new Set(value);
-      for (const key of folderKeys.value) {
-        if (expanded.has(key)) collapsedKeys.value.delete(key);
-        else collapsedKeys.value.add(key);
-      }
-    },
-  });
-}
-
-const treeItems = computed<LanhuTreeNode[]>(() => buildLanhuTree(catalog.value?.pages ?? [], treeFilter.value));
+const treeItems = computed<LanhuTreeNode[]>(() => buildLanhuTree(
+  (catalog.value?.pages ?? []).filter(page => treeScope.value === 'all'
+    || (treeScope.value === 'selected' ? selectedUrlSet.value.has(page.url) : Boolean(page.syncedAt))), treeFilter.value,
+));
 
 const effectiveExpandedKeys = computed<string[]>({
   get: () => (treeFilter.value.trim() ? collectFolderKeys(treeItems.value) : expandedKeys.value),
@@ -195,9 +179,6 @@ const selectedPages = computed<LanhuCatalogPage[]>(() =>
 );
 
 const selectionCooldown = computed(() => selectedPages.value.some(page => page.syncedAt === undefined) ? remaining.value : 0);
-const selectedTreeItems = computed(() => buildLanhuTree(selectedPages.value, selectedFilter.value));
-const selectedExpandedKeys = useExpandedFolders(selectedTreeItems, selectedFilter);
-
 const selectedUrlSet = computed(() => new Set(selectedUrls.value));
 
 function isNodeChecked(node: LanhuTreeNode): boolean {
@@ -218,43 +199,16 @@ function toggleNodeSelection(node: LanhuTreeNode) {
   }
 }
 
-function toggleFolderKey(target: typeof expandedKeys, filterRef: typeof treeFilter, folderKey: string) {
-  if (filterRef.value.trim()) return;
-  target.value = target.value.includes(folderKey)
-    ? target.value.filter(key => key !== folderKey)
-    : [...target.value, folderKey];
-}
-
 function toggleNodeExpanded(folderKey: string) {
-  toggleFolderKey(expandedKeys, treeFilter, folderKey);
-}
-
-function togglePreviewNodeExpanded(folderKey: string) {
-  toggleFolderKey(effectivePreviewExpandedKeys, syncedFilter, folderKey);
+  if (treeFilter.value.trim()) return;
+  expandedKeys.value = expandedKeys.value.includes(folderKey)
+    ? expandedKeys.value.filter(key => key !== folderKey)
+    : [...expandedKeys.value, folderKey];
 }
 
 const syncedTotal = computed(() => (catalog.value?.pages ?? []).filter(p => Boolean(p.syncedAt)).length);
 
-const syncedPages = computed(() =>
-  (catalog.value?.pages ?? [])
-    .filter(p => Boolean(p.syncedAt))
-    .map(p => {
-      const parts = p.title.split(' / ').map(s => s.trim()).filter(Boolean);
-      return {
-        ...p,
-        name: parts.length > 1 ? parts[parts.length - 1] : p.title,
-        folderPath: parts.length > 1 ? parts.slice(0, -1).join(' / ') : '',
-      };
-    }),
-);
-
-const syncedTreeItems = computed<LanhuTreeNode[]>(() => buildLanhuTree(syncedPages.value, syncedFilter.value));
-
-const effectivePreviewExpandedKeys = useExpandedFolders(syncedTreeItems, syncedFilter);
-
-const activePreviewPage = computed(() =>
-  syncedPages.value.find(p => p.url === activePreviewUrl.value) ?? null,
-);
+const activePreviewPage = computed(() => pageByUrl.value.get(activePreviewUrl.value));
 
 const parsedPreviewBlocks = computed(() => {
   const normalized = preview.value.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -272,6 +226,7 @@ const failedPages = computed<LanhuFailedPage[]>(() => {
   if (queue.value?.failedPages?.length) return queue.value.failedPages;
   return catalog.value?.failedPages ?? [];
 });
+const failuresByUrl = computed(() => new Map(failedPages.value.map(page => [page.url, page.reason || '上次同步失败'])));
 
 const failedAlertDescription = computed(() => {
   if (!failedPages.value.length) return '';
@@ -306,10 +261,6 @@ function formatFullSyncTime(ts?: number): string {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return '';
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-}
-
-function removeSelectedUrl(url: string) {
-  selectedUrls.value = selectedUrls.value.filter(u => u !== url);
 }
 
 function selectActivePages() {
@@ -358,7 +309,7 @@ function scheduleQueuePoll(autoOpenUrls?: string[]) {
         status.value = `已完成队列拉取，本次同步 ${res.queue.completed} 页${res.queue.skipped ? `（跳过已缓存 ${res.queue.skipped} 页）` : ''}。`;
         if (autoOpenUrls?.length && res.catalog) {
           const firstSynced = res.catalog.pages.find(p => autoOpenUrls.includes(p.url) && p.syncedAt);
-          if (firstSynced && activeStep.value === 'select') {
+          if (firstSynced && (!activePreviewPage.value?.syncedAt || autoOpenUrls.includes(activePreviewUrl.value))) {
             await previewCachedPage(firstSynced);
           }
         }
@@ -387,6 +338,9 @@ async function loadCatalog(syncNow = false) {
     updateDeadline(res.nextPullAt, res.serviceNextPullAt);
     status.value = res.compactText;
     if (res.queue?.running) scheduleQueuePoll();
+    const cached = res.catalog?.pages.find(page => page.syncedAt && page.url === activePreviewUrl.value)
+      ?? res.catalog?.pages.find(page => page.syncedAt);
+    if (cached) void previewCachedPage(cached);
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -450,16 +404,24 @@ async function cancelQueue() {
 }
 
 async function previewCachedPage(page: LanhuCatalogPage) {
+  const revision = ++previewRevision;
   error.value = '';
   activePreviewUrl.value = page.url;
-  activeStep.value = 'preview';
+  preview.value = '';
+  previewSearch.value = '';
+  screenshotPath.value = '';
+  previewPending.value = Boolean(page.syncedAt);
+  if (!page.syncedAt) return;
   try {
     const res = await manageLanhuCatalog(props.projectRoot, props.source.alias, 'page', { pageUrl: page.url });
-    if (activePreviewUrl.value !== page.url) return;
+    if (disposed || revision !== previewRevision) return;
     previewTitle.value = res.page?.title ?? page.title;
-    preview.value = res.page?.body || '该页面暂未提取到可见正文文本。';
+    preview.value = res.page?.body ?? '';
+    screenshotPath.value = res.page?.screenshotPath ?? '';
   } catch (e) {
-    if (activePreviewUrl.value === page.url) error.value = String(e);
+    if (!disposed && revision === previewRevision) error.value = String(e);
+  } finally {
+    if (!disposed && revision === previewRevision) previewPending.value = false;
   }
 }
 
@@ -512,278 +474,125 @@ onMounted(async () => {
 </script>
 
 <template>
-  <SDialog :open="true" :title="source.label" :description="source.purpose || source.url"
-    :show-fullscreen="lanhu"
-    :class="lanhu ? 'lanhu-dialog-popup' : undefined"
-    :ui="lanhu ? { content: 'lanhu-dialog-content' } : undefined"
-    @update:open="open => { if (!open && !busy) emit('close') }">
-    <div :class="lanhu ? 'lanhu-shell' : 'section-stack'" :aria-busy="busy">
+  <component :is="inline ? 'section' : SDialog"
+    v-bind="inline ? { 'aria-label': '蓝湖原型工作区' } : { open: true, title: source.label, class: 'loom-dialog' }"
+    @update:open="(open: boolean) => { if (!open && !busy) emit('close') }">
+    <div class="section-stack" :aria-busy="busy">
       <div class="lanhu-topbar">
         <div class="inline-group">
-          <SSegment
-            v-if="lanhu && catalog?.pages.length"
-            v-model="activeStep"
-            size="sm"
-            :list-props="{ 'aria-label': '蓝湖处理步骤' }"
-            :items="[{ value: 'select', label: '1. 选择目录' }, { value: 'preview', label: `2. 内容预览 (${syncedPages.length})` }]"
-          />
-          <span class="muted" role="status">{{ busy ? (status || '处理中…') : status === '等待完成登录' ? '请在独立浏览器中登录，保持窗口打开，再点击「完成登录」。' : status }}</span>
+          <STag v-if="catalog?.updatedAt" variant="soft" size="sm" :title="formatFullSyncTime(catalog.updatedAt)">
+            缓存更新于 {{ formatSyncTime(catalog.updatedAt) }}
+          </STag>
+          <STag v-if="serviceRemaining" color="warning" variant="soft" size="sm">HTTP 429 · {{ serviceRemaining }} 分钟后重试</STag>
+          <span v-if="!lanhu || !catalog || queue?.running" class="muted" role="status">{{ busy ? (status || '处理中…') : status }}</span>
         </div>
         <div class="inline-group">
-          <SButton v-if="lanhu" color="primary" size="sm" :disabled="busy" @click="loadCatalog(true)">同步目录</SButton>
-          <SButton v-if="!lanhu" color="primary" size="sm" :disabled="busy" @click="run('read')">试读文档</SButton>
+          <SButton v-if="lanhu && failedPages.length" variant="outline" size="sm" :disabled="busy || serviceRemaining > 0" @click="retryFailedPages">
+            仅重试失败页 ({{ failedPages.length }})
+          </SButton>
+          <SButton v-if="lanhu" class="loom-primary-action" size="sm" :disabled="busy || queue?.running || serviceRemaining > 0" @click="loadCatalog(true)">同步目录</SButton>
+          <SButton v-else class="loom-primary-action" size="sm" :disabled="busy" @click="run('read')">试读文档</SButton>
           <SButton variant="outline" size="sm" :disabled="busy" @click="run('start')">登录此站点</SButton>
           <SButton v-if="loginStatus === '等待完成登录'" variant="outline" size="sm" :disabled="busy" @click="run('finish')">完成登录</SButton>
           <SButton v-if="loginStatus.includes('已保存')" variant="ghost" size="sm" :disabled="busy" @click="forget">清除登录</SButton>
         </div>
       </div>
 
+      <p v-if="loginStatus === '等待完成登录'" class="muted" role="status">请在独立浏览器中登录并保持窗口打开，再点击「完成登录」。</p>
       <SAlert v-if="showSeparateError" color="destructive" :description="error" role="alert" />
-      <SAlert v-if="lanhu && !queue?.running && failedPages.length" color="destructive" variant="soft"
-        :description="failedAlertDescription" role="alert">
-        <template #trailing>
-          <SButton size="sm" variant="outline" :disabled="busy || serviceRemaining > 0" @click="retryFailedPages">
-            {{ serviceRemaining ? `限流中（${serviceRemaining} 分钟后可重试）` : `重新拉取失败项 (${failedPages.length})` }}
-          </SButton>
-        </template>
-      </SAlert>
-      <SAlert v-if="lanhu && queue?.running" color="info" variant="soft"
-        :description="`串行队列拉取中（并发 1 · 已完成 ${queue.completed} / ${queue.total} 页${queue.skipped ? `，跳过已同步 ${queue.skipped} 页` : ''}）${queue.currentTitle ? `：${queue.currentTitle}` : ''}`">
-        <template #trailing>
-          <SButton size="sm" variant="outline" @click="cancelQueue">停止队列</SButton>
-        </template>
+      <SAlert v-if="lanhu && failedPages.length" color="destructive" variant="soft" :description="failedAlertDescription" role="alert" />
+      <SAlert v-if="lanhu && queue?.running" color="info" variant="soft" :description="`已完成 ${queue.completed} / ${queue.total} 页`">
+        <template #trailing><SButton size="sm" variant="outline" @click="cancelQueue">停止队列</SButton></template>
       </SAlert>
 
-      <template v-if="lanhu && catalog?.pages.length && activeStep === 'select'">
-        <SAlert v-if="!queue?.running && selectedPages.length > 20" color="info" variant="soft"
-          :description="`已选 ${selectedPages.length} 页，将自动进入单通道控频队列逐页拉取并跳过已缓存页面；拉取期间可随时预览已同步内容。`" />
-
-        <SSplitterGroup direction="horizontal" class="lanhu-transfer">
-          <SSplitterPanel :default-size="52" :min-size="35">
-            <div class="lanhu-pane">
-              <div class="lanhu-pane-head">
-                <div class="lanhu-pane-head-row">
-                  <span class="lanhu-pane-title">可选目录树 ({{ catalog.pages.length }})</span>
-                  <div class="lanhu-pane-actions">
-                    <SButton size="sm" variant="outline" title="勾选全部非废弃页面" :disabled="busy" @click="selectActivePages">全选有效</SButton>
-                    <SButton size="sm" variant="pure" :disabled="busy" @click="selectAllPages">全选</SButton>
+      <div v-if="lanhu" class="loom-lanhu-grid">
+        <section class="loom-lanhu-panel" aria-label="原型目录树">
+          <header class="lanhu-pane-head">
+            <SInput v-model="treeFilter" size="sm" placeholder="搜索页面…" :control-props="{ 'aria-label': '筛选蓝湖目录' }" clearable />
+            <SSegment v-model="treeScope" size="sm" :list-props="{ 'aria-label': '蓝湖目录范围' }"
+              :items="[{ value: 'all', label: '全部' }, { value: 'selected', label: '已勾选' }, { value: 'synced', label: '已同步' }]" />
+          </header>
+          <div class="lanhu-pane-body">
+            <DesktopPaneEmpty v-if="!treeItems.length" :description="catalog?.pages.length ? '没有匹配的目录或页面' : '同步目录后可在这里选择原型页面'" />
+            <STree v-else v-model:expanded="effectiveExpandedKeys" :items="treeItems" multiple aria-label="原型页面">
+              <template #item="{ item }">
+                <STreeItem :value="item.value" :level="item.level" disabled-select disabled-toggle>
+                  <div class="lanhu-tree-row" :data-active="item.value === activePreviewUrl"
+                    :style="{ paddingInlineStart: `${(item.level - 1) * .8}rem` }">
+                    <SButton v-if="item.data.isFolder" size="xs" variant="ghost"
+                      :aria-label="effectiveExpandedKeys.includes(item.value) ? '收起目录' : '展开目录'"
+                      :aria-expanded="effectiveExpandedKeys.includes(item.value)" @click.stop="toggleNodeExpanded(item.value)">
+                      {{ effectiveExpandedKeys.includes(item.value) ? '▾' : '▸' }}
+                    </SButton>
+                    <SCheckbox :model-value="isNodeChecked(item.data)" :indeterminate="isNodeIndeterminate(item.data)"
+                      shape="square" size="sm" :disabled="busy" :aria-label="'勾选 ' + item.data.label"
+                      @click.stop @update:model-value="toggleNodeSelection(item.data)" />
+                    <SButton v-if="item.data.page" class="loom-lanhu-label" size="sm" variant="ghost" :title="item.data.page.title"
+                      :aria-pressed="item.value === activePreviewUrl" @click.stop="previewCachedPage(item.data.page)">
+                      {{ item.data.label }}
+                    </SButton>
+                    <span v-else class="lanhu-tree-label" :title="item.data.label">{{ item.data.label }}</span>
+                    <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
+                    <STag v-else-if="failuresByUrl.has(item.value)" color="destructive" variant="soft" size="sm" :title="failuresByUrl.get(item.value)">失败</STag>
+                    <STag v-else-if="item.data.page?.syncedAt" :color="item.data.page.charCount === 0 ? 'accent' : 'success'" variant="soft" size="sm"
+                      :title="formatFullSyncTime(item.data.page.syncedAt)">{{ item.data.page.charCount === 0 ? '空白页' : '已同步' }}</STag>
                   </div>
-                </div>
-                <SInput v-model="treeFilter" size="sm" placeholder="筛选目录或页面…" :control-props="{ 'aria-label': '筛选蓝湖目录' }" clearable />
-              </div>
-              <div class="lanhu-pane-body">
-                <DesktopPaneEmpty v-if="!treeItems.length" description="没有匹配的目录或页面" />
-                <STree
-                  v-else
-                  v-model:expanded="effectiveExpandedKeys"
-                  :items="treeItems"
-                  multiple
-                  :disabled="busy"
-                >
-                  <template #item="{ item }">
-                    <STreeItem :value="item.value" :level="item.level" disabled-select disabled-toggle>
-                      <div class="lanhu-tree-row" :style="{ paddingInlineStart: `${(item.level - 1) * 1.1}rem` }">
-                        <button
-                          v-if="item.data.isFolder"
-                          type="button"
-                          class="lanhu-expand-btn"
-                          :aria-label="effectiveExpandedKeys.includes(item.value) ? '收起目录' : '展开目录'"
-                          @click.stop="toggleNodeExpanded(item.value)"
-                        >{{ effectiveExpandedKeys.includes(item.value) ? '▾' : '▸' }}</button>
-                        <span v-else class="lanhu-expand-spacer" />
-                        <SCheckbox
-                          :model-value="isNodeChecked(item.data)"
-                          :indeterminate="isNodeIndeterminate(item.data)"
-                          shape="square"
-                          size="sm"
-                          :ui="{ control: 'lanhu-checkbox-box' }"
-                          :disabled="busy"
-                          :aria-label="item.data.label"
-                          @click.stop
-                          @update:model-value="() => toggleNodeSelection(item.data)"
-                        />
-                        <span
-                          class="lanhu-tree-label"
-                          :title="item.data.label"
-                          @click.stop="item.data.isFolder ? toggleNodeExpanded(item.value) : toggleNodeSelection(item.data)"
-                        >{{ item.data.label }}</span>
-                        <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
-                        <STag v-if="item.data.page?.syncedAt" color="primary" variant="soft" size="sm"
-                          :title="`最后更新：${formatFullSyncTime(item.data.page.syncedAt)}`">已同步</STag>
-                      </div>
-                    </STreeItem>
-                  </template>
-                </STree>
-              </div>
+                </STreeItem>
+              </template>
+            </STree>
+          </div>
+          <footer v-if="catalog?.pages.length" class="loom-lanhu-footer">
+            <span class="muted">勾选 {{ selectedPages.length }} 页 · 已同步 {{ syncedTotal }} 页</span>
+            <div class="inline-group">
+              <SButton size="xs" variant="ghost" :disabled="busy" @click="selectActivePages">全选有效</SButton>
+              <SButton size="xs" variant="ghost" :disabled="busy" @click="selectAllPages">全选</SButton>
+              <SButton size="xs" variant="ghost" :disabled="busy" @click="clearSelection">清空</SButton>
             </div>
-          </SSplitterPanel>
-
-          <SSplitterResizeHandle with-handle />
-
-          <SSplitterPanel :default-size="48" :min-size="32">
-            <div class="lanhu-pane">
-              <div class="lanhu-pane-head">
-                <div class="lanhu-pane-head-row">
-                  <span class="lanhu-pane-title">已选页面 ({{ selectedPages.length }})</span>
-                  <div class="lanhu-pane-actions">
-                    <SButton v-if="selectedPages.length" size="sm" variant="pure" :disabled="busy" @click="clearSelection">清空</SButton>
-                  </div>
-                </div>
-                <SInput v-model="selectedFilter" size="sm" placeholder="筛选已选目录或页面…" :control-props="{ 'aria-label': '筛选已选目录或页面' }" clearable />
-              </div>
-              <div class="lanhu-pane-body">
-                <DesktopPaneEmpty v-if="!selectedPages.length" description="请在左侧勾选需要拉取的目录或页面" />
-                <DesktopPaneEmpty v-else-if="!selectedTreeItems.length" description="没有匹配的已选页面" />
-                <STree v-else v-model:expanded="selectedExpandedKeys" :items="selectedTreeItems" :disabled="busy" aria-label="已选目录或页面">
-                  <template #item="{ item, expanded }">
-                    <STreeItem :value="item.value" :level="item.level" disabled-select :disabled-toggle="!item.data.isFolder || Boolean(selectedFilter.trim())">
-                      <div class="lanhu-tree-row" :style="{ paddingInlineStart: `${(item.level - 1) * 1.1}rem` }">
-                        <button
-                          v-if="item.data.isFolder"
-                          type="button"
-                          class="lanhu-expand-btn"
-                          :aria-label="item.data.label"
-                          :aria-expanded="expanded.includes(item.value)"
-                          :disabled="busy || Boolean(selectedFilter.trim())"
-                        >{{ expanded.includes(item.value) ? '▾' : '▸' }}</button>
-                        <span v-else class="lanhu-expand-spacer" />
-                        <span class="lanhu-tree-label" :title="item.data.page?.title ?? item.data.label">{{ item.data.label }}</span>
-                        <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
-                        <div v-else-if="item.data.page" class="lanhu-pane-actions">
-                          <STag v-if="item.data.page.syncedAt" color="primary" variant="soft" size="sm"
-                            :title="`最后更新：${formatFullSyncTime(item.data.page.syncedAt)}`">已同步</STag>
-                          <SButton v-if="item.data.page.syncedAt" size="sm" variant="pure" :disabled="busy" @click.stop="previewCachedPage(item.data.page)">预览</SButton>
-                          <SButton size="sm" variant="pure" :disabled="busy" @click.stop="removeSelectedUrl(item.value)">移除</SButton>
-                        </div>
-                      </div>
-                    </STreeItem>
-                  </template>
-                </STree>
-              </div>
+          </footer>
+        </section>
+        <section class="loom-lanhu-panel" aria-label="原型缓存预览">
+          <header class="lanhu-pane-head">
+            <div class="inline-group">
+              <strong>{{ activePreviewPage?.title || '原型缓存预览' }}</strong>
+              <span v-if="activePreviewPage?.charCount != null" class="muted">{{ activePreviewPage.charCount }} 字</span>
             </div>
-          </SSplitterPanel>
-        </SSplitterGroup>
-      </template>
-
-      <template v-else-if="lanhu && catalog?.pages.length && activeStep === 'preview'">
-        <SSplitterGroup direction="horizontal" class="lanhu-transfer">
-          <SSplitterPanel :default-size="36" :min-size="25">
-            <div class="lanhu-pane">
-              <div class="lanhu-pane-head">
-                <div class="lanhu-pane-head-row">
-                  <span class="lanhu-pane-title">已同步页面 ({{ syncedPages.length }})</span>
-                  <SButton size="sm" variant="outline" :disabled="busy" @click="activeStep = 'select'">继续选页</SButton>
-                </div>
-                <SInput v-model="syncedFilter" size="sm" placeholder="筛选已同步目录或页面…" :control-props="{ 'aria-label': '筛选已同步目录' }" clearable />
-              </div>
-              <div class="lanhu-pane-body">
-                <DesktopPaneEmpty v-if="!syncedPages.length" description="尚未拉取任何页面，请先在「1. 选择目录」中勾选并拉取" />
-                <DesktopPaneEmpty v-else-if="!syncedTreeItems.length" description="没有匹配的已同步页面" />
-                <STree
-                  v-else
-                  v-model:expanded="effectivePreviewExpandedKeys"
-                  :items="syncedTreeItems"
-                  :disabled="busy"
-                >
-                  <template #item="{ item }">
-                    <STreeItem :value="item.value" :level="item.level" disabled-select disabled-toggle>
-                      <div
-                        class="lanhu-tree-row"
-                        :data-active="!item.data.isFolder && item.value === activePreviewUrl"
-                        :style="{ paddingInlineStart: `${(item.level - 1) * 1.1}rem` }"
-                        @click.stop="item.data.isFolder ? togglePreviewNodeExpanded(item.value) : (item.data.page && previewCachedPage(item.data.page))"
-                      >
-                        <button
-                          v-if="item.data.isFolder"
-                          type="button"
-                          class="lanhu-expand-btn"
-                          :aria-label="effectivePreviewExpandedKeys.includes(item.value) ? '收起目录' : '展开目录'"
-                          @click.stop="togglePreviewNodeExpanded(item.value)"
-                        >{{ effectivePreviewExpandedKeys.includes(item.value) ? '▾' : '▸' }}</button>
-                        <span v-else class="lanhu-expand-spacer" />
-                        <span class="lanhu-tree-label" :title="item.data.label">{{ item.data.label }}</span>
-                        <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
-                        <template v-else-if="item.data.page">
-                          <span v-if="item.data.page.syncedAt" class="lanhu-tree-time"
-                            :title="`最后更新：${formatFullSyncTime(item.data.page.syncedAt)}`">{{ formatSyncTime(item.data.page.syncedAt) }}</span>
-                          <span v-if="item.data.page.charCount != null" class="lanhu-tree-count lanhu-tree-chars">{{ item.data.page.charCount }} 字</span>
-                        </template>
-                      </div>
-                    </STreeItem>
-                  </template>
-                </STree>
-              </div>
+            <SInput v-if="preview" v-model="previewSearch" size="sm" placeholder="搜索当前页解析内容…" :control-props="{ 'aria-label': '搜索当前页解析内容' }" clearable />
+          </header>
+          <div class="loom-lanhu-canvas">
+            <DesktopPaneEmpty v-if="previewPending" description="正在读取本地缓存…" />
+            <DesktopPaneEmpty v-else-if="!activePreviewPage" description="选择目录中的页面查看本地缓存" />
+            <DesktopPaneEmpty v-else-if="!parsedPreviewBlocks.length" :description="previewSearch ? '没有匹配的内容片段' : failuresByUrl.get(activePreviewUrl) || (activePreviewPage.syncedAt ? '页面缓存没有可显示的正文' : '该页面尚未拉取到本地')" />
+            <article v-else class="loom-lanhu-preview-text" aria-label="缓存正文">
+              <p v-for="(block, index) in parsedPreviewBlocks" :key="index">{{ block }}</p>
+            </article>
+          </div>
+          <footer class="loom-lanhu-footer">
+            <SClipboard v-if="screenshotPath" class="loom-cache-path" size="sm" variant="outline"
+              :value="screenshotPath" :copy-text="screenshotPath" copied-text="已复制截图路径" :title="screenshotPath" aria-label="复制本地截图路径" />
+            <div class="inline-group">
+              <SButton v-if="activePreviewPage" size="sm" variant="outline" @click="openPreviewPageUrl(activePreviewPage)">打开原页</SButton>
+              <SClipboard v-if="preview.trim()" size="sm" variant="outline" :value="preview" copy-text="复制缓存正文" copied-text="已复制正文" />
             </div>
-          </SSplitterPanel>
-
-          <SSplitterResizeHandle with-handle />
-
-          <SSplitterPanel :default-size="64" :min-size="40">
-            <div class="lanhu-pane">
-              <div class="lanhu-pane-head">
-                <div class="lanhu-pane-head-row">
-                  <span class="lanhu-pane-title">{{ activePreviewPage?.name || previewTitle || '解析内容预览' }}</span>
-                  <div class="lanhu-pane-actions">
-                    <span v-if="activePreviewPage?.syncedAt" class="lanhu-preview-updated"
-                      :title="`最后更新：${formatFullSyncTime(activePreviewPage.syncedAt)}`">更新于 {{ formatSyncTime(activePreviewPage.syncedAt) }}</span>
-                    <STag v-if="activePreviewPage?.charCount != null" color="primary" variant="soft" size="sm">
-                      共 {{ activePreviewPage.charCount }} 字
-                    </STag>
-                    <SButton
-                      v-if="activePreviewPage"
-                      size="sm"
-                      variant="outline"
-                      @click="openPreviewPageUrl(activePreviewPage)"
-                    >打开原页</SButton>
-                  </div>
-                </div>
-                <SInput v-model="previewSearch" size="sm" placeholder="搜索当前页解析内容…" :control-props="{ 'aria-label': '搜索当前页解析内容' }" clearable />
-              </div>
-              <div class="lanhu-pane-body">
-                <DesktopPaneEmpty v-if="!syncedPages.length || (!activePreviewPage && !preview)" description="点击左侧已同步页面即可查看解析后的原型正文" />
-                <DesktopPaneEmpty v-else-if="!parsedPreviewBlocks.length" :description="previewSearch.trim() ? '当前页没有匹配的内容片段' : '该页面暂未提取到可见文本'" />
-                <div v-else class="lanhu-preview-article">
-                  <p v-for="(block, index) in parsedPreviewBlocks" :key="index" class="lanhu-preview-block">{{ block }}</p>
-                </div>
-              </div>
-            </div>
-          </SSplitterPanel>
-        </SSplitterGroup>
-      </template>
-
-      <div v-if="!lanhu && preview" class="lanhu-preview-bar">
-        <strong v-if="previewTitle" class="muted">{{ previewTitle }}</strong>
+          </footer>
+        </section>
+      </div>
+      <div v-if="lanhu && catalog?.pages.length" class="inline-group loom-source-actions">
+        <SButton variant="ghost" size="sm" :disabled="busy" @click="emit('close')">收起来源</SButton>
+        <SButton v-if="!queue?.running && selectedPages.some(page => page.syncedAt !== undefined)" variant="outline" size="sm"
+          :disabled="busy || remaining > 0" @click="pullSelected(true)">
+          {{ remaining ? `刷新所选（${remaining} 分钟后）` : '刷新所选页面' }}
+        </SButton>
+        <SButton v-if="!queue?.running" class="loom-primary-action" size="sm"
+          :disabled="busy || !selectedPages.length || selectionCooldown > 0" @click="pullSelected()">
+          {{ selectionCooldown ? `${selectionCooldown} 分钟后可拉取` : `拉取所选 (${selectedPages.length})` }}
+        </SButton>
+      </div>
+      <div v-if="!lanhu && preview" class="section-stack">
+        <strong>{{ previewTitle }}</strong>
         <pre class="doc-preview" tabindex="0">{{ preview }}</pre>
       </div>
-
-      <div v-if="lanhu && catalog?.pages.length" class="lanhu-dialog-footer">
-        <template v-if="activeStep === 'select'">
-          <span class="muted">已选 {{ selectedPages.length }} 页 · 已同步 {{ syncedTotal }} / {{ catalog.pages.length }} 页</span>
-          <div class="inline-group">
-            <SButton variant="ghost" size="sm" :disabled="busy" @click="emit('close')">关闭</SButton>
-            <SButton v-if="syncedTotal > 0" variant="outline" size="sm" :disabled="busy" @click="activeStep = 'preview'; if (!activePreviewUrl && syncedPages[0]) previewCachedPage(syncedPages[0])">
-              查看预览
-            </SButton>
-            <SButton v-if="!queue?.running && selectedPages.some(page => page.syncedAt !== undefined)" variant="outline" size="sm"
-              :disabled="busy || remaining > 0" @click="pullSelected(true)">
-              {{ remaining ? `刷新所选（${remaining} 分钟后）` : '刷新所选页面' }}
-            </SButton>
-            <SButton v-if="queue?.running" size="sm" variant="outline" @click="cancelQueue">停止队列 ({{ queue.completed }}/{{ queue.total }})</SButton>
-            <SButton v-else size="sm" color="primary" :disabled="busy || selectedPages.length === 0 || selectionCooldown > 0" @click="pullSelected()">
-              {{ selectionCooldown ? `${selectionCooldown} 分钟后可拉取` : `下一步：拉取所选 (${selectedPages.length})` }}
-            </SButton>
-          </div>
-        </template>
-        <template v-else>
-          <span class="muted">共已同步 {{ syncedTotal }} / {{ catalog.pages.length }} 页 · 已保存本地分页缓存供 AI 读取</span>
-          <div class="inline-group">
-            <SButton variant="outline" size="sm" :disabled="busy" @click="activeStep = 'select'">返回选择目录</SButton>
-            <SButton color="primary" size="sm" :disabled="busy" @click="emit('close')">完成</SButton>
-          </div>
-        </template>
-      </div>
     </div>
-  </SDialog>
+  </component>
 </template>
 
 <style scoped>

@@ -868,6 +868,7 @@ export interface LanhuCachedPage {
   url: string;
   body: string;
   at: number;
+  screenshotPath?: string;
 }
 
 export interface LanhuQueueState {
