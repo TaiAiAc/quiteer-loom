@@ -136,6 +136,21 @@ if (fs.existsSync(builtinPluginsSrc)) {
     }
   }
   copyDir(path.join(rootDir, 'plugins', 'sentry-observability'), path.join(builtinPluginsDst, 'sentry-observability'));
+  for (const id of ['port-radar', 'git-safety']) {
+    const from = path.join(rootDir, 'plugins', id);
+    const to = path.join(builtinPluginsDst, id);
+    fs.mkdirSync(to, { recursive: true });
+    for (const name of ['plugin.json', 'doctor.mjs']) fs.copyFileSync(path.join(from, name), path.join(to, name));
+    if (id === 'git-safety') {
+      if (!fs.existsSync(path.join(from, 'dist', 'index.js'))) {
+        missingCritical = true;
+        console.error('[prepare-sidecars] Missing compiled git-safety plugin; run npm run build:ts.');
+        continue;
+      }
+      fs.copyFileSync(path.join(from, 'package.json'), path.join(to, 'package.json'));
+      copyDir(path.join(from, 'dist'), path.join(to, 'dist'));
+    }
+  }
   console.log('[prepare-sidecars] Bundled built-in plugins -> resources/plugins');
 }
 
