@@ -56,6 +56,16 @@ export function isPluginConfigValue(type: PluginConfigField['type'], value: unkn
   return typeof value === type && (type !== 'number' || Number.isFinite(value));
 }
 
+const legacyCategories = {
+  requirements: 'collaboration',
+  'code-intel': 'ai-knowledge',
+  docs: 'ai-knowledge',
+  database: 'dev-diagnostics',
+  verify: 'dev-diagnostics',
+  diagnostics: 'dev-diagnostics',
+  'security-ops': 'dev-ops',
+} as const;
+
 export function parseLoomPluginManifest(value: unknown): LoomPluginManifest {
   check(object(value), 'manifest');
   check(hasOnly(value, ['manifestVersion', 'id', 'name', 'version', 'description', 'category', 'tags',
@@ -65,7 +75,11 @@ export function parseLoomPluginManifest(value: unknown): LoomPluginManifest {
   check(text(value.name), 'name');
   check(text(value.version) && SEMVER.test(value.version), 'version');
   check(text(value.description), 'description');
-  check(oneOf(LOOM_PLUGIN_CATEGORIES, value.category), 'category');
+  const declared = value.category;
+  const category = oneOf(LOOM_PLUGIN_CATEGORIES, declared)
+    ? declared
+    : (typeof declared === 'string' && Object.hasOwn(legacyCategories, declared)
+      ? legacyCategories[declared as keyof typeof legacyCategories] : 'dev-diagnostics');
   check(uniqueStrings(value.tags), 'tags');
   check(uniqueStrings(value.recommendedForStacks)
     && (value.recommendedForStacks as string[]).every((stack) => ID.test(stack)), 'recommendedForStacks');
@@ -104,7 +118,7 @@ export function parseLoomPluginManifest(value: unknown): LoomPluginManifest {
     check(!capabilities.has(key), 'duplicate capability');
     capabilities.add(key);
   }
-  return structuredClone(value) as unknown as LoomPluginManifest;
+  return structuredClone({ ...value, category }) as unknown as LoomPluginManifest;
 }
 
 export function parsePluginDoctorChecks(value: unknown): PluginDoctorCheck[] {

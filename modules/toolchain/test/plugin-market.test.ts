@@ -16,7 +16,7 @@ import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 
 const manifest = {
-  manifestVersion: 1, id: 'fixture', name: 'Fixture', version: '1.0.0', category: 'diagnostics',
+  manifestVersion: 1, id: 'fixture', name: 'Fixture', version: '1.0.0', category: 'dev-diagnostics',
   description: 'Fixture for plugin runtime tests', tags: ['test'], recommendedForStacks: ['vue', 'flutter'],
   runtimeMode: 'external-cli', uiSurface: 'drawer', configSchema: [
     { key: 'token', label: 'Token', type: 'string', secret: true },
@@ -48,13 +48,24 @@ test('manifest validates the three surfaces and doctor output', () => {
   }).uiSurface, 'workspace-page');
   for (const change of [
     { uiSurface: 'workspace-page' }, { configSchema: undefined }, { id: '../outside' },
-    { id: 'con' }, { version: '1.2' }, { category: 'unknown' }, { runtimeMode: 'native' },
+    { id: 'con' }, { version: '1.2' }, { runtimeMode: 'native' },
     { capabilities: [...manifest.capabilities, ...manifest.capabilities] },
     { configSchema: [{ ...manifest.configSchema[0], default: 'secret' }] },
   ]) {
     assert.throws(() => parseLoomPluginManifest({ ...manifest, ...change }), { code: 'INVALID_PLUGIN_MANIFEST' });
   }
   assert.throws(() => parsePluginDoctorChecks([{ key: 'x', label: 'X', status: 'ok' }]), { code: 'PLUGIN_DOCTOR_FAILED' });
+});
+
+test('categories normalize legacy, missing and custom descriptors', () => {
+  for (const [category, expected] of [
+    ['requirements', 'collaboration'], ['code-intel', 'ai-knowledge'], ['docs', 'ai-knowledge'],
+    ['database', 'dev-diagnostics'], ['verify', 'dev-diagnostics'], ['security-ops', 'dev-ops'],
+    ['collaboration', 'collaboration'], ['ai-knowledge', 'ai-knowledge'], ['dev-ops', 'dev-ops'],
+    [undefined, 'dev-diagnostics'], ['third-party', 'dev-diagnostics'],
+  ]) {
+    assert.equal(parseLoomPluginManifest({ ...manifest, category }).category, expected);
+  }
 });
 
 test('config persistence masks secrets and doctor never returns their literal values', async t => {
@@ -192,7 +203,13 @@ test('catalog recommends one descriptor for both Web and Flutter without writing
   const list = await market.command({ command: 'plugin_list' });
   assert.ok(list.ok && Array.isArray(list.result));
   assert.deepEqual(list.result.map(item => [item.manifest.id, item.matchedStacks]), [
-    ['context7', ['node', 'vue', 'dart', 'flutter']], ['dbhub', []], ['fixture', ['vue', 'flutter']], ['flutter-dart', ['flutter']], ['lanhu-design', []], [FEISHU_PLUGIN_ID, []], ['sentry-observability', []], ['web-electron-verify', ['vue']],
+    ['ai-harness', []], ['context7', ['node', 'vue', 'dart', 'flutter']], ['dbhub', []], ['fixture', ['vue', 'flutter']],
+    ['flutter-dart', ['flutter']], ['graphify', ['vue', 'flutter']], ['lanhu-design', []], [FEISHU_PLUGIN_ID, []], ['sentry-observability', []], ['web-electron-verify', ['vue']],
+  ]);
+  assert.ok(list.result.every(item => item.category === item.manifest.category));
+  assert.deepEqual(list.result.map(item => item.category), [
+    'ai-knowledge', 'ai-knowledge', 'dev-diagnostics', 'dev-diagnostics', 'dev-diagnostics',
+    'ai-knowledge', 'collaboration', 'collaboration', 'dev-ops', 'dev-diagnostics',
   ]);
   const doctor = await market.command({ command: 'plugin_doctor', id: 'fixture' });
   assert.ok(!doctor.ok && doctor.incomplete && doctor.doctor?.checks[0].status === 'fail');

@@ -4,7 +4,7 @@
   "name": "DBHub",
   "version": "1.0.0",
   "description": "只读探查 PostgreSQL、MySQL、SQLite 和 SQL Server 的数据库结构。",
-  "category": "database",
+  "category": "dev-diagnostics",
   "tags": ["sql", "schema", "readonly"],
   "recommendedForStacks": ["prisma", "drizzle", "typeorm", "sqlalchemy", "sqlite", "database-config"],
   "runtimeMode": "mcp-bridge",

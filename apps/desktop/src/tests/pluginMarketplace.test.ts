@@ -57,17 +57,17 @@ test('circuit recovery changes the available action and leaves a log record', as
 test('real v1 replies align all 11 commands, runtime state, route and redacted config', async () => {
   const drawer: LoomPluginManifest = {
     manifestVersion: 1, id: 'checks', name: 'Checks', version: '1.0.0', description: 'Fixture',
-    category: 'verify', tags: ['test'], recommendedForStacks: ['vue'], runtimeMode: 'external-cli',
+    category: 'dev-diagnostics', tags: ['test'], recommendedForStacks: ['vue'], runtimeMode: 'external-cli',
     uiSurface: 'drawer', capabilities: [{ kind: 'mcp', name: 'query_checks' }],
     configSchema: [{ key: 'token', type: 'string', label: 'Token', secret: true }],
   };
   const feishu: LoomPluginManifest = {
-    ...drawer, id: 'real-feishu', name: '真实飞书', category: 'requirements', uiSurface: 'workspace-page',
+    ...drawer, id: 'real-feishu', name: '真实飞书', category: 'collaboration', uiSurface: 'workspace-page',
     workspaceRoute: { routeId: 'feishu-tables', label: '飞书', icon: 'lucide:table-2' },
   };
   const list: PluginListItem[] = [
-    { manifest: drawer, enabled: true, doctor: { status: 'fail', pass: 0, warn: 0, fail: 1 }, recommended: true, matchedStacks: ['vue'] },
-    { manifest: feishu, enabled: true, doctor: null, recommended: false, matchedStacks: [] },
+    { manifest: drawer, category: drawer.category, enabled: true, doctor: { status: 'fail', pass: 0, warn: 0, fail: 1 }, recommended: true, matchedStacks: ['vue'] },
+    { manifest: feishu, category: feishu.category, enabled: true, doctor: null, recommended: false, matchedStacks: [] },
   ];
   const state: PluginRuntimeState = {
     id: drawer.id, status: 'circuit_open', runtimeMode: 'external-cli', lastLatencyMs: 80, p50LatencyMs: 41,

@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { manageCatalog } from '../src/tools/lanhu-catalog.js';
 import { applyLanhuCredentials } from '../../plugins/lanhu-design/src/adapter.mjs';
-import { getLanhuCatalogState, LanhuRateLimit, readLanhuCachedPage, readLanhuSnapshot, saveLanhuCatalog } from '../src/tools/lanhu-policy.js';
+import { getLanhuCatalogState, LanhuRateLimit, readLanhuCachedPage, readLanhuSnapshot, saveLanhuCatalog, searchLanhuCachedPages } from '../src/tools/lanhu-policy.js';
 import { PluginMarket } from '../src/plugins/market.js';
 import { saveConfiguredSource } from '../src/tools/sources-registry.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
@@ -132,4 +132,61 @@ test('retry-failed keeps its immediate queue response, protects screenshots and 
   assert.match(JSON.stringify(await market.runtime.doctor(id)), /可重试时间/);
   assert.ok(market.runtime.logs(id).some(entry => entry.code === 'PLUGIN_CALL_FAILED'));
   assert.deepEqual(readLanhuCachedPage(projectDir, address, page.url), original);
+});
+
+test('catalog retries confirmed blank pages and protects valid text and screenshots on empty refresh', async t => {
+  const { market, project, projectDir } = fixture(t);
+  market.prepareLanhuCache();
+  const blank = { title: '空白页', url: 'https://lanhuapp.com/blank.html' };
+  const unknown = { title: '加载异常页', url: 'https://lanhuapp.com/unknown.html' };
+  const selectedUrls = [page.url, blank.url, unknown.url];
+  saveLanhuCatalog(projectDir, address, [page, blank, unknown], selectedUrls);
+  let fresh = true;
+  const originalImage = Buffer.from('original PNG fixture');
+  const host: Parameters<typeof manageCatalog>[3] = {
+    run: (action, task) => market.runLanhu(action, 'cli', task),
+    sync: async () => [page, blank, unknown],
+    fetch: async (_ctx, targets, _started, onPage) => {
+      const captured = targets.map(target => {
+        if (fresh && target.url === page.url) return { ...target, body: '有效正文', screenshot: originalImage };
+        if (!fresh && target.url !== unknown.url) return { ...target, body: '', blank: true as const };
+        return { ...target, body: '' };
+      });
+      if (!fresh) for (const item of captured) onPage(item);
+      return captured;
+    },
+  };
+  const run = (action: 'get' | 'refresh' | 'pull' | 'retry-failed' | 'page', urls = selectedUrls) =>
+    manageCatalog(projectDir, address, { alias: 'proto', action, selectedUrls: urls, pageUrl: blank.url }, host);
+
+  await run('refresh');
+  const before = readLanhuCachedPage(projectDir, address, page.url);
+  assert.ok(before?.screenshotPath);
+  assert.equal(readLanhuCachedPage(projectDir, address, blank.url), null);
+  assert.equal(readLanhuCachedPage(projectDir, address, unknown.url), null);
+  assert.match((await run('get')).compactText, /已同步 1 \/ 3 页/);
+
+  fresh = false;
+  const response = await run('retry-failed');
+  assert.ok('queue' in response);
+  for (let n = 0; n < 100 && market.runtime.state(id).status === 'running'; n++) await delay(10);
+  const { catalog, queue } = getLanhuCatalogState(projectDir, address);
+  assert.equal(queue?.completed, 1);
+  assert.deepEqual(catalog?.pages.find(item => item.url === blank.url), {
+    ...blank, syncedAt: readLanhuCachedPage(projectDir, address, blank.url)?.at, charCount: 0, blank: true,
+  });
+  assert.deepEqual(catalog?.failedPages?.map(item => item.url), [unknown.url]);
+  assert.match(searchLanhuCachedPages(projectDir, address, blank.title) ?? '', /已同步 2 页[\s\S]*已确认空白页（0 字）/);
+  assert.match((await run('get')).compactText, /已同步 2 \/ 3 页/);
+  const preview = await run('page');
+  assert.ok('page' in preview && preview.page && preview.page.blank && preview.page.body === '');
+  assert.equal(preview.compactText, '已确认空白页（0 字）');
+  assert.match((await run('pull', [blank.url])).compactText, /已跳过|未.*拉取|已拉取并保存 0/);
+
+  await assert.rejects(run('refresh', [page.url]), /已有快照已保留/);
+  assert.deepEqual(readLanhuCachedPage(projectDir, address, page.url), before);
+  assert.deepEqual(fs.readFileSync(before.screenshotPath), originalImage);
+  assert.equal(readLanhuCachedPage(projectDir, address, unknown.url), null);
+  assert.match(getLanhuCatalogState(projectDir, address).catalog?.failedPages?.find(item => item.url === page.url)?.reason ?? '', /保留上次有效正文和截图/);
+  assert.deepEqual(fs.readdirSync(project), []);
 });

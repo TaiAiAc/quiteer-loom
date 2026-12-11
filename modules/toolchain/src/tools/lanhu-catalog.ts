@@ -50,9 +50,7 @@ export async function manageCatalog(projectDir: string, address: string, params:
     const compactText = state.queue?.running
       ? `正在队列拉取：${state.queue.completed} / ${state.queue.total} 页${state.queue.currentTitle ? `（${state.queue.currentTitle}）` : ''}…`
       : state.catalog
-        ? (failedCount > 0
-          ? `已同步 ${syncedCount} / ${state.catalog.pages.length} 页（${failedCount} 页待重试）。`
-          : `已同步 ${state.catalog.pages.length} 个目录页。`)
+        ? `已同步 ${syncedCount} / ${state.catalog.pages.length} 页${failedCount ? '（' + failedCount + ' 页待重试）' : ''}。`
         : '尚未同步蓝湖目录。';
     return { ...state, compactText };
   }
@@ -71,7 +69,7 @@ export async function manageCatalog(projectDir: string, address: string, params:
   if (params.action === 'page') {
     if (!params.pageUrl) throw new Error('请指定要查看的蓝湖页面地址。');
     const page = readLanhuCachedPage(projectDir, address, params.pageUrl);
-    return { page, compactText: page ? page.body : '该页面尚未拉取到本地。' };
+    return { page, compactText: page?.blank && page.body === '' ? '已确认空白页（0 字）' : page?.body ?? '该页面尚未拉取到本地。' };
   }
   const runBatch = (ctx: PluginRuntimeContext): LanhuBatchFetcher => async (
     targets: Array<{ title: string; url: string }>,

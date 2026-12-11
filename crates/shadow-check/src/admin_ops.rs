@@ -216,6 +216,9 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
     if !project.is_dir() { return Err(format!("项目目录无效: {}", project.display())); }
     let canonical = shadow_core::workspace::resolve_canonical_path(project);
     let project_root = canonical.as_str();
+    if !shadow_core::workspace::plugin_is_enabled(&home_dir(), project_root, "ai-harness") {
+        return Err("此工作区已停用 AI 接入插件。".into());
+    }
     let target = args.first().map(|s| s.as_str()).unwrap_or("all");
     let disable_arg = args
         .iter()

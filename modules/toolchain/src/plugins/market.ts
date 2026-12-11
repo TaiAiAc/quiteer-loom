@@ -10,6 +10,7 @@ import { feishuCacheName } from '../../runtime/task-archive-paths.mjs';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { doctorFeishu, FEISHU_MANIFEST, FEISHU_PLUGIN_ID, runFeishuCommand } from './feishu-adapter.js';
 import { runPluginProcess } from './process.js';
+import { AI_HARNESS_ID, AI_HARNESS_MANIFEST, loadAiHarness } from './ai-harness-adapter.js';
 import { LocalPluginStorage } from './storage.js';
 import { LANHU_MANIFEST, loadLanhuAdapter, loadPluginModule } from './adapters.js';
 import { LANHU_PLUGIN_ID, LanhuDeferredError, lanhuCooldown, migrateSnapshots, resetLanhuQueues } from '../tools/lanhu-policy.js';
@@ -211,11 +212,21 @@ export class PluginMarket {
       this.invalid.add('web-electron-verify');
     }
 
+    try {
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(AI_HARNESS_MANIFEST)));
+      if (manifest.id !== AI_HARNESS_ID) throw new Error('Built-in plugin ID mismatch.');
+      this.runtime.register(manifest, {
+        doctor: async () => (await loadAiHarness()).doctor(workspace.paths.projectRoot, this.storage.read(AI_HARNESS_ID, true).enabled),
+      }, true);
+    } catch {
+      this.invalid.add(AI_HARNESS_ID);
+    }
+
     const catalog = path.join(configRoot, 'plugins');
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const folder of fs.readdirSync(catalog, { withFileTypes: true })) {
       const id = folder.name;
-      if (!folder.isDirectory() || !isPluginId(id) || [SENTRY_ID, FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart', LANHU_PLUGIN_ID, 'web-electron-verify'].includes(id)) continue;
+      if (!folder.isDirectory() || !isPluginId(id) || [AI_HARNESS_ID, SENTRY_ID, FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart', LANHU_PLUGIN_ID, 'web-electron-verify'].includes(id)) continue;
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
       try {

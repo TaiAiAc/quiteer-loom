@@ -113,6 +113,17 @@ if (fs.existsSync(builtinPluginsSrc)) {
     if (!plugin.isDirectory()) continue;
     const from = path.join(builtinPluginsSrc, plugin.name);
     const to = path.join(builtinPluginsDst, plugin.name);
+    if (plugin.name === 'ai-harness') {
+      if (!fs.existsSync(path.join(from, 'dist', 'index.js'))) {
+        missingCritical = true;
+        console.error('[prepare-sidecars] Missing compiled AI harness plugin; run npm run build:ts.');
+        continue;
+      }
+      fs.mkdirSync(to, { recursive: true });
+      for (const name of ['plugin.json', 'package.json']) fs.copyFileSync(path.join(from, name), path.join(to, name));
+      copyDir(path.join(from, 'dist'), path.join(to, 'dist'));
+      continue;
+    }
     if (plugin.name !== 'feishu-tables') {
       copyDir(from, to);
       continue;

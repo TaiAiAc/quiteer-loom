@@ -7,8 +7,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, GetPromptRequestSchema, ListPromptsRequestSchema, ListToolsRequestSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createShadowMcpServer, mcpCaller } from './server.js';
-import { activeHarnessProject, harnessStateFile, readHarnessState } from '../cli/harness-state.js';
+import { harnessPluginSettings, harnessPluginSettingsFile, loadAiHarness } from '../plugins/ai-harness-adapter.js';
 import { liveSourceRule } from '../tools/source-awareness.js';
+
+const { activeHarnessProject, harnessStateFile, readHarnessState } = await loadAiHarness();
 
 const server = new Server({ name: 'quiteer-loom', version: '0.3.9' }, {
   capabilities: { tools: { listChanged: true }, prompts: { listChanged: true } }, instructions: liveSourceRule,
@@ -30,6 +32,9 @@ let connection: Promise<Client> | undefined;
 const active = () => {
   const project = activeHarnessProject();
   if (!project) return false;
+  try {
+    if (!harnessPluginSettings(project).enabled) return false;
+  } catch { return false; }
   if (repository) {
     const relative = path.relative(repository, project);
     if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) return false;
@@ -90,9 +95,25 @@ const changed = () => {
   advertised = next;
   void Promise.all([server.sendToolListChanged(), server.sendPromptListChanged()]).catch(() => {});
 };
-server.oninitialized = () => fs.watchFile(harnessStateFile(), { interval: 250, persistent: false }, changed);
+const watchOptions = { interval: 250, persistent: false };
+let watchedSettings = '';
+function onChange() {
+  const project = activeHarnessProject();
+  const next = project ? harnessPluginSettingsFile(project) : '';
+  if (next !== watchedSettings) {
+    if (watchedSettings) fs.unwatchFile(watchedSettings, onChange);
+    watchedSettings = next;
+    if (next) fs.watchFile(next, watchOptions, onChange);
+  }
+  changed();
+}
+server.oninitialized = () => {
+  fs.watchFile(harnessStateFile(), watchOptions, onChange);
+  onChange();
+};
 server.onclose = () => {
-  fs.unwatchFile(harnessStateFile(), changed);
+  fs.unwatchFile(harnessStateFile(), onChange);
+  if (watchedSettings) fs.unwatchFile(watchedSettings, onChange);
   void connection?.then(client => client.close()).catch(() => {});
 };
 await server.connect(new StdioServerTransport());

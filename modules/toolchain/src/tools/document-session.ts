@@ -22,7 +22,7 @@ function sessionFile(workspace: ShadowWorkspace, url: URL, prototype = false): s
   return path.join(workspace.paths.rootDir, 'document-sessions', key + '.json');
 }
 
-async function launch(headless: boolean) {
+export async function launchDocumentBrowser(headless: boolean) {
   const { chromium } = await import('playwright-core');
   const bins = [
     process.env.QUITEER_BROWSER_PATH,
@@ -56,7 +56,7 @@ async function withDocumentBrowser<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
-  const browser = await launch(true);
+  const browser = await launchDocumentBrowser(true);
   const abort = () => { void browser.close().catch(() => {}); };
   signal?.addEventListener('abort', abort, { once: true });
   try {
@@ -172,7 +172,7 @@ export async function documentSession(workspace: ShadowWorkspace, address: strin
   if (action === 'start') {
     if (!pending.has(file)) {
       const job = (async () => {
-        const browser = await launch(false);
+        const browser = await launchDocumentBrowser(false);
         const timer = setTimeout(() => void browser.close().catch(() => {}), 10 * 60_000);
         timer.unref();
         browser.once('disconnected', () => { clearTimeout(timer); pending.delete(file); });

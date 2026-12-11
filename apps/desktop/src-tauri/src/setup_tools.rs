@@ -117,6 +117,10 @@ pub fn write_agent_config_with_backup(
     content: &str,
     project_root: &str,
 ) -> Result<String, String> {
+    let canonical_root = shadow_core::workspace::resolve_canonical_path(Path::new(project_root));
+    if !shadow_core::workspace::plugin_is_enabled(&home_dir(), &canonical_root, "ai-harness") {
+        return Err("此工作区已停用 AI 接入插件。".into());
+    }
     let claude_user = target_path == "~/.claude.json";
     let claude_hooks = target_path == "~/.claude/settings.json";
     let custom = env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);

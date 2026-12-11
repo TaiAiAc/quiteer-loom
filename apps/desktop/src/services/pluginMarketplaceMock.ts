@@ -19,17 +19,22 @@ function samplePlugin(
 
 const catalog: PluginEntry[] = [
   {
-    ...samplePlugin({ id: 'feishu', name: '飞书套件', description: '管理工作区表格、任务与知识库资料。', category: '需求与设计', icon: 'lucide:table-2', mode: 'in-process' },
+    ...samplePlugin({ id: 'feishu', name: '飞书套件', description: '管理工作区表格、任务与知识库资料。', category: '协作与资料源', icon: 'lucide:table-2', mode: 'in-process' },
       { status: 'running', latestMs: 142, p50Ms: 128, cacheBytes: 12.4 * mib }),
     uiSurface: 'workspace-page', workspacePage: 'sources-feishu',
   },
   {
-    ...samplePlugin({ id: 'lanhu', name: '蓝湖设计稿', description: '查看原型快照，管理设计资料和缓存。', category: '需求与设计', icon: 'lucide:layers', mode: 'daemon-sidecar' },
+    ...samplePlugin({ id: 'lanhu', name: '蓝湖设计稿', description: '查看原型快照，管理设计资料和缓存。', category: '协作与资料源', icon: 'lucide:layers', mode: 'daemon-sidecar' },
       { status: 'running', latestMs: 210, p50Ms: 182, cacheBytes: 24.8 * mib }),
     uiSurface: 'workspace-page', workspacePage: 'sources-lanhu',
   },
   {
-    ...samplePlugin({ id: 'graphify', name: 'Graphify 代码图谱', description: '通过 AST 生成跨文件调用图，图谱存放在外置缓存。', category: '代码智能', icon: 'lucide:network', mode: 'external-cli' },
+    ...samplePlugin({ id: 'ai-harness', name: 'AI 接入', description: '体检并同步本机 AI 工具的 Loom MCP 与 Hooks 配置。', category: 'AI 接入与知识', icon: 'lucide:network', mode: 'in-process' },
+      { enabled: true }),
+    uiSurface: 'drawer',
+  },
+  {
+    ...samplePlugin({ id: 'graphify', name: 'Graphify 代码图谱', description: '通过 AST 生成跨文件调用图，图谱存放在外置缓存。', category: 'AI 接入与知识', icon: 'lucide:network', mode: 'external-cli' },
       { version: '0.9.127', status: 'circuit-open', statusDetail: '连续调用超时', cacheBytes: 5 * mib,
         recommended: true, recommendation: 'TypeScript', doctor: [
           { id: 'python', label: 'Python', version: '3.12.4', status: 'pass' },
@@ -39,12 +44,12 @@ const catalog: PluginEntry[] = [
     uiSurface: 'drawer',
   },
   {
-    ...samplePlugin({ id: 'context7', name: 'Context7', description: '按依赖版本查阅框架与库的官方文档。', category: '文档', icon: 'lucide:book-open', mode: 'mcp-bridge' },
+    ...samplePlugin({ id: 'context7', name: 'Context7', description: '按依赖版本查阅框架与库的官方文档。', category: 'AI 接入与知识', icon: 'lucide:book-open', mode: 'mcp-bridge' },
       { status: 'degraded', statusDetail: '上游响应较慢', recommended: true, recommendation: 'Vue 3', latestMs: 412, p50Ms: 88, cacheBytes: 0.4 * mib }),
     uiSurface: 'toggle',
   },
   {
-    ...samplePlugin({ id: 'playwright', name: 'Playwright CLI & DevTools', description: '通过本地浏览器检查桌面端 WebView 和 H5 页面。', category: '多端验证', icon: 'lucide:panels-top-left', mode: 'external-cli' },
+    ...samplePlugin({ id: 'playwright', name: 'Playwright CLI & DevTools', description: '通过本地浏览器检查桌面端 WebView 和 H5 页面。', category: '研发诊断与工具', icon: 'lucide:panels-top-left', mode: 'external-cli' },
       { latestMs: 64, p50Ms: 61, recommended: true, recommendation: 'Vue 3 · Tauri', doctor: [
         { id: 'node', label: 'Node.js', status: 'pass', version: '22.18.0' },
         { id: 'chromium', label: 'Playwright Chromium', status: 'warning', message: '可按需安装 Playwright 管理的 Chromium。', installCommand: 'npx playwright install chromium' },
@@ -52,19 +57,19 @@ const catalog: PluginEntry[] = [
     uiSurface: 'drawer',
   },
   {
-    ...samplePlugin({ id: 'dbhub', name: 'DBHub 数据库', description: '只读查询数据库并查看表结构。', category: '数据库', icon: 'lucide:database', mode: 'mcp-bridge' },
+    ...samplePlugin({ id: 'dbhub', name: 'DBHub 数据库', description: '只读查询数据库并查看表结构。', category: '研发诊断与工具', icon: 'lucide:database', mode: 'mcp-bridge' },
       { enabled: false, status: 'degraded', statusDetail: '需要配置数据库连接', doctor: [
         { id: 'mcp', label: '数据库连接', status: 'missing', message: '配置只读连接后重新体检。' },
       ] }),
     uiSurface: 'drawer',
   },
   {
-    ...samplePlugin({ id: 'vue-tools', name: 'Vue 语言工具', description: '为 Vue 单文件组件提供模板与 TypeScript 类型检查。', category: '代码智能', icon: 'lucide:code-xml', mode: 'external-cli' },
+    ...samplePlugin({ id: 'vue-tools', name: 'Vue 语言工具', description: '为 Vue 单文件组件提供模板与 TypeScript 类型检查。', category: 'AI 接入与知识', icon: 'lucide:code-xml', mode: 'external-cli' },
       { enabled: false, recommended: true, recommendation: 'Vue 3' }),
     uiSurface: 'toggle',
   },
   {
-    ...samplePlugin({ id: 'shellcheck', name: 'ShellCheck', description: '检查 Shell 脚本中的语法问题与可移植性。', category: '诊断与运维', icon: 'lucide:terminal', mode: 'external-cli' },
+    ...samplePlugin({ id: 'shellcheck', name: 'ShellCheck', description: '检查 Shell 脚本中的语法问题与可移植性。', category: '研发运维与安全', icon: 'lucide:terminal', mode: 'external-cli' },
       { enabled: false, status: 'degraded', statusDetail: '缺少 ShellCheck CLI', doctor: [
         { id: 'cli', label: 'ShellCheck CLI', status: 'missing', installCommand: 'winget install --id koalaman.shellcheck --exact' },
       ] }),
