@@ -396,9 +396,7 @@ export async function createSafetySnapshot(
   label: string,
 ): Promise<SafetySnapshotEntry> {
   const invoke = getTauriInvoke();
-  if (!invoke) {
-    return { refName: `refs/quiteer-snapshots/${Date.now()}-${label}`, label, sha: '9f4a2c1' };
-  }
+  if (!invoke) throw new Error('请在桌面端创建 Git 快照。');
   const raw = await invoke<string>('create_safety_snapshot', { projectRoot, label });
   const parsed = JSON.parse(raw) as SafetySnapshotEntry;
   return { ...parsed, label, sha: parsed.sha.slice(0, 7) };
@@ -406,9 +404,7 @@ export async function createSafetySnapshot(
 
 export async function listSafetySnapshots(projectRoot: string): Promise<SafetySnapshotEntry[]> {
   const invoke = getTauriInvoke();
-  if (!invoke) {
-    return [{ refName: 'refs/quiteer-snapshots/pre-ai-refactor', label: 'pre-ai-refactor', sha: '9f4a2c1' }];
-  }
+  if (!invoke) return [];
   const raw = await invoke<string>('list_safety_snapshots', { projectRoot });
   return JSON.parse(raw) as SafetySnapshotEntry[];
 }
@@ -1031,12 +1027,12 @@ export interface FeishuProgress {
 }
 
 export interface OperationEntry {
-  id: string; action: string; project: string; target: string; at: number; caller: string;
+  id: string; action: string; pluginId?: string; project: string; target: string; at: number; caller: string;
   status: string; restorable: boolean; restoreUncertain?: boolean; parent?: string;
 }
 export async function operationHistory<T = unknown>(request: {
   action: 'list' | 'preview' | 'export-file' | 'restore' | 'remove';
-  id?: string; project?: string; status?: string; search?: string; page?: number; token?: string; confirmed?: boolean;
+  id?: string; project?: string; status?: string; pluginId?: string; search?: string; page?: number; token?: string; confirmed?: boolean;
 }): Promise<T> {
   if (!isTauriRuntime()) throw new Error('请在桌面端查看本机操作记录。');
   return JSON.parse(await tauriInvoke<string>('manage_operation_history', { request: JSON.stringify(request) }));

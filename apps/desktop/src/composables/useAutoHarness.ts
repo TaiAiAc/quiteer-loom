@@ -44,5 +44,12 @@ export function useAutoHarness(project: Ref<string>, disabled: Ref<string>, enab
     if (!result.agents.length) return '尚未发现已初始化的 Harness。打开客户端后可重新检测。';
     return '已配置 ' + result.agents.join('、') + (result.project ? '。' : '。选择项目后可调用 Loom。');
   });
-  return { report, busy, details, run, start() { started = true; run('sync'); } };
+  function stop() {
+    started = false;
+    clearTimeout(timer);
+    latest++;
+    report.value = null;
+    busy.value = false;
+  }
+  return { stop, report, busy, details, run, start() { started = true; run('sync'); } };
 }

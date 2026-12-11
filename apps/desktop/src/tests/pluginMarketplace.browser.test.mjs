@@ -32,6 +32,14 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     const plugins = navigation.getByRole('button', { name: '插件', exact: true });
     const runtime = navigation.getByRole('button', { name: '运行态', exact: true });
     const operations = page.getByRole('region', { name: '运行态' });
+    const aiTab = navigation.getByRole('button', { name:'AI 接入', exact:true });
+    await aiTab.click({ button:'right' });
+    await page.getByRole('button', { name:'固定到最前', exact:true }).click();
+    await page.reload();
+    const mountedTabs = navigation.locator('.dynamic-tabs button.loom-nav-item:visible');
+    assert.equal((await mountedTabs.first().innerText()).trim(), 'AI 接入');
+    await aiTab.click({ button:'right' });
+    await page.getByRole('button', { name:'取消固定', exact:true }).click();
     await plugins.click();
 
     const center = page.getByRole('region', { name: '插件中心' });
@@ -51,7 +59,8 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     const categories = center.getByRole('group', { name: '插件分类' });
     assert.equal(await categories.getByRole('button').count(), 5);
     const cards = center.locator('.marketplace-card');
-    const all = categories.getByRole('button', { name: '全部 (' + await cards.count() + ')' });
+    const catalogSize = await cards.count();
+    const all = categories.getByRole('button', { name: '全部 (' + catalogSize + ')' });
     const diagnostics = categories.getByRole('button', { name: /研发诊断与工具/ });
     await diagnostics.click();
     assert.equal((await diagnostics.textContent()).trim(), '研发诊断与工具 (' + await cards.count() + ')');
@@ -150,6 +159,48 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     await capture('logs');
     await page.keyboard.press('Escape');
     await logs.waitFor({ state: 'hidden' });
+    await plugins.click();
+    const presets = center.getByRole('region', { name: '岗位快捷预设' });
+    await presets.getByRole('button', { name: '通用办公 / 产品' }).click();
+    await presets.getByRole('button', { name: '覆盖' }).click();
+    await navigation.getByRole('button', { name: '概览', exact: true }).click();
+    await page.getByRole('heading', { name: '飞书表格', exact: true }).waitFor();
+    await page.getByLabel('工作区指标').getByText('2 / ' + catalogSize, { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name:'驾驶舱', exact:true }).count(), 0);
+    await page.keyboard.press('Control+k');
+    const palette = page.getByRole('dialog', { name:'命令面板' });
+    assert.equal(await palette.getByRole('group', { name:/未启用插件/ }).count(), 0);
+    const searchCommands = palette.getByRole('combobox');
+    await searchCommands.fill('现场包');
+    await palette.getByRole('group', { name:/未启用插件/ }).waitFor();
+    await searchCommands.press('Enter');
+    await page.getByRole('heading', { name:'Sentry Observability', exact:true }).waitFor();
+    await page.getByRole('button', { name:/返回插件列表/ }).click();
+    await diagnosticsCard.getByRole('switch').click();
+    await navigation.getByRole('button', { name:'概览', exact:true }).click();
+    await page.getByRole('heading', { name:'代码诊断', exact:true }).waitFor();
+    await page.getByRole('button', { name:'驾驶舱', exact:true }).waitFor();
+    await page.setViewportSize({ width: 320, height: 900 });
+    await navigation.getByRole('button', { name:/更多/ }).click();
+    const overflow = page.getByRole('button', { name:'蓝湖原型', exact:true });
+    await overflow.click();
+    await navigation.locator('[aria-current="page"]').filter({ hasText:'蓝湖原型' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+k');
+    await searchCommands.fill('禁用 蓝湖原型');
+    await searchCommands.press('Enter');
+    await navigation.getByRole('button', { name:'概览', exact:true }).and(navigation.locator('[aria-current="page"]')).waitFor();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await plugins.click();
+    await presets.getByRole('button', { name:'前端开发' }).click();
+    await presets.getByRole('button', { name:'覆盖' }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="岗位快捷预设"] [aria-pressed="true"]')?.textContent.trim() === '前端开发');
+    for (const name of ['代码诊断', 'AI 接入', '蓝湖原型']) {
+      await navigation.getByRole('button', { name, exact: true }).waitFor();
+    }
+    assert.equal(await card('Sentry Observability').getByRole('switch').getAttribute('aria-checked'), 'true');
+    await navigation.getByRole('button', { name:'概览', exact:true }).click();
+    await page.getByRole('heading', { name:'代码诊断', exact:true }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

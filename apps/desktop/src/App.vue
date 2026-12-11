@@ -3,10 +3,10 @@ import { pluginPaletteCommands } from './modules/pluginPaletteCommands';
 import type { DaemonHealthResult, GetDiagnosticsResult, TelemetrySnapshot } from '@shadow/protocol';
 import { usePluginMarketplace } from './composables/usePluginMarketplace';
 import { watchDisabledPlugin } from './composables/useShadowBridge';
-import { baseTabs, metaFor } from './modules/pluginCatalogMeta';
+import { ROLE_PRESETS, type RolePreset, baseTabs, metaFor } from './modules/pluginCatalogMeta';
 import SourceLibraryPage from './components/SourceLibraryPage.vue';
 import { sourcePages } from './modules/source-pages';
-import { SAlert, SIcon, SPopover, SButton, SCard, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
+import { SAlert, SIcon, SPopover, SButton, SCard, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STag, toast, type TableColumn } from '@vean/ui';
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import {
   createSafetySnapshot,
@@ -88,6 +88,7 @@ import DesktopThemeControls from './components/DesktopThemeControls.vue';
 import DesktopUpdater from './components/DesktopUpdater.vue';
 import DesktopPageHeader from './components/DesktopPageHeader.vue';
 import DesktopShell from './components/DesktopShell.vue';
+import OnboardingModal from './components/OnboardingModal.vue';
 import DesktopSettings from './components/DesktopSettings.vue';
 import type { PaletteCommand } from './components/CommandPalette.vue';
 import DesktopMetrics from './components/DesktopMetrics.vue';
@@ -104,6 +105,7 @@ import WorkspaceTodoList, { type TodoViewMode } from './components/WorkspaceTodo
 const urlParams = new URLSearchParams(window.location.search);
 const PluginMarketplace = defineAsyncComponent(() => import('./components/plugins/PluginMarketplace.vue'));
 const TodoComposerModal = defineAsyncComponent(() => import('./components/TodoComposerModal.vue'));
+const startup = defineProps<{ hadPreferences: boolean }>();
 const activeTab = ref('overview');
 const desktopVersion = 'v0.4.0';
 const activeAgent = ref<AgentAdapterId>('claude-code');
@@ -174,7 +176,8 @@ const enabled = (id: string) => enabledPlugins.value.some(p => p.id === id);
 const frontendDiagnosticsEnabled = computed(() => enabled('frontend-diagnostics'));
 const visibleSourcePages = computed(() => sourcePages.filter(page => !marketplacePages.has(page.id)
   || marketplace.workspaceTabs.value.some(tab => tab.id === page.id)));
-const activePlugin = computed(() => marketplace.plugins.value.find(p => (metaFor(p.id)?.page ?? (p.navSlot && 'plugin/' + p.navSlot.route)) === activeTab.value));
+const activePlugin = computed(() => marketplace.plugins.value.find(p =>
+  (metaFor(p.id)?.page ?? (p.navSlot && 'plugin/' + p.navSlot.route)) === activeTab.value || (activeTab.value === 'skills-hub' && p.id === 'ai-harness')));
 const gitSafetyEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'git-safety' && plugin.enabled && plugin.status !== 'circuit_open' && !plugin.conflictNotice));
 const portRadarEnabled = computed(() => !projectRoot.value.trim() ||
   marketplace.plugins.value.some(plugin => plugin.id === 'port-radar' && plugin.enabled && plugin.status !== 'circuit_open' && !plugin.conflictNotice));
@@ -429,6 +432,7 @@ async function connectAndStart(): Promise<void> {
   errorMsg.value = null;
   try {
     await startManagedDaemon(targetRoot);
+    if (targetRoot === projectRoot.value && !marketplace.result.value) void marketplace.refresh();
     const [h, d, pf, tel] = await Promise.all([
       measureDaemonHealth(targetRoot),
       queryDiagnostics(targetRoot),
@@ -579,17 +583,28 @@ const filteredPorts = computed(() => {
     });
 });
 
+const portsRead = ref(false);
 async function refreshPorts(): Promise<void> {
   if (!portRadarEnabled.value) return;
   const project = projectRoot.value.trim();
   try {
     const result = await scanListeningPorts(project || undefined);
-    if (project === projectRoot.value.trim() && portRadarEnabled.value) ports.value = result;
+    if (project === projectRoot.value.trim() && portRadarEnabled.value) {
+      ports.value = result;
+      portsRead.value = true;
+    }
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err));
   }
 }
 
+watch([projectRoot, () => enabled('port-radar')], ([root, on]) => {
+  portsRead.value = false;
+  if (root && on && isTauriRuntime()) void refreshPorts();
+});
+watch(() => enabled('quiteer-plugin-feishu-tables'), async on => {
+  if (on && isTauriRuntime()) feishuSession.value = await getFeishuSessionStatus();
+});
 async function handleKillPid(pid: number, project: string): Promise<void> {
   if (project !== projectRoot.value.trim() || !portRadarEnabled.value) return;
   try {
@@ -689,6 +704,10 @@ async function refreshGitSafety(): Promise<void> {
     worktrees.value = wt;
     snapshots.value = gitSafetyEnabled.value ? snaps : [];
   } catch (err) {
+    if (project !== projectRoot.value.trim()) return;
+    worktrees.value = [];
+    snapshots.value = [];
+    if (/not a git repository/i.test(String(err))) return;
     showToast(err instanceof Error ? err.message : String(err));
   }
 }
@@ -1201,7 +1220,7 @@ const pageDetails: Record<string, { title: string; description: string }> = {
   'plugins-hub': { title: '插件', description: '发现插件、体检依赖并查看运行状态' },
   'port-radar': { title: '端口与进程', description: '查看本机监听端口和占用端口的进程' },
   'skills-hub': { title: '精选 Skills', description: '管理技能安装范围与上下文占用' },
-  'git-safety': { title: 'Git 安全', description: '管理当前仓库的安全快照与工作树' },
+  'git-safety': { title: 'Git 安全', description: '创建并查看当前仓库的安全快照' },
   setup: { title: '接入 AI 工具', description: '选择集成能力，写入时会备份原配置' },
   settings: { title: '设置', description: '外观、通知与本机存储' },
 };
@@ -1218,7 +1237,18 @@ const navigationGroups = [
   [{ id: 'runtime', label: '运行时监控' }, { id: 'history', label: '操作记录' }],
   settingsPages,
 ];
-const secondaryNavigation = computed(() => navigationGroups.find(group => group.some(item => item.id === activeTab.value)));
+const hasCockpit = computed(() => enabledPlugins.value.some(p => {
+  const group = p.category;
+  return group === 'dev-diagnostics' || group === 'dev-ops' || p.id === 'ai-harness';
+}));
+function availableSection(id: string) {
+  if (id === 'cockpit') return hasCockpit.value;
+  if (id === 'skills-hub') return enabled('ai-harness');
+  if (id === 'git-safety') return enabled('git-safety');
+  return true;
+}
+const secondaryNavigation = computed(() => navigationGroups.find(group => group.some(item => item.id === activeTab.value))
+  ?.filter(item => availableSection(item.id)));
 const activeSlot = computed(() => activePlugin.value?.enabled && activePlugin.value.navSlot &&
   activeTab.value === 'plugin/' + activePlugin.value.navSlot.route ? activePlugin.value : undefined);
 const destinations = computed(() => [...baseTabs, { id: 'history', label: '操作记录' }]);
@@ -1268,8 +1298,9 @@ function switchTab(id: string): void {
   if (id !== 'overview' && !Object.hasOwn(pageDetails, id) && !marketplace.workspaceTabs.value.some(tab => tab.id === id)) return;
   detailId.value = '';
   const owner = marketplace.plugins.value.find(p => metaFor(p.id)?.page === id);
-  if (owner && !owner.enabled) id = 'overview';
+  if (!availableSection(id) || (owner && !owner.enabled)) id = 'overview';
   activeTab.value = id;
+  if (owner?.status === 'circuit_open') return;
   if (id === 'todos') void refreshTodos();
   if (id === 'cockpit') void refreshShieldState();
   if (id === 'workspaces') void initWorkspaces().then(() => refreshWorkspaceFoldersHealth(selectedWorkspace.value));
@@ -1314,6 +1345,38 @@ let marketPoll: number;
 onMounted(() => { marketPoll = window.setInterval(() => { if (!document.hidden) void marketplace.poll(); }, 5000); });
 onUnmounted(() => window.clearInterval(marketPoll));
 
+const onboardingOpen = ref(false);
+const onboardingCompleted = ref(false);
+const pendingPreset = ref('');
+const startupReady = ref(false);
+let applying = false;
+const minimal = { id: 'minimal', label: '最小工作台', plugins: [] };
+function enterWorkspace(preset: RolePreset = minimal) {
+  onboardingOpen.value = false;
+  onboardingCompleted.value = true;
+  pendingPreset.value = preset.id;
+  if (!projectRoot.value && preset.plugins.length) showToast('已保存岗位预设，选择工作区后将自动应用');
+  switchTab('overview');
+}
+watch([startupReady, marketplace.result, marketplace.busy, pendingPreset], async () => {
+  if (!startupReady.value || marketplace.busy.value) return;
+  if (!onboardingCompleted.value && !onboardingOpen.value) {
+    if (startup.hadPreferences || workspaces.value.length || enabledPlugins.value.length) onboardingCompleted.value = true;
+    else if (marketplace.result.value || marketplace.needsProject.value) onboardingOpen.value = true;
+  }
+  if (applying || !pendingPreset.value || !marketplace.result.value || !projectRoot.value) return;
+  const preset = [minimal, ...ROLE_PRESETS].find(p => p.id === pendingPreset.value);
+  if (!preset) return;
+  const root = projectRoot.value;
+  applying = true;
+  try {
+    const ok = await marketplace.applyPreset(preset, false);
+    if (root === projectRoot.value) {
+      pendingPreset.value = '';
+      if (!ok) showToast(marketplace.error.value || '部分插件未能启用，可在插件中心重试');
+    }
+  } finally { applying = false; }
+});
 let preferencesReady = false;
 const loadPreference: Array<(saved: Record<string, string>) => void> = [];
 function remember<T>(key: string, model: Ref<T>, valid: (value: T) => boolean = () => true) {
@@ -1328,6 +1391,8 @@ function remember<T>(key: string, model: Ref<T>, valid: (value: T) => boolean = 
     if (preferencesReady) void dbSetSetting(key, JSON.stringify(value)).catch(err => showToast(String(err)));
   }, { deep: true, flush: 'sync' });
 }
+remember('onboardingCompleted', onboardingCompleted);
+remember('pendingRolePreset', pendingPreset);
 remember('pinnedPluginTabs', marketplace.pins, Array.isArray);
 remember('pluginTabOrder', marketplace.order, Array.isArray);
 remember('activeTab', activeTab, value => value === 'overview' || Boolean(pageDetails[value]));
@@ -1378,7 +1443,9 @@ onMounted(async () => {
     projectRoot.value = workspaces.value[0].path;
     localStorage.setItem('quiteer_last_project', projectRoot.value);
   }
-  autoHarness.start();
+  startupReady.value = true;
+  watch(() => enabledPlugins.value.some(p => p.id === 'ai-harness' && p.status !== 'circuit_open'),
+    on => { if (on) autoHarness.start(); else autoHarness.stop(); }, { immediate: true });
   if (activeTab.value !== 'overview') switchTab(activeTab.value);
   unlistenTray = await listenTrayEvents({
     onConfirmHide: () => requestConfirm({
@@ -1512,7 +1579,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
 
 <template>
   <SConfigProvider :key="themeRevision" persist-theme :toast="{ position: 'bottom-right' }">
-  <DesktopShell :tabs="baseTabs" :dynamic-tabs="marketplace.sortedTabs.value" :pins="marketplace.pins.value" :empty="Boolean(marketplace.result.value) && !enabledPlugins.length" @arrange="marketplace.arrange" :active="activeNav" :destinations="destinations" :version="desktopVersion"
+  <DesktopShell :tabs="baseTabs" :dynamic-tabs="marketplace.sortedTabs.value" :pins="marketplace.pins.value" :empty="(marketplace.needsProject.value || Boolean(marketplace.result.value)) && !enabledPlugins.length" @arrange="marketplace.arrange" :active="activeNav" :destinations="destinations" :version="desktopVersion"
     :shortcuts-enabled="shortcutsEnabled" :commands="paletteCommands" @navigate="switchTab" @execute="executePaletteCommand">
     <template #workspace>
       <SSelect v-if="workspaces.length" :key="activeWorkspace?.name" :model-value="activeWorkspace?.path ?? ''"
@@ -1576,7 +1643,9 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
       <WorkspaceOverview v-else-if="activeTab === 'overview'"
         :project="folderBasename(projectRoot)" :workspace="activeWorkspace?.name"
         :snapshots="snapshots" :diagnostics="diagResult" :is-git="Boolean(currentWorktree)"
-        :plugins="runtimeSnapshot?.plugins" :frontend-diagnostics-enabled="frontendDiagnosticsEnabled" :snapshot-ready="snapshotReady" @snapshot="handleCreateSnapshot"
+        :plugins="marketplace.plugins.value" :sources="activeWorkspace?.sources ?? []" :root="projectRoot"
+        :feishu-session="feishuSession" :port-count="portsRead ? ports.length : undefined" :ai-agents="syncedTools"
+        @preset="onboardingOpen = true" @detail="showPlugin" :snapshot-ready="snapshotReady" @snapshot="handleCreateSnapshot"
         @scan="runLintNow" @toggle-todo="handleToggleTodoStatus" @add-todo="openCreateTodoModal"
         :diagnostic-notice="diagnosticNotice" :check-error="selfCheckError" :health="health" :telemetry="telemetry" :todos="todos" :checks="selfCheck" :connecting="loading"
         @pick="handlePickTopbarDir" @connect="connectAndStart" @recheck="triggerSelfCheck(true)"
@@ -1589,7 +1658,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         @refresh-activity="pollLiveCockpit" @refresh-locks="refreshShieldState" @unlock="handleForceUnlock"
       />
 
-      <OperationHistory v-else-if="activeTab === 'history'" :project-root="projectRoot" @request-confirm="requestConfirm" @restored="refreshRestoredData" />
+      <OperationHistory v-else-if="activeTab === 'history'" :project-root="projectRoot" :plugins="marketplace.plugins.value" @request-confirm="requestConfirm" @restored="refreshRestoredData" />
       <DesktopDiagnostics v-else-if="activeTab === 'toolchain' && frontendDiagnosticsEnabled" :result="diagResult" :health="health"
         :notice="diagnosticNotice" :history="telemetry?.convergenceHistory ?? []" :preflight="preflight" :error="errorMsg"
         :project="projectRoot" :scanning="scanning" :loading="loading"
@@ -1598,7 +1667,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         @stop="requestConfirm({ title: '停止守护进程？', message: '将停止当前项目或工作区的后台守护进程。', confirmLabel: '停止', danger: true, onConfirm: stopCurrentDaemon })"
       />
 
-      <DesktopSettings v-else-if="activeTab === 'settings'" :project-root="projectRoot" :version="desktopVersion"
+      <DesktopSettings @presets="switchTab('plugins-hub')" @onboard="onboardingOpen = true" v-else-if="activeTab === 'settings'" :project-root="projectRoot" :version="desktopVersion"
         :notifications-enabled="notificationsEnabled" :shortcuts-enabled="shortcutsEnabled" :native="isTauriRuntime()"
         :cache-bytes="runtimeSnapshot?.kpis?.cacheBytes" @notifications="toggleNotifications"
         @shortcuts="shortcutsEnabled = $event" @workspaces="switchTab('workspaces')" @update="desktopUpdater?.show()"
@@ -1932,7 +2001,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
               <h2 class="panel-title">创建安全快照</h2>
               <div class="muted">在 AI 批量改代码前一键存盘，不产生多余 commit、不污染 git status 与分支历史。</div>
             </div>
-            <SButton variant="pure" size="sm" @click="refreshGitSafety">刷新快照与 Worktree</SButton>
+            <SButton variant="pure" size="sm" @click="refreshGitSafety">刷新快照</SButton>
           </template>
           <div class="inline-group">
             <SInput v-model="snapshotLabel" size="sm" class="search-field" placeholder="快照标签（如 before-refactor）" clearable />
@@ -1942,44 +2011,19 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
           </div>
         </SCard>
 
-        <STabs default-value="snapshots" :list-props="{ 'aria-label': 'Git 安全记录' }"
-          :items="[{ value: 'snapshots', label: `历史安全快照 (${snapshots.length})` }, { value: 'worktrees', label: `Git 工作树 (${worktrees.length})` }]">
-          <template #content="{ value }">
-            <SCard v-if="value === 'snapshots'" :scrollable="false">
-              <SEmpty v-if="!snapshots.length" size="sm"
-                :description="worktrees.length ? '当前仓库暂无安全快照，可在上方创建。' : '请先选择本地 Git 仓库。'" />
-              <SList v-else class="record-list">
-                <SListItem v-for="snap in snapshots" :key="snap.refName" class="git-list-item">
-                  <div class="git-history-entry">
-                    <div>
-                      <div class="inline-group">
-                        <strong>{{ snap.label }}</strong>
-                        <STag variant="soft" size="sm" class="mono">{{ snap.sha.slice(0, 8) }}</STag>
-                      </div>
-                      <div class="supporting mono">{{ snap.refName }}</div>
-                    </div>
-                    <SButton variant="outline" size="sm"
-                      @click="copyText('snap-' + snap.sha, `目标工作树：${projectRoot}\n请先在此目录运行 git show ${snap.sha} 核对内容。\n对于含改动的 stash 快照，在对应基线的干净工作树运行 git stash apply --index ${snap.sha}，可恢复暂存与未暂存状态。未跟踪文件未备份，后来新增的文件需自行处理。`, '恢复说明')">
-                      {{ copiedKey === 'snap-' + snap.sha ? '已复制' : '复制恢复说明' }}
-                    </SButton>
-                  </div>
-                </SListItem>
-              </SList>
-            </SCard>
-            <SCard v-else :scrollable="false">
-              <SEmpty v-if="!worktrees.length" size="sm"
-                :description="projectRoot.trim() ? '当前目录暂无可显示的 Git 工作树。' : '请先选择本地 Git 仓库。'" />
-              <SList v-else class="record-list">
-                <SListItem v-for="wt in worktrees" :key="wt.path" class="git-list-item">
-                  <div class="git-history-entry">
-                    <div class="mono">{{ wt.path }}</div>
-                    <STag :color="wt.branch ? 'primary' : 'accent'" variant="soft" size="sm">{{ wt.branch || '分离 HEAD' }}</STag>
-                  </div>
-                </SListItem>
-              </SList>
-            </SCard>
-          </template>
-        </STabs>
+        <SCard :scrollable="false" title="历史安全快照">
+          <SEmpty v-if="!snapshots.length" size="sm"
+            :description="worktrees.length ? '当前仓库暂无安全快照，可在上方创建。' : '请先选择本地 Git 仓库。'" />
+          <SList v-else class="record-list">
+            <SListItem v-for="snap in snapshots" :key="snap.refName" class="git-list-item">
+              <div class="inline-group">
+                <strong>{{ snap.label }}</strong>
+                <STag variant="soft" size="sm" class="mono">{{ snap.sha.slice(0, 8) }}</STag>
+              </div>
+              <code>{{ snap.refName }}</code>
+            </SListItem>
+          </SList>
+        </SCard>
       </section>
 
       <section v-else-if="activeTab === 'setup'" class="page-content loom-ai">
@@ -2159,6 +2203,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         </SCard>
       </section>
   </DesktopShell>
+  <OnboardingModal v-if="onboardingOpen" :catalog="marketplace.plugins.value" @enter="enterWorkspace" />
 
         <TodoComposerModal
           v-if="todoModalOpen || activeTab === 'todos'"

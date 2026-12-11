@@ -4,7 +4,10 @@ import { SAlert, SButton, SCard, SEmpty, SInput, SSelect, STag } from '@vean/ui'
 import { operationHistory, revealHistoryExport, type OperationEntry } from '../composables/useShadowBridge';
 import type { ConfirmationRequest } from './ConfirmActionDialog.vue';
 
-const props = defineProps<{ projectRoot: string }>();
+import type { PluginEntry } from '../services/pluginMarketplaceApi';
+
+const pluginFilter = ref('all');
+const props = defineProps<{ projectRoot: string; plugins: PluginEntry[] }>();
 const emit = defineEmits<{ requestConfirm: [request: ConfirmationRequest]; restored: [kind: string] }>();
 const search = ref(''), status = ref('all'), scope = ref('all'), page = ref(0);
 const rows = ref<OperationEntry[]>([]), total = ref(0), loading = ref(false), acting = ref(false);
@@ -12,7 +15,8 @@ const error = ref(''), notice = ref(''), exported = ref('');
 const statusLabels: Record<string, string> = { success: '成功', failed: '失败', pending: '执行中', interrupted: '结果待核对' };
 const statusColors = { success: 'success', failed: 'destructive', pending: 'info', interrupted: 'warning' } as const;
 const timeOfDay = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-const filters = computed(() => ({ project: scope.value === 'project' ? props.projectRoot : '', status: status.value === 'all' ? '' : status.value, search: search.value.trim() }));
+const pluginState = computed(() => new Map(props.plugins.map(p => [p.id, p])));
+const filters = computed(() => ({ pluginId: pluginFilter.value === 'all' ? undefined : pluginFilter.value, project: scope.value === 'project' ? props.projectRoot : '', status: status.value === 'all' ? '' : status.value, search: search.value.trim() }));
 let generation = 0;
 async function load(targetPage = page.value) {
   const serial = ++generation;
@@ -78,6 +82,7 @@ function exportRows() {
         <SSelect v-model="scope" class="history-filter" size="sm"
           :items="[{ label: '全部工作区', value: 'all' }, ...(projectRoot ? [{ label: '当前项目', value: 'project' }] : [])]"
           :trigger-props="{ 'aria-label': '记录范围' }" />
+        <SSelect v-model="pluginFilter" size="sm" :items="[{label:'全部插件',value:'all'}, ...Array.from(pluginState, ([value,p]) => ({ value, label:p.name }))]" :trigger-props="{ 'aria-label':'插件筛选' }" />
         <SSelect v-model="status" class="history-filter" size="sm"
           :items="[{ label: '全部结果', value: 'all' }, ...Object.entries(statusLabels).map(([value,label]) => ({ value, label }))]"
           :trigger-props="{ 'aria-label': '操作结果' }" />
@@ -96,7 +101,7 @@ function exportRows() {
         <li v-for="row in rows" :key="row.id">
           <div class="record-row">
             <div class="section-stack history-details">
-              <h2><time :datetime="new Date(row.at).toISOString()" :title="new Date(row.at).toLocaleString()">{{ timeOfDay.format(row.at) }}</time> · {{ row.action }}</h2>
+              <h2><time :datetime="new Date(row.at).toISOString()" :title="new Date(row.at).toLocaleString()">{{ timeOfDay.format(row.at) }}</time> · {{ row.action }} <STag v-if="row.pluginId && pluginState.get(row.pluginId)?.enabled === false" size="sm" color="secondary">已禁用</STag></h2>
               <div class="inline-group">
                 <STag size="sm" variant="soft" :color="statusColors[row.status as keyof typeof statusColors] || 'accent'">
                   <span class="history-status-dot" />{{ statusLabels[row.status] || row.status }}

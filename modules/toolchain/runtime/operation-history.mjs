@@ -156,13 +156,18 @@ export function saveDocument(ctx, kind, before, after, action, target = '') {
     return commit(ctx, kind, action, target, changes, next);
   });
 }
+const actionPlugins = new Map([
+  ['创建 Git 快照','git-safety'], ['结束进程','port-radar'], ['写入 AI 工具配置','ai-harness'],
+  ['同步项目规则','ai-harness'], ['配置 AI 工具','ai-harness'], ['安装 Skill','ai-harness'], ['卸载 Skill','ai-harness'],
+]);
 function publicEntry(entry) {
   const { id, project, action, target, caller, at, finished, parent } = entry;
   let status = entry.status;
   if (status === 'pending' && Number.isInteger(entry.pid)) {
     try { process.kill(entry.pid, 0); } catch (err) { if (err.code === 'ESRCH') status = 'interrupted'; }
   }
-  return { id, project, action, target, caller, at, finished, parent, status, restoreUncertain: Boolean(entry.restoreUncertain),
+  const pluginId = entry.pluginId ?? (entry.remote?.undo || action.includes('飞书记录') ? 'quiteer-plugin-feishu-tables' : actionPlugins.get(action));
+  return { id, project, action, target, caller, at, finished, parent, status, ...(pluginId && { pluginId }), restoreUncertain: Boolean(entry.restoreUncertain),
     restorable: Boolean((entry.changes?.length && (status === 'success' || status === 'interrupted')) ||
       (entry.archive && status === 'success') || (entry.remote?.undo && status === 'success' && !entry.restoring && !entry.restoreUncertain && !entry.restoredAt)) };
 }
@@ -187,6 +192,7 @@ export function listHistory(ctx, filter = {}, unreadable) {
     }
     if (!entry || (filter.project && entry.project !== filter.project)) return [];
     const row = publicEntry(entry);
+    if (filter.pluginId && row.pluginId !== filter.pluginId) return [];
     if (filter.status && filter.status !== row.status) return [];
     return !needle || (Object.hasOwn(aliases, needle) && row.action.includes(aliases[needle])) || [row.action, row.target, row.caller, row.project, row.id].some(v => v?.toLowerCase().includes(needle)) ? [row] : [];
   }).toSorted((a, b) => b.at - a.at || b.id.localeCompare(a.id));

@@ -13,6 +13,7 @@ defineProps<{
   cacheBytes?: number;
 }>();
 const emit = defineEmits<{
+  presets: []; onboard: [];
   notifications: [];
   shortcuts: [enabled: boolean];
   workspaces: [];
@@ -64,6 +65,8 @@ function goTo(id: string) {
               <span>{{ item.label }}</span>
             </SButton>
           </div>
+          <div class="inline-group"><SButton variant="outline" size="sm" @click="emit('presets')">切换岗位预设</SButton>
+            <SButton variant="ghost" size="sm" @click="emit('onboard')">重新引导</SButton></div>
         </SCard>
       </section>
       <section id="workspace-paths" tabindex="-1">

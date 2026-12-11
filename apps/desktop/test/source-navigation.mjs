@@ -54,6 +54,7 @@ try {
   assert.equal(await page.getByText('新增接口', { exact: true }).count(), 0);
   await nav.getByRole('button', { name: '插件', exact: true }).click();
   await page.getByRole('region', { name: '插件中心' }).getByRole('heading', { name: /^插件市场/ }).waitFor();
+  const hasPortRadar = await page.locator('.marketplace-card').filter({ has: page.getByRole('heading', { name: /端口雷达/ }) }).count() > 0;
   await page.getByRole('button', { name: '刷新插件', exact: true }).click();
   await page.getByRole('heading', { name: '已发现插件 (2)' }).waitFor();
   assert.equal(await page.getByRole('heading', { name: /任务包列表/ }).count(), 0);
@@ -88,6 +89,24 @@ try {
   await palette.waitFor({ state: 'hidden' });
   assert.deepEqual(errors, []);
 
+  const fresh = await browser.newPage();
+  try {
+    await fresh.goto('http://127.0.0.1:' + server.httpServer.address().port);
+    const onboarding = fresh.getByRole('dialog', { name:'选择岗位预设' });
+    await onboarding.getByRole('button', { name:'测试验收' }).click();
+    const preview = '将为你挂载顶栏：飞书表格 · 蓝湖原型' + (hasPortRadar ? ' · 端口雷达' : '');
+    await onboarding.getByText(preview, { exact: true }).waitFor();
+    await onboarding.getByRole('button', { name:'先以最小工作台进入' }).click();
+    await fresh.reload();
+    await fresh.getByRole('button', { name:'+ 添加工作区' }).waitFor();
+    assert.equal(await onboarding.count(), 0);
+    await fresh.getByRole('navigation', { name:'工作台主导航' }).getByRole('button', { name:'设置', exact:true }).click();
+    await fresh.getByRole('button', { name:'重新引导' }).click();
+    await onboarding.waitFor();
+  } finally {
+    await fresh.close();
+  }
+
   for (const [userAgent, nativeLabel, nativeAvailable] of [
     ['Mozilla/5.0 (Windows NT 10.0)', /Windows-MCP/, true],
     ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', /Peekaboo/, true],
@@ -95,7 +114,10 @@ try {
   ]) {
     const setup = await browser.newPage({ userAgent });
     try {
-      await setup.goto('http://127.0.0.1:' + server.httpServer.address().port);
+      await setup.addInitScript(() => localStorage.setItem('quiteer-loom:workspaces', JSON.stringify([
+        { id:'ui-fixture', name:'UI Fixture', path:'/tmp/ui-fixture', sources:[] },
+      ])));
+      await setup.goto('http://127.0.0.1:' + server.httpServer.address().port + '/?project=/tmp/ui-fixture');
       await setup.getByRole('button', { name: 'AI 接入', exact: true }).click();
       await setup.getByText('MCP 端点', { exact: true }).click();
       const tools = setup.getByLabel('选择 AI 工具', { exact: true });

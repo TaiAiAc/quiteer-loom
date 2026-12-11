@@ -9,7 +9,7 @@ import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 import { previewRecord, writeTrackedRecord } from '../../plugins/feishu-tables/src/record-history.mjs';
 import { getTaskPacket, manageTaskVersion } from '../src/tools/task-packet.js';
 import { materializeTableArchive } from '../../plugins/feishu-tables/src/materializer.mjs';
-import { lookupHistory } from '../runtime/operation-history.mjs';
+import { lookupHistory, traceOperation } from '../runtime/operation-history.mjs';
 
 function workspace(t: TestContext) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-history-'));
@@ -193,4 +193,12 @@ test('a failed journal unlink preserves the archive and a damaged archive cannot
   assert.throws(() => restoreHistory(ctx, entry.id, true), /附件数/);
   fs.writeFileSync(payload, 'first');
   assert.equal(restoreHistory(ctx, entry.id, true, previewRestore(ctx, entry.id).token).restored, true);
+});
+
+test('plugin filters retain historical operations independently of the active catalog', async t => {
+  const { ctx } = workspace(t);
+  await traceOperation(ctx, '创建 Git 快照', 'before-edit', () => {});
+  await traceOperation(ctx, '结束进程', '4711', () => {});
+  assert.deepEqual(listHistory(ctx, { pluginId: 'git-safety' }).map(row => row.target), ['before-edit']);
+  assert.equal(listHistory(ctx).length, 2);
 });
