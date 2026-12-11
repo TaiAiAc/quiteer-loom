@@ -8,3 +8,5 @@ Loom v0.4.0 的内置 `workspace-page` 插件 `lanhu-design`。已有「资料�
 - 页面正文与 PNG 归档于工作区影子目录的 `plugins/lanhu-design/snapshots/`。首次访问或查看缓存状态时，旧的 `lanhu-snapshots/` 会搬迁至此。`loom plugin cache clear lanhu-design --json` 清除快照和截图。应用会在队列结束后允许清除缓存。账号会话和服务端限流记录分别保留。
 
 只打包工具链时，已有原型读取与目录操作继续工作。插件凭据配置、体检和熔断记录随插件适配器提供。
+
+已确认的 Axure 空白页以 0 字计入已同步并在缓存预览中标明。页面数据加载失败或无法验证的空结果进入重试。刷新得到空白结果时，已有的有效正文和截图会保留。

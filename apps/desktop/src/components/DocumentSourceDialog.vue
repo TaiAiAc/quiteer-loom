@@ -45,6 +45,7 @@ const treeScope = ref<'all' | 'selected' | 'synced'>('all');
 const activePreviewUrl = ref('');
 const screenshotPath = ref('');
 const previewPending = ref(false);
+const previewBlank = ref(false);
 let previewRevision = 0;
 const previewSearch = ref('');
 const nextPullAt = ref(0);
@@ -408,6 +409,7 @@ async function previewCachedPage(page: LanhuCatalogPage) {
   error.value = '';
   activePreviewUrl.value = page.url;
   preview.value = '';
+  previewBlank.value = false;
   previewSearch.value = '';
   screenshotPath.value = '';
   previewPending.value = Boolean(page.syncedAt);
@@ -417,6 +419,7 @@ async function previewCachedPage(page: LanhuCatalogPage) {
     if (disposed || revision !== previewRevision) return;
     previewTitle.value = res.page?.title ?? page.title;
     preview.value = res.page?.body ?? '';
+    previewBlank.value = res.page?.blank === true && res.page.body === '';
     screenshotPath.value = res.page?.screenshotPath ?? '';
   } catch (e) {
     if (!disposed && revision === previewRevision) error.value = String(e);
@@ -534,8 +537,8 @@ onMounted(async () => {
                     <span v-else class="lanhu-tree-label" :title="item.data.label">{{ item.data.label }}</span>
                     <span v-if="item.data.isFolder" class="lanhu-tree-count">{{ item.data.leafCount }}</span>
                     <STag v-else-if="failuresByUrl.has(item.value)" color="destructive" variant="soft" size="sm" :title="failuresByUrl.get(item.value)">失败</STag>
-                    <STag v-else-if="item.data.page?.syncedAt" :color="item.data.page.charCount === 0 ? 'accent' : 'success'" variant="soft" size="sm"
-                      :title="formatFullSyncTime(item.data.page.syncedAt)">{{ item.data.page.charCount === 0 ? '空白页' : '已同步' }}</STag>
+                    <STag v-else-if="item.data.page?.syncedAt" :color="item.data.page.blank ? 'accent' : 'success'" variant="soft" size="sm"
+                      :title="formatFullSyncTime(item.data.page.syncedAt)">{{ item.data.page.blank ? '空白页' : '已同步' }}</STag>
                   </div>
                 </STreeItem>
               </template>
@@ -561,6 +564,7 @@ onMounted(async () => {
           <div class="loom-lanhu-canvas">
             <DesktopPaneEmpty v-if="previewPending" description="正在读取本地缓存…" />
             <DesktopPaneEmpty v-else-if="!activePreviewPage" description="选择目录中的页面查看本地缓存" />
+            <DesktopPaneEmpty v-else-if="previewBlank" description="原型已同步，此页为已确认的空白页。" />
             <DesktopPaneEmpty v-else-if="!parsedPreviewBlocks.length" :description="previewSearch ? '没有匹配的内容片段' : failuresByUrl.get(activePreviewUrl) || (activePreviewPage.syncedAt ? '页面缓存没有可显示的正文' : '该页面尚未拉取到本地')" />
             <article v-else class="loom-lanhu-preview-text" aria-label="缓存正文">
               <p v-for="(block, index) in parsedPreviewBlocks" :key="index">{{ block }}</p>

@@ -853,6 +853,7 @@ export interface LanhuCatalogPage {
   playerUrl?: string;
   syncedAt?: number;
   charCount?: number;
+  blank?: true;
 }
 
 export interface LanhuCatalogState {
@@ -867,6 +868,7 @@ export interface LanhuCachedPage {
   title: string;
   url: string;
   body: string;
+  blank?: true;
   at: number;
   screenshotPath?: string;
 }

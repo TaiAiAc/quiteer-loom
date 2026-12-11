@@ -311,6 +311,7 @@ test('MCP waits for slow report-back and sends one Bitable batch, surfacing API 
   const writes: string[] = [];
   const rows = [{ record_id: 'recA', fields: { 进度: '待修', 说明: '' } }, { record_id: 'recB', fields: { 进度: '待修', 说明: '' } }];
   let rejectWrite = false, omitReceipt = false;
+  let pendingReceipt: Promise<void> | undefined;
   const { client, ws, ipc } = await feishuFixture(t, async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     const api = req.url!.split('?')[0];
@@ -327,6 +328,7 @@ test('MCP waits for slow report-back and sends one Bitable batch, surfacing API 
     const records = input.records ?? [{ record_id: 'recA', fields: input.fields }];
     for (const rec of records) Object.assign(rows.find(row => row.record_id === rec.record_id)!.fields, rec.fields);
     if (req.method === 'PUT') await delay(2200);
+    if (pendingReceipt) await pendingReceipt;
     res.end(JSON.stringify({ code: 0, data: { records: omitReceipt ? records.slice(1) : records, record: records[0] } }));
   });
   const fields = { query: 'bugs', statusField: '进度', noteField: '说明' };
@@ -363,7 +365,13 @@ test('MCP waits for slow report-back and sends one Bitable batch, surfacing API 
   // Simulate a caller with a shorter deadline while the plugin still owns the write.
   omitReceipt = false;
   const previousEntries = new Set(fs.readdirSync(journal));
-  await assert.rejects(ipc.call('report_back_source', { ...fields, records }, 5), /IPC request.*timed out.*回填结果未知/);
+  let releaseReceipt!: () => void;
+  pendingReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
+  try {
+    await assert.rejects(ipc.call('report_back_source', { ...fields, records }, 5), /IPC request.*timed out.*回填结果未知/);
+  } finally {
+    releaseReceipt();
+  }
   await waitFor(async () => fs.readdirSync(journal).filter(f => f.endsWith('.json') && !previousEntries.has(f))
     .filter(f => JSON.parse(fs.readFileSync(path.join(journal, f), 'utf8')).status === 'success').length === 2);
   assert.equal(writes.length, 5);
@@ -587,6 +595,50 @@ test('Lanhu stdio returns only the current prototype, selects sitemap pages and 
     assert.equal((await ipc.call<{compactText:string}>('document_login', {alias:'checkout', action:'status'})).compactText, '未保存登录');
     assert.deepEqual(fs.readdirSync(project), []);
   });
+
+test('Lanhu reader confirms Axure blanks only with intact published page data', {
+  skip: !process.env.LOOM_TEST_LANHU_BROWSER,
+}, async t => {
+  const { chromium } = await import('playwright-core');
+  const packaged = process.env.LOOM_TEST_PACKAGED_TOOLCHAIN;
+  const { readLanhu, readLanhuPagesBatch } = packaged
+    ? await import(pathToFileURL(path.join(packaged, 'dist/tools/lanhu-reader.js')).href) as typeof import('../src/tools/lanhu-reader.js')
+    : await import('../src/tools/lanhu-reader.js');
+  const browser = await chromium.launch({ executablePath: process.env.QUITEER_BROWSER_PATH, chromiumSandbox: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const newPage = context.newPage.bind(context);
+  t.mock.method(context, 'newPage', async () => {
+    const page = await newPage();
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      assert.equal(url.origin, 'https://axure-file.lanhuapp.com');
+      switch (url.pathname) {
+        case '/blank/data.js': return route.fulfill({ status: 200, contentType: 'text/javascript', body: '/* published page data */' });
+        case '/broken/data.js': return route.fulfill({ status: 503, body: 'unavailable' });
+        case '/blank.html':
+        case '/broken.html': {
+          const directory = url.pathname.slice(1, -5);
+          return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<html><head><title>Blank</title><script src="/' +
+            directory + '/data.js"></script></head><body><div id="base"></div></body></html>' });
+        }
+        case '/content.html': return route.fulfill({ contentType: 'text/html; charset=utf-8',
+          body: '<html><body><div id="base"><p class="ax_default">有效原型正文</p></div></body></html>' });
+        default: return route.fulfill({ status: 404 });
+      }
+    });
+    return page;
+  });
+  const source = new URL('https://axure-file.lanhuapp.com/blank.html');
+  const pages = await readLanhuPagesBatch(context, source, ['blank', 'broken', 'content'].map(title => ({
+    title, url: new URL('/' + title + '.html', source).href,
+  })), { delayRangeMs: [0, 0] });
+  assert.deepEqual(pages.map(page => [page.title, page.body, page.blank]), [
+    ['blank', '', true], ['broken', '', undefined], ['content', '有效原型正文', undefined],
+  ]);
+  assert.match(await readLanhu(context, source, '读取原型'), /已确认空白页（0 字）/);
+  await assert.rejects(readLanhu(context, new URL('/broken.html', source), '读取原型'), /页面数据加载失败/);
+});
 
 test('Lanhu cooldown survives daemon restart, shares a user slot, and keeps snapshot contents project-private', async t => {
   const { readLanhuSnapshot, retryAfter, requestsLanhuPull, clearLanhuCooldown, LanhuAuthError } = await import('../src/tools/lanhu-policy.js');
