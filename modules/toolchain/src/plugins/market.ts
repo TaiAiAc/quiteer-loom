@@ -17,9 +17,13 @@ import { hasLanhuSession } from '../tools/document-session.js';
 import { listConfiguredSources } from '../tools/sources-registry.js';
 
 const SENTRY_ID = 'sentry-observability';
-const packagedSentry = new URL('../../../plugins/sentry-observability/plugin.json', import.meta.url);
-const sentryManifest = fs.existsSync(packagedSentry) ? packagedSentry
-  : new URL('../../../../plugins/sentry-observability/plugin.json', import.meta.url);
+// Source plugins live at the repository root. Installed plugins are siblings of toolchain.
+const toolchainParent = new URL('../../../', import.meta.url);
+const sentryManifest = new URL(
+  path.basename(fileURLToPath(toolchainParent)) === 'modules'
+    ? '../plugins/sentry-observability/plugin.json' : 'plugins/sentry-observability/plugin.json',
+  toolchainParent,
+);
 const loadSentry = () => loadPluginModule<{
   doctor(ctx: PluginRuntimeContext): Promise<PluginDoctorCheck[]>;
   execute(ctx: PluginRuntimeContext, action: string, input: Record<string,string>): Promise<{ issues?: {id:string; project:string; title:string}[]; packet?: object; markdown?: string }>;

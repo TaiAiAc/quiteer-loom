@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +16,11 @@ test('Sentry lifecycle, scoped GETs, release filtering and deterministic redacte
   const project = path.join(root, 'host');
   fs.mkdirSync(project);
   const ws = new ShadowWorkspace(project, path.join(root, 'cache'));
-  const market = new PluginMarket(ws, path.join(root, 'config'));
+  const packaged = process.env.LOOM_TEST_PACKAGED_TOOLCHAIN;
+  const Market = packaged
+    ? (await import(pathToFileURL(path.join(packaged, 'dist/plugins/market.js')).href)).PluginMarket as typeof PluginMarket
+    : PluginMarket;
+  const market = new Market(ws, path.join(root, 'config'));
   const id = 'sentry-observability';
   const token = 'sensitive-test-token';
   const captured: URL[] = [];
@@ -58,6 +62,15 @@ test('Sentry lifecycle, scoped GETs, release filtering and deterministic redacte
     assert.ok((await call('plugin_config_set', { key, value })).ok);
   }
   assert.equal((await call('plugin_doctor')).ok, false);
+  await call('plugin_config_set', { key: 'authToken', value: '' });
+  const envToken = process.env.SENTRY_AUTH_TOKEN;
+  try {
+    process.env.SENTRY_AUTH_TOKEN = token;
+    assert.ok((await call('plugin_doctor')).ok);
+  } finally {
+    if (envToken === undefined) delete process.env.SENTRY_AUTH_TOKEN;
+    else process.env.SENTRY_AUTH_TOKEN = envToken;
+  }
   await call('plugin_config_set', { key: 'authToken', value: token });
   assert.ok((await call('plugin_doctor')).ok);
   const query = (action: string, input = {}) => call('plugin_sentry', { action, input });

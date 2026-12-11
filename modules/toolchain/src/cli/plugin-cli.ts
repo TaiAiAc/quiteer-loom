@@ -23,7 +23,7 @@ export function parsePluginArgs(argv: string[]) {
   const action = args.shift();
   const command = aliases.get(action === 'config' || action === 'cache' ? action + ' ' + args.shift() : action ?? '');
   const invalid = () => new PluginError('INVALID_PLUGIN_REQUEST',
-    'Usage: loom plugin list|schema|doctor|enable|disable|config get|config set|cache clear|status|logs|restart|recover [id] [--project dir] --json');
+    'Usage: loom plugin sentry_list_issues|sentry_get_crash_packet|sentry_release_regressions [filters] --json, or loom plugin list|schema|doctor|enable|disable|config get|config set|cache clear|status|logs|restart|recover [id] [--project dir] --json');
   if (!command) throw invalid();
   const id = command === 'plugin_sentry' ? 'sentry-observability' : command === 'plugin_list' || command === 'plugin_status' ? undefined : args.shift();
   if (id?.startsWith('-') || (id === undefined && command !== 'plugin_list' && command !== 'plugin_status')) throw invalid();

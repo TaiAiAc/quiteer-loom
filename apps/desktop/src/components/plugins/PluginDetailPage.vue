@@ -60,7 +60,9 @@ async function queryIssues(action: string, issueId?: string) {
   issueError.value = '';
   loadingIssues.value = true;
   try {
-    const input = action === 'sentry_release_regressions' ? { release: release.value.trim() } : issueId ? { issueId } : undefined;
+    const input: Record<string, string> = {};
+    if (issueId) input.issueId = issueId;
+    if (action === 'sentry_release_regressions') input.release = release.value.trim();
     const result = await props.sentry(action, input);
     if (current !== revision) return;
     if (action === 'sentry_release_regressions') regressions.value = result.issues;

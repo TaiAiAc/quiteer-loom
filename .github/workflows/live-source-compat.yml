@@ -74,3 +74,11 @@ jobs:
         run: |
           cp -R apps/desktop/src-tauri/resources/toolchain "$RUNNER_TEMP/lanhu-toolchain"
           LOOM_TEST_PACKAGED_TOOLCHAIN="$RUNNER_TEMP/lanhu-toolchain" node --import tsx --test --test-name-pattern='Lanhu stdio' modules/toolchain/test/live-sources.test.ts
+
+      - name: Verify Sentry from the isolated plugin bundle
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/sentry-runtime/plugins"
+          cp -R apps/desktop/src-tauri/resources/toolchain "$RUNNER_TEMP/sentry-runtime/toolchain"
+          cp -R apps/desktop/src-tauri/resources/plugins/sentry-observability "$RUNNER_TEMP/sentry-runtime/plugins/"
+          LOOM_TEST_PACKAGED_TOOLCHAIN="$RUNNER_TEMP/sentry-runtime/toolchain" npx --no-install tsx --test --test-name-pattern="Sentry lifecycle" modules/toolchain/test/sentry-observability.test.ts
