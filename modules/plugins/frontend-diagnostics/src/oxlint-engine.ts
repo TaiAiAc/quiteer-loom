@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
-import type { DiagnosticsStore } from '../diagnostics/store.js';
+import type { DiagnosticSink } from './host.js';
 import type { DiagnosticSeverity, UnifiedDiagnostic } from '@shadow/protocol';
 import type { EngineState, TriggerLintResult } from '@shadow/protocol';
-import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import type { DiagnosticsWorkspace } from './host.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -116,13 +116,22 @@ export interface OxlintEngineOptions {
   binaryPath?: string;
   /** 防抖窗口（ms），默认 60ms，保证高频改代码下 <100ms 响应 */
   debounceMs?: number;
+  run?: typeof runOxlintAllowingLintErrors;
 }
 
 export class OxlintEngine {
-  private readonly workspace: ShadowWorkspace;
-  private readonly store: DiagnosticsStore;
+  private readonly workspace: DiagnosticsWorkspace;
+  private readonly store: DiagnosticSink;
   private readonly binaryPath?: string;
   private readonly debounceMs: number;
+  private readonly run: typeof runOxlintAllowingLintErrors;
+
+  private epoch = 0;
+  private fullEpoch = 0;
+  private latestFullStarted = 0;
+  private readonly files = new Map<string, { epoch: number; pending: boolean; failure?: string }>();
+  private fullFailure?: { epoch: number; detail: string };
+  private readonly scans = new Map<number, AbortController>();
 
   private pendingFiles = new Set<string>();
   private debounceTimer: NodeJS.Timeout | null = null;
@@ -134,18 +143,22 @@ export class OxlintEngine {
   };
 
   constructor(
-    workspace: ShadowWorkspace,
-    store: DiagnosticsStore,
+    workspace: DiagnosticsWorkspace,
+    store: DiagnosticSink,
     options: OxlintEngineOptions = {},
   ) {
     this.workspace = workspace;
     this.store = store;
     this.binaryPath = options.binaryPath;
     this.debounceMs = options.debounceMs ?? 60;
+    this.run = options.run ?? runOxlintAllowingLintErrors;
   }
 
   public getState(): EngineState {
-    return { ...this.state };
+    if (!this.active) return { ...this.state };
+    const failure = this.fullFailure?.detail ?? [...this.files.values()].find(file => file.failure)?.failure;
+    if (failure) return { ...this.state, status: 'error', detail: failure };
+    return { ...this.state, status: this.scans.size || this.pendingFiles.size ? 'running' : this.state.status };
   }
 
   public start(): void {
@@ -153,13 +166,18 @@ export class OxlintEngine {
     this.state = {
       name: 'oxlint',
       active: true,
-      status: 'ready',
-      lastUpdatedAt: new Date().toISOString(),
+      status: 'running',
     };
   }
 
   public stop(): void {
     this.active = false;
+    for (const controller of this.scans.values()) controller.abort();
+    this.scans.clear();
+    this.files.clear();
+    this.fullEpoch = 0;
+    this.latestFullStarted = 0;
+    this.fullFailure = undefined;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -179,7 +197,9 @@ export class OxlintEngine {
     if (!this.active || !isLintableFile(filePath)) {
       return;
     }
-    this.pendingFiles.add(this.workspace.toProjectRelativePath(filePath));
+    const file = this.store.normalizeFilePath(filePath);
+    this.pendingFiles.add(file);
+    this.files.set(file, { epoch: ++this.epoch, pending: true });
 
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
@@ -188,12 +208,19 @@ export class OxlintEngine {
       const batch = Array.from(this.pendingFiles);
       this.pendingFiles.clear();
       this.debounceTimer = null;
-      void this.lintFiles(batch);
+      if (batch.length) void this.lintFiles(batch);
     }, this.debounceMs);
   }
 
+  public invalidateRemovedFile(filePath: string): void {
+    const file = this.store.normalizeFilePath(filePath);
+    this.pendingFiles.delete(file);
+    this.files.set(file, { epoch: ++this.epoch, pending: false });
+    this.store.replaceFilesForSource('oxlint', [file], []);
+  }
+
   /**
-   * 立即执行全量或增量文件扫描，并将结果写入 DiagnosticsStore
+   * 立即执行全量或增量文件扫描，并将结果写入 DiagnosticSink
    */
   public async lintFiles(targetFiles?: string[]): Promise<TriggerLintResult> {
     const startMs = Date.now();
@@ -201,18 +228,23 @@ export class OxlintEngine {
     const normalizedTargets = isFullScan
       ? ['.']
       : targetFiles
-          .map((f) => this.workspace.toProjectRelativePath(f))
+          .map((f) => this.store.normalizeFilePath(f))
           .filter((f) => isLintableFile(f));
 
     if (!isFullScan && normalizedTargets.length === 0) {
       return { scannedFiles: [], durationMs: 0 };
     }
 
-    this.state = {
-      ...this.state,
-      active: true,
-      status: 'running',
-    };
+    if (!this.active) return { scannedFiles: [], durationMs: 0, lintFailure: 'Oxlint is stopped' };
+
+    const epoch = ++this.epoch;
+    const scan = new AbortController();
+    this.scans.set(epoch, scan);
+    if (isFullScan) this.latestFullStarted = epoch;
+    for (const file of isFullScan ? [] : normalizedTargets) {
+      this.pendingFiles.delete(file);
+      this.files.set(file, { epoch, pending: true });
+    }
 
     const args = ['--format', 'json'];
     if (fs.existsSync(this.workspace.paths.oxlintConfigPath)) {
@@ -224,36 +256,72 @@ export class OxlintEngine {
       const resolved = this.binaryPath
         ? { cmd: this.binaryPath, prefixArgs: [] as string[] }
         : resolveOxlintInvocation(this.workspace.paths.projectRoot);
-      const { stdout } = await runOxlintAllowingLintErrors(
+      const { stdout } = await this.run(
         resolved.cmd,
         [...resolved.prefixArgs, ...args],
         this.workspace.paths.projectRoot,
+        scan.signal,
       );
       const diagnostics = parseOxlintJsonOutput(stdout, this.workspace.paths.projectRoot, true);
 
-      if (isFullScan) {
-        this.store.replaceSourceDiagnostics('oxlint', diagnostics);
-      } else {
-        this.store.replaceFilesForSource('oxlint', normalizedTargets, diagnostics);
+      if (scan.signal.aborted) throw new Error('Oxlint was stopped before the scan completed');
+      if (epoch >= this.fullEpoch) {
+        // Keep newer file decisions, including successful empty reports and deletions.
+        if (isFullScan) {
+          const preserve = new Set<string>();
+          for (const [file, latest] of this.files) {
+            if (latest.epoch > epoch) preserve.add(file);
+            else this.files.delete(file);
+          }
+          this.store.replaceSourceDiagnostics('oxlint', diagnostics, preserve);
+          this.fullEpoch = epoch;
+          if (!this.fullFailure || this.fullFailure.epoch <= epoch) this.fullFailure = undefined;
+        } else {
+          const current = normalizedTargets.filter(file => this.files.get(file)?.epoch === epoch);
+          const currentFiles = new Set(current);
+          this.store.replaceFilesForSource('oxlint', current,
+            diagnostics.filter(diagnostic => currentFiles.has(this.store.normalizeFilePath(diagnostic.file))));
+          for (const file of current) this.files.set(file, { epoch, pending: false });
+        }
       }
 
-      this.state = {
-        name: 'oxlint',
-        active: true,
-        status: 'ready',
-        lastUpdatedAt: new Date().toISOString(),
-      };
-      return { scannedFiles: normalizedTargets, durationMs: Date.now() - startMs };
+      this.state = { name: 'oxlint', active: true, status: 'ready', lastUpdatedAt: new Date().toISOString() };
+      const incomplete = this.getFreshFailure(targetFiles);
+      return incomplete ? { scannedFiles: [], durationMs: Date.now() - startMs, lintFailure: incomplete }
+        : { scannedFiles: normalizedTargets, durationMs: Date.now() - startMs };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      this.state = {
-        name: 'oxlint',
-        active: true,
-        status: 'error',
-        lastUpdatedAt: new Date().toISOString(),
-        detail,
-      };
+      if (!scan.signal.aborted && epoch >= this.fullEpoch) {
+        if (isFullScan && (!this.fullFailure || this.fullFailure.epoch <= epoch)) {
+          this.fullFailure = { epoch, detail };
+        } else if (!isFullScan) {
+          for (const file of normalizedTargets) {
+            if (this.files.get(file)?.epoch === epoch) this.files.set(file, { epoch, pending: false, failure: detail });
+          }
+        }
+      }
       return { scannedFiles: [], durationMs: Date.now() - startMs, lintFailure: detail };
+    } finally {
+      this.scans.delete(epoch);
+    }
+  }
+
+  getFreshFailure(targetFiles?: string[]): string | undefined {
+    if (!this.active) return 'Oxlint is stopped';
+    if (!targetFiles?.length) {
+      if (this.fullFailure) return this.fullFailure.detail;
+      if (!this.fullEpoch || this.latestFullStarted > this.fullEpoch) return 'Oxlint has no current full scan';
+      for (const file of this.files.values()) {
+        if (file.failure || file.pending) return file.failure ?? 'A newer Oxlint scan is still running';
+      }
+      return;
+    }
+    for (const target of targetFiles.filter(isLintableFile)) {
+      const file = this.files.get(this.store.normalizeFilePath(target));
+      if (file?.failure) return file.failure;
+      if (file?.pending) return 'A newer Oxlint scan is still running';
+      if (!file && this.fullFailure) return this.fullFailure.detail;
+      if (!file && !this.fullEpoch) return 'Oxlint has no current scan for the requested files';
     }
   }
 }
@@ -263,11 +331,10 @@ export function isLintableFile(filePath: string): boolean {
 }
 
 function resolveOxlintInvocation(projectRoot: string): { cmd: string; prefixArgs: string[] } {
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
   const scriptCandidates = [
     path.join(projectRoot, 'node_modules', 'oxlint', 'bin', 'oxlint'),
-    path.resolve(moduleDir, '../../node_modules/oxlint/bin/oxlint'),
-    path.resolve(moduleDir, '../../../../node_modules/oxlint/bin/oxlint'),
+    ...createRequire(new URL('../../../toolchain/package.json', import.meta.url)).resolve.paths('oxlint')!
+      .map(modules => path.join(modules, 'oxlint', 'bin', 'oxlint')),
   ];
   for (const script of scriptCandidates) {
     if (fs.existsSync(script)) {
@@ -286,10 +353,12 @@ async function runOxlintAllowingLintErrors(
   binaryPath: string,
   args: string[],
   cwd: string,
+  signal: AbortSignal,
 ): Promise<{ stdout: string; stderr: string }> {
   try {
     return await execFileAsync(binaryPath, args, {
       cwd,
+      signal,
       shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(binaryPath),
       windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,

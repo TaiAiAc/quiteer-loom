@@ -11,6 +11,9 @@ import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { doctorFeishu, FEISHU_MANIFEST, FEISHU_PLUGIN_ID, runFeishuCommand } from './feishu-adapter.js';
 import { runPluginProcess } from './process.js';
 import { AI_HARNESS_ID, AI_HARNESS_MANIFEST, loadAiHarness } from './ai-harness-adapter.js';
+import {
+  FRONTEND_DIAGNOSTICS_ID, FRONTEND_DIAGNOSTICS_MANIFEST, hasFrontendConfig, isFrontendConfig, loadFrontendDiagnostics,
+} from './frontend-diagnostics-adapter.js';
 import { LocalPluginStorage } from './storage.js';
 import { LANHU_MANIFEST, loadLanhuAdapter, loadPluginModule } from './adapters.js';
 import { LANHU_PLUGIN_ID, LanhuDeferredError, lanhuCooldown, migrateSnapshots, resetLanhuQueues } from '../tools/lanhu-policy.js';
@@ -55,6 +58,7 @@ function projectStacks(root: string, detectDbhubStacks?: typeof import('../../..
   for (let entry = pending.pop(); entry; entry = pending.pop()) {
     const children = fs.readdirSync(entry.dir, { withFileTypes: true });
     const files = new Set(children.filter((child) => child.isFile()).map((child) => child.name));
+    if ([...files].some(isFrontendConfig)) stacks.add(FRONTEND_DIAGNOSTICS_ID);
     if (files.has('Cargo.toml')) stacks.add('rust');
     if (files.has('pubspec.yaml')) stacks.add('dart');
     if (files.has('pubspec.yaml') && /^\s+sdk:\s+flutter\s*$/m.test(fs.readFileSync(path.join(entry.dir, 'pubspec.yaml'), 'utf8'))) {
@@ -128,7 +132,8 @@ export class PluginMarket {
   private readonly servers = new Map<string, { command: string; args: string[] }>();
   private readonly descriptorsOnly = new Set<string>();
 
-  constructor(private readonly workspace: ShadowWorkspace, private readonly configRoot = path.join(os.homedir(), '.config', 'quiteer-loom')) {
+  constructor(private readonly workspace: ShadowWorkspace, private readonly configRoot = path.join(os.homedir(), '.config', 'quiteer-loom'),
+    frontend?: { forceDefault?: boolean; doctor: () => PluginDoctorCheck[] }) {
     this.storage = marketStorage(workspace, configRoot);
     this.runtime = new PluginRuntimeManager(this.storage);
 
@@ -246,6 +251,19 @@ export class PluginMarket {
       this.reject(AI_HARNESS_ID, error);
     }
 
+    try {
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(FRONTEND_DIAGNOSTICS_MANIFEST)));
+      if (manifest.id !== FRONTEND_DIAGNOSTICS_ID) throw new Error('Built-in plugin ID mismatch.');
+      this.runtime.register(manifest, {
+        doctor: async () => {
+          await loadFrontendDiagnostics();
+          return frontend?.doctor() ?? [{ key: 'runtime', label: 'Frontend diagnostics', status: 'warn', detail: 'No diagnostic session is running.' }];
+        },
+      }, frontend?.forceDefault || hasFrontendConfig(workspace.paths.projectRoot));
+    } catch (error) {
+      this.reject(FRONTEND_DIAGNOSTICS_ID, error);
+    }
+
     for (const { manifest } of this.runtime.list(new Set())) {
       if (['graphify', 'context7', 'flutter-dart', 'web-electron-verify'].includes(manifest.id)) {
         this.cli.set(manifest.id, {
@@ -317,6 +335,15 @@ export class PluginMarket {
       if (report.errors.length) throw new PluginError('PLUGIN_CONFIG_INVALID', report.errors.join('\n'));
     }
     return result;
+  }
+
+  frontendSettings() {
+    if (!this.runtime.has(FRONTEND_DIAGNOSTICS_ID)) return;
+    const { status } = this.runtime.state(FRONTEND_DIAGNOSTICS_ID, 0);
+    if (status === 'disabled' || status === 'circuit_open') return;
+    return {
+      config: this.runtime.configGet(FRONTEND_DIAGNOSTICS_ID).values,
+    };
   }
 
   prepareLanhuCache(): void {

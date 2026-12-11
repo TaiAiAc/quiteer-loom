@@ -12,18 +12,14 @@ import type {
   TriggerLintResult,
   TypecheckFreshness,
 } from '@shadow/protocol';
-import { ensureShadowOxlintConfig } from '../config/oxlint-migrator.js';
-import { generateShadowTsconfig } from '../config/tsconfig-generator.js';
 import { inspectProjectContext } from '../context/project-context.js';
 import { feishuTaskMethods, PluginError, type FeishuTaskOperation, type FeishuTaskResult } from '@shadow/protocol';
 import { formatDiagnosticsCompact } from '../diagnostics/formatter.js';
 import { DiagnosticsStore } from '../diagnostics/store.js';
-import { isLintableFile, OxlintEngine } from '../engines/oxlint-engine.js';
-import { TypecheckEngine } from '../engines/typecheck-engine.js';
-import { FreshCycleGate } from '../engines/fresh-cycle-gate.js';
 import { IpcServer } from '../ipc/server.js';
 import { FEISHU_PLUGIN_ID, openWorkspaceFeishuTaskRequest } from '../plugins/feishu-adapter.js';
 import { PluginMarket, pluginFailure } from '../plugins/market.js';
+import { FRONTEND_DIAGNOSTICS_ID, isFrontendConfig, loadFrontendDiagnostics } from '../plugins/frontend-diagnostics-adapter.js';
 import { TelemetryTracker } from '../telemetry/tracker.js';
 import { analyzeFileImpact } from '../tools/file-impact.js';
 import { checkIpcBridge } from '../tools/ipc-bridge.js';
@@ -50,23 +46,8 @@ export interface DaemonOptions {
   vueTscBinary?: string;
 }
 
-const LINT_CONFIG_NAMES = new Set([
-  'eslint.config.mjs',
-  'eslint.config.js',
-  'eslint.config.cjs',
-  'eslint.config.ts',
-  '.eslintrc.json',
-  '.eslintrc.js',
-  '.eslintrc.cjs',
-  '.eslintrc.yml',
-  '.eslintrc.yaml',
-  '.oxlintrc.json',
-]);
-
-const TS_CONFIG_NAMES = new Set([
-  'tsconfig.json',
-  'tsconfig.app.json',
-  'tsconfig.web.json',
+const DIAGNOSTICS_LIFECYCLE_COMMANDS = new Set([
+  'plugin_enable', 'plugin_disable', 'plugin_config_set', 'plugin_cache_clear', 'plugin_restart', 'plugin_recover',
 ]);
 
 const IGNORED_DIRS = new Set([
@@ -122,18 +103,24 @@ export class ShadowToolchainDaemon {
   private readonly options: DaemonOptions;
   private readonly ipcServer: IpcServer;
   private pluginMarket?: PluginMarket;
-  private readonly oxlintEngine: OxlintEngine;
-  private typecheckConfigError?: string;
-  private typecheckEngine: TypecheckEngine | null = null;
+  private frontendDiagnostics?: InstanceType<Awaited<ReturnType<typeof loadFrontendDiagnostics>>['FrontendDiagnostics']>;
+  private frontendError?: string;
+  private frontendQueue = Promise.resolve();
   private readonly promptSources = new Map<string, string>();
-  private readonly typecheckCycleGate = new FreshCycleGate();
   private watcherClose: (() => Promise<void>) | null = null;
   private configReloadTimer: NodeJS.Timeout | null = null;
   private startedAt = 0;
   private running = false;
 
   private get market(): PluginMarket {
-    return this.pluginMarket ??= new PluginMarket(this.workspace);
+    return this.pluginMarket ??= new PluginMarket(this.workspace, undefined, {
+      forceDefault: this.options.enableLint === true || this.options.enableTypecheck === true ||
+        Boolean(this.options.oxlintBinary || this.options.ts7Binary || this.options.vueTscBinary),
+      doctor: () => this.frontendDiagnostics?.doctor() ?? [{
+        key: 'runtime', label: 'Frontend diagnostics', status: this.frontendError && this.frontendError !== 'Frontend diagnostics circuit is open.' ? 'fail' : 'warn',
+        detail: this.frontendError ?? 'Frontend diagnostics are disabled for this workspace.',
+      }],
+    });
   }
 
   constructor(options: DaemonOptions) {
@@ -151,10 +138,6 @@ export class ShadowToolchainDaemon {
       const target = [params.taskId, params.action, params.version, params.label].filter(Boolean).join(' ');
       return traceOperation(ctx, actions[method], target, run);
     });
-    this.oxlintEngine = new OxlintEngine(this.workspace, this.store, {
-      binaryPath: options.oxlintBinary,
-    });
-
     this.registerIpcHandlers();
   }
 
@@ -178,26 +161,17 @@ export class ShadowToolchainDaemon {
     this.startedAt = Date.now();
     this.workspace.ensureInitialized();
 
-    if (this.options.enableLint !== false) {
-      await ensureShadowOxlintConfig(this.workspace);
+    await this.startFrontendDiagnostics();
+    try {
+      await this.ipcServer.start();
+    } catch (error) {
+      this.frontendDiagnostics?.stop();
+      throw error;
     }
-
-    await this.ipcServer.start();
     this.running = true;
     this.workspace.writePid(process.pid);
 
-    if (this.options.enableLint !== false) {
-      this.oxlintEngine.start();
-      void this.oxlintEngine.lintFiles();
-    }
-
-    if (this.options.enableTypecheck !== false) {
-      this.restartTypecheck();
-    }
-
-    if (this.options.enableWatcher !== false && this.options.enableLint !== false) {
-      await this.startFileWatcher();
-    }
+    await this.syncFrontendWatcher();
 
     return this.getHealth();
   }
@@ -217,40 +191,88 @@ export class ShadowToolchainDaemon {
 
     this.pluginMarket?.runtime.abortActive();
     await closeDocumentLogins(this.workspace);
-    this.oxlintEngine.stop();
-    this.typecheckEngine?.stop();
+    await this.frontendQueue;
+    this.frontendDiagnostics?.stop();
+    this.frontendDiagnostics = undefined;
     await this.ipcServer.stop();
     this.workspace.clearPid();
     await this.unlock?.();
     this.unlock = undefined;
   }
 
-  private typecheckState(): DaemonHealthResult['engines']['typecheck'] {
-    return this.typecheckEngine?.getState() ?? {
-      name: 'ts7', active: false, status: this.typecheckConfigError ? 'error' : 'disabled',
-      detail: this.typecheckConfigError,
-    };
+  private async startFrontendDiagnostics(): Promise<void> {
+    this.frontendError = undefined;
+    if (this.options.enableLint === false && this.options.enableTypecheck === false) return;
+    try {
+      const settings = this.market.frontendSettings();
+      if (!settings) return;
+      await this.market.runtime.execute(FRONTEND_DIAGNOSTICS_ID, 'start', 'daemon', async ctx => {
+        const { FrontendDiagnostics, createDiagnosticsWorkspace } = await loadFrontendDiagnostics();
+        ctx.signal.throwIfAborted();
+        const workspace = createDiagnosticsWorkspace(this.workspace.paths.projectRoot, ctx.cachePath);
+        const engine = new FrontendDiagnostics(workspace, this.store, {
+          ...this.options,
+          enableLint: this.options.enableLint !== false && settings.config.lintEnabled !== false,
+          enableTypecheck: this.options.enableTypecheck !== false && settings.config.typecheckEnabled !== false,
+        });
+        this.frontendDiagnostics = engine;
+        ctx.signal.addEventListener('abort', () => engine.stop(), { once: true });
+        await engine.start();
+      });
+    } catch (error) {
+      this.frontendDiagnostics?.stop();
+      this.frontendDiagnostics = undefined;
+      this.frontendError = error instanceof Error ? error.message : String(error);
+    }
   }
 
-  private restartTypecheck(): void {
-    this.typecheckEngine?.stop();
-    this.typecheckEngine = null;
-    this.store.clearSource('ts7');
-    this.store.clearSource('vue-tsc');
-    this.typecheckConfigError = undefined;
-    try {
-      const config = generateShadowTsconfig(this.workspace);
-      this.typecheckEngine = new TypecheckEngine(this.workspace, this.store, {
-        ts7Binary: this.options.ts7Binary,
-        vueTscBinary: this.options.vueTscBinary,
-        fallbackTsconfigPath: config.sourceConfigPath,
-      }, this.typecheckCycleGate);
-      this.typecheckEngine.start();
-    } catch (error) {
-      this.typecheckEngine?.stop();
-      this.typecheckEngine = null;
-      this.typecheckConfigError = error instanceof Error ? error.message : String(error);
+  private async stopIneligibleFrontend(): Promise<void> {
+    if (!this.frontendDiagnostics) return;
+    const { status } = this.market.runtime.state(FRONTEND_DIAGNOSTICS_ID, 0);
+    if (status === 'disabled' || status === 'circuit_open') {
+      this.frontendDiagnostics.stop();
+      this.frontendDiagnostics = undefined;
+      if (status === 'circuit_open') this.frontendError = 'Frontend diagnostics circuit is open.';
+      await this.syncFrontendWatcher();
     }
+  }
+
+  private async runFrontendLint(params: TriggerLintParams): Promise<TriggerLintResult> {
+    const engine = this.frontendDiagnostics;
+    let result: TriggerLintResult | undefined;
+    if (engine) {
+      try {
+        return await this.market.runtime.execute(FRONTEND_DIAGNOSTICS_ID, 'lint', params.caller ?? 'cli', async ctx => {
+          const abort = () => engine.stop();
+          ctx.signal.addEventListener('abort', abort, { once: true });
+          try {
+            result = await engine.lintFiles(params.files);
+            if (result.lintFailure) throw new PluginError('PLUGIN_CALL_FAILED', result.lintFailure);
+            return result;
+          } finally {
+            ctx.signal.removeEventListener('abort', abort);
+          }
+        });
+      } catch (error) {
+        await this.stopIneligibleFrontend();
+        return result ?? { scannedFiles: [], durationMs: 0, lintFailure: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    return { scannedFiles: [], durationMs: 0, lintFailure: this.diagnosticStates().lint.detail ?? 'Oxlint is unavailable' };
+  }
+
+  private queueFrontend<T>(operation: () => Promise<T>): Promise<T> {
+    const task = this.frontendQueue.then(operation);
+    this.frontendQueue = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  private diagnosticStates(): DaemonHealthResult['engines'] {
+    const fallback = (name: string) => ({
+      name, active: false, status: this.frontendError ? 'error' as const : 'disabled' as const,
+      detail: this.frontendError ?? 'Frontend diagnostics plugin is disabled or unavailable',
+    });
+    return this.frontendDiagnostics?.states() ?? { lint: fallback('oxlint'), typecheck: fallback('ts7') };
   }
 
   public getHealth(): DaemonHealthResult {
@@ -264,10 +286,7 @@ export class ShadowToolchainDaemon {
       shadowDir: this.workspace.paths.rootDir,
       socketPath: this.workspace.paths.socketPath,
       uptimeMs: this.startedAt > 0 ? Date.now() - this.startedAt : 0,
-      engines: {
-        lint: this.oxlintEngine.getState(),
-        typecheck: this.typecheckState(),
-      },
+      engines: this.diagnosticStates(),
       summary: this.store.summarize(),
     };
   }
@@ -276,7 +295,29 @@ export class ShadowToolchainDaemon {
     this.ipcServer.register('health', () => this.getHealth());
     this.ipcServer.register('plugin_command', async (raw) => {
       try {
-        return await this.market.command(raw);
+        const { id, command } = (raw ?? {}) as { id?: string; command?: string };
+        if (id !== FRONTEND_DIAGNOSTICS_ID || !DIAGNOSTICS_LIFECYCLE_COMMANDS.has(command ?? '')) {
+          const result = await this.market.command(raw);
+          await this.stopIneligibleFrontend();
+          return result;
+        }
+        return await this.queueFrontend(async () => {
+          if (command === 'plugin_cache_clear') {
+            this.frontendDiagnostics?.stop();
+            this.frontendDiagnostics = undefined;
+          }
+          const result = await this.market.command(raw);
+          if (result.ok || command === 'plugin_cache_clear') {
+            this.frontendDiagnostics?.stop();
+            this.frontendDiagnostics = undefined;
+            if (this.running) await this.startFrontendDiagnostics();
+            await this.syncFrontendWatcher();
+          }
+          if (result.ok && this.frontendError) {
+            throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', this.frontendError);
+          }
+          return result;
+        });
       } catch (error) {
         return pluginFailure(error);
       }
@@ -286,15 +327,28 @@ export class ShadowToolchainDaemon {
     const getDiagnostics = async (rawParams: unknown) => {
       const t0 = Date.now();
       const params = (rawParams ?? {}) as GetDiagnosticsParams;
+      const engines = this.diagnosticStates();
+      const requestedTypecheck = params.sources?.some(source => source === 'ts7' || source === 'vue-tsc');
+      const unavailableTypecheck = {
+        status: 'checker_unavailable' as const,
+        detail: engines.typecheck.detail ?? 'TypeScript checking is not enabled',
+      };
       const checked: TypecheckFreshness | undefined = params.fresh
-        ? await this.typecheckEngine?.getFreshness(params.files, params.freshTimeoutMs) ??
-          { status: 'checker_unavailable', detail: this.typecheckConfigError ?? 'TypeScript checking is not enabled' }
-        : undefined;
-      const lintState = this.oxlintEngine.getState();
-      const checksLint = (!params.files?.length || params.files.some(isLintableFile))
+        ? await this.frontendDiagnostics?.getFreshness(params.files, params.freshTimeoutMs) ?? unavailableTypecheck
+        : requestedTypecheck && this.options.enableTypecheck !== false &&
+            (!this.frontendDiagnostics || ['disabled', 'error'].includes(engines.typecheck.status))
+          ? unavailableTypecheck
+          : undefined;
+      const checksLint = (!params.files?.length || params.files.some(file => /\.(?:[cm]?[jt]s|[jt]sx|vue)$/i.test(file)))
         && (!params.sources?.length || params.sources.includes('oxlint'));
-      const lintFailure = params.lintFailure === undefined && params.fresh && checksLint && lintState.status === 'error'
-        ? lintState.detail ?? 'oxlint failed' : params.lintFailure;
+      let lintFailure = params.lintFailure;
+      if (lintFailure == null && checksLint && this.options.enableLint !== false) {
+        if (this.frontendDiagnostics && (params.fresh || ['disabled', 'error'].includes(engines.lint.status))) {
+          lintFailure = this.frontendDiagnostics.getLintFailure(params.files);
+        } else if (!this.frontendDiagnostics) {
+          lintFailure = engines.lint.detail;
+        }
+      }
       const matched = this.store.query({
         files: params.files,
         severities: params.severities,
@@ -363,10 +417,7 @@ export class ShadowToolchainDaemon {
         compactText,
         ...(lintFailure ? { lintFailure } : {}),
         ...(typecheckFreshness ? { typecheckFreshness } : {}),
-        engineStatus: {
-          lint: lintState,
-          typecheck: this.typecheckState(),
-        },
+        engineStatus: this.diagnosticStates(),
       };
       return result;
     };
@@ -376,7 +427,7 @@ export class ShadowToolchainDaemon {
       const params = (rawParams ?? {}) as TriggerLintParams;
       const res: TriggerLintResult = this.options.enableLint === false
         ? { scannedFiles: [], durationMs: 0 }
-        : await this.oxlintEngine.lintFiles(params.files);
+        : await this.runFrontendLint(params);
       const summary = this.store.summarize();
       if (params.caller !== 'desktop') {
         if (params.sessionId && res.scannedFiles.length > 0) {
@@ -883,17 +934,12 @@ export class ShadowToolchainDaemon {
     const baseName = path.basename(filePath);
     const isRootConfig = path.dirname(path.resolve(filePath)) === this.workspace.paths.projectRoot;
 
-    if (
-      isRootConfig &&
-      (LINT_CONFIG_NAMES.has(baseName) || TS_CONFIG_NAMES.has(baseName) || baseName === 'package.json')
-    ) {
+    if (isRootConfig && isFrontendConfig(baseName) && this.frontendDiagnostics) {
       this.scheduleConfigReload(baseName);
       return;
     }
 
-    if (isLintableFile(filePath)) {
-      this.oxlintEngine.scheduleIncrementalLint(filePath);
-    }
+    this.frontendDiagnostics?.scheduleLint(filePath);
   }
 
   private scheduleConfigReload(changedConfig: string): void {
@@ -908,21 +954,9 @@ export class ShadowToolchainDaemon {
 
   private async reloadShadowConfigs(changedConfig: string): Promise<void> {
     const t0 = Date.now();
-    const actions: string[] = [];
-
-    if (LINT_CONFIG_NAMES.has(changedConfig) && this.options.enableLint !== false) {
-      await ensureShadowOxlintConfig(this.workspace);
-      await this.oxlintEngine.lintFiles();
-      actions.push('oxlintrc reloaded');
-    }
-
-    if (
-      (TS_CONFIG_NAMES.has(changedConfig) || changedConfig === 'package.json') &&
-      this.options.enableTypecheck !== false
-    ) {
-      this.restartTypecheck();
-      actions.push(this.typecheckConfigError ?? 'tsconfig.shadow reloaded');
-    }
+    const actions = await this.queueFrontend(async () =>
+      this.running ? await this.frontendDiagnostics?.reloadConfig(changedConfig) ?? [] : [],
+    );
 
     if (changedConfig === 'package.json') {
       actions.push('project context refreshed');
@@ -940,6 +974,22 @@ export class ShadowToolchainDaemon {
     });
   }
 
+  private handleRemovedFile(file: string): void {
+    this.frontendDiagnostics?.removeFile(file);
+    this.store.removeFile(file);
+    this.handleFileEvent(file);
+  }
+
+  private async syncFrontendWatcher(): Promise<void> {
+    if (this.running && this.frontendDiagnostics && this.options.enableWatcher !== false) {
+      if (!this.watcherClose) await this.startFileWatcher();
+    } else if (this.watcherClose) {
+      const close = this.watcherClose;
+      this.watcherClose = null;
+      await close();
+    }
+  }
+
   private async startFileWatcher(): Promise<void> {
     const projectRoot = this.workspace.paths.projectRoot;
     const isIgnoredWatchPath = createWatchFilter(projectRoot);
@@ -952,7 +1002,7 @@ export class ShadowToolchainDaemon {
       });
       watcher.on('add', (p: string) => this.handleFileEvent(p));
       watcher.on('change', (p: string) => this.handleFileEvent(p));
-      watcher.on('unlink', (p: string) => this.store.removeFile(p));
+      watcher.on('unlink', (p: string) => this.handleRemovedFile(p));
       this.watcherClose = async () => {
         await watcher.close();
       };
@@ -966,7 +1016,7 @@ export class ShadowToolchainDaemon {
         if (!filename || isIgnoredWatchPath(filename)) return;
         const full = path.join(projectRoot, filename);
         if (!fs.existsSync(full)) {
-          this.store.removeFile(full);
+          this.handleRemovedFile(full);
         } else {
           this.handleFileEvent(full);
         }

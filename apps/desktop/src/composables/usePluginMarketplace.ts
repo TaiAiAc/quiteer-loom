@@ -39,15 +39,16 @@ export function usePluginMarketplace(projectRoot: () => string) {
     return run({ action: 'snapshot' });
   }
 
-  async function poll(onlyHarness = false) {
+  async function poll(onlyRoutes = false) {
     if (polling || busy.value || result.value?.source !== 'ipc') return;
     const current = generation;
     polling = true;
     try {
       const project = projectRoot();
-      if (onlyHarness) {
-        const enabled = await api.harnessEnabled(project);
-        if (current !== generation || enabled === plugins.value.some(plugin => plugin.id === 'ai-harness' && plugin.enabled)) return;
+      if (onlyRoutes) {
+        const states = await api.routePluginStates(project);
+        if (current !== generation || states.every(([id, enabled]) =>
+          enabled === plugins.value.some(plugin => plugin.id === id && plugin.enabled))) return;
       }
       const response = await api.request(project, { action: 'snapshot' });
       if (current === generation) {
@@ -70,7 +71,7 @@ export function usePluginMarketplace(projectRoot: () => string) {
   }, { immediate: true, flush: 'sync' });
 
   const sentry = (action: string, input?: Record<string, string>) => api.sentry(projectRoot(), action, input);
-  return { sentry, result, plugins, workspaceTabs, busy, error, run, refresh, poll, pollHarness: () => poll(true), needsProject: computed(() => api.native && !projectRoot().trim()) };
+  return { sentry, result, plugins, workspaceTabs, busy, error, run, refresh, poll, pollRoutes: () => poll(true), needsProject: computed(() => api.native && !projectRoot().trim()) };
 }
 
 export type PluginMarketplace = ReturnType<typeof usePluginMarketplace>;

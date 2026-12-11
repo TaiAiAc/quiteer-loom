@@ -57,6 +57,11 @@ const catalog: PluginEntry[] = [
     uiSurface: 'drawer',
   },
   {
+    ...samplePlugin({ id: 'frontend-diagnostics', name: '前端项目诊断', description: 'Oxlint 和 TypeScript / Vue 类型检查。', category: '研发诊断与工具', icon: 'lucide:activity', mode: 'in-process' },
+      { enabled: true, recommended: true, recommendation: 'TypeScript' }),
+    uiSurface: 'drawer',
+  },
+  {
     ...samplePlugin({ id: 'dbhub', name: 'DBHub 数据库', description: '只读查询数据库并查看表结构。', category: '研发诊断与工具', icon: 'lucide:database', mode: 'mcp-bridge' },
       { enabled: false, status: 'degraded', statusDetail: '需要配置数据库连接', doctor: [
         { id: 'mcp', label: '数据库连接', status: 'missing', message: '配置只读连接后重新体检。' },

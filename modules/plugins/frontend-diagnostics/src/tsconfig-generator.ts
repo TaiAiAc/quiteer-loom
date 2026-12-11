@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import ts from 'typescript';
-import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+import { createRequire } from 'node:module';
+import type ts from 'typescript';
+import { detectHostTsconfig, parseJsonc } from '../../../toolchain/runtime/host-tsconfig.mjs';
+
+import type { DiagnosticsWorkspace } from './host.js';
+
+const require = createRequire(new URL('../../../toolchain/package.json', import.meta.url));
+const typescript: typeof ts = require('typescript');
 
 /**
  * TypeScript 7 (Go) 已移除或废弃的 compilerOptions 列表
@@ -54,86 +60,32 @@ interface RawTsConfig {
 }
 
 /**
- * 安全剥离 JSONC 中的 // 单行注释、/* 多行注释 * / 以及尾随逗号，
- * 同时保留字符串字面量内部的 // 与 /*（例如 URL 或 glob）。
+ * Run vue-tsc from a shadow config. Vue's compiler can otherwise generate
+ * node_modules/.vue-global-types beside the host tsconfig.
  */
-export function stripJsonCommentsAndTrailingCommas(input: string): string {
-  let out = '';
-  let i = 0;
-  let inString = false;
-  let escaped = false;
-
-  while (i < input.length) {
-    const ch = input[i];
-    const next = input[i + 1];
-
-    if (inString) {
-      out += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      i += 1;
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      i += 1;
-      continue;
-    }
-
-    // 单行注释
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < input.length && input[i] !== '\n') {
-        i += 1;
-      }
-      continue;
-    }
-
-    // 多行注释
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) {
-        i += 1;
-      }
-      i += 2;
-      continue;
-    }
-
-    out += ch;
-    i += 1;
+export function createVueFallbackConfig(config: string, cache: string): string {
+  const base = path.dirname(config);
+  const loaded = typescript.readConfigFile(config, typescript.sys.readFile);
+  if (loaded.error) {
+    throw new Error(typescript.flattenDiagnosticMessageText(loaded.error.messageText, '\n'));
   }
-
-  // 清除对象和数组中的尾随逗号
-  return out.replace(/,\s*([}\]])/g, '$1');
-}
-
-export function parseJsonc<T = Record<string, unknown>>(content: string): T {
-  const cleaned = stripJsonCommentsAndTrailingCommas(content);
-  return JSON.parse(cleaned) as T;
-}
-
-/**
- * 探测宿主项目的入口 tsconfig
- */
-export function detectHostTsconfig(projectRoot: string, explicitName?: string): string | null {
-  const candidates = explicitName
-    ? [explicitName]
-    : ['tsconfig.app.json', 'tsconfig.web.json', 'tsconfig.json'];
-
-  for (const name of candidates) {
-    const full = path.join(projectRoot, name);
-    if (fs.existsSync(full)) {
-      return full;
+  const parsed = typescript.parseJsonConfigFileContent(loaded.config, {
+    ...typescript.sys, readDirectory: () => [],
+  }, base, undefined, config);
+  const wrapper: RawTsConfig = { extends: config };
+  if (!parsed.raw.files && !parsed.raw.include) wrapper.include = [path.join(base, '**/*').split(path.sep).join('/')];
+  if (!parsed.options.typeRoots) {
+    const typeRoots: string[] = [];
+    for (let dir = base; ; dir = path.dirname(dir)) {
+      const candidate = path.join(dir, 'node_modules', '@types');
+      if (typescript.sys.directoryExists(candidate)) typeRoots.push(candidate);
+      if (dir === path.dirname(dir)) break;
     }
+    wrapper.compilerOptions = { typeRoots };
   }
-  return null;
+  const file = path.join(cache, 'tsconfig.vue-fallback.json');
+  fs.writeFileSync(file, JSON.stringify(wrapper, null, 2) + '\n', 'utf8');
+  return file;
 }
 
 /**
@@ -188,8 +140,8 @@ function rewriteGlobOrPath(fromDir: string, baseDir: string, entry: string): str
 // Ask the same TypeScript resolver used by the host to resolve package exports,
 // tsconfig fields and subpaths, relative to the config declaring the preset.
 function resolvePreset(config: string, preset: string): string {
-  const source = ts.readJsonConfigFile(config, () => JSON.stringify({ extends: preset, files: [] }));
-  ts.parseJsonSourceFileConfigFileContent(source, { ...ts.sys, readDirectory: () => [] }, path.dirname(config), {}, config);
+  const source = typescript.readJsonConfigFile(config, () => JSON.stringify({ extends: preset, files: [] }));
+  typescript.parseJsonSourceFileConfigFileContent(source, { ...typescript.sys, readDirectory: () => [] }, path.dirname(config), {}, config);
   const resolved = source.extendedSourceFiles?.[0];
   if (!resolved) throw new Error('无法解析 tsconfig 继承项 ' + preset + '（' + config + '），类型检查未完成。');
   return resolved;
@@ -277,7 +229,7 @@ function projectUsesVue(projectRoot: string): boolean {
  * 5. 在顶层注入 contentMappers: [{ package: "@vue/content-mapper", extensions: [".vue"], options }]
  */
 export function generateShadowTsconfig(
-  workspace: ShadowWorkspace,
+  workspace: DiagnosticsWorkspace,
   options: ShadowTsconfigOptions = {},
 ): ShadowTsconfigResult {
   workspace.ensureInitialized();
