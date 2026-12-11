@@ -27,7 +27,7 @@ function fixture(t: TestContext) {
 test('validates the v1 L1 manifest and optional secret', () => {
   assert.equal(manifest.id, 'context7');
   assert.equal(manifest.uiSurface, 'toggle');
-  assert.equal(manifest.category, 'docs');
+  assert.equal(manifest.category, 'ai-knowledge');
   assert.equal(manifest.runtimeMode, 'mcp-bridge');
   assert.deepEqual(manifest.configSchema, [
     { key: 'CONTEXT7_API_KEY', label: 'Context7 API Key', type: 'string', secret: true, required: false },
