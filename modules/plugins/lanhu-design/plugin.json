@@ -4,7 +4,7 @@
   "name": "蓝湖原型",
   "version": "0.4.0",
   "description": "同步已登记的蓝湖原型目录、页面快照和截图。",
-  "category": "requirements",
+  "category": "collaboration",
   "tags": [
     "prototype",
     "lanhu"

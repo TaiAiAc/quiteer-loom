@@ -11,9 +11,9 @@ import { IpcClient } from '../ipc/client.js';
 import { resolvePluginDir } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentHistoryCaller, projectContext, traceOperation } from '../../runtime/operation-history.mjs';
-import { configureDeepSeek } from './deepseek-setup.js';
+import { PluginError } from '@shadow/protocol';
+import { configureDeepSeek, loadAiHarness, requireHarnessPlugin } from '../plugins/ai-harness-adapter.js';
 import { parse as parseToml } from 'smol-toml';
-import { editConfig } from './harness-config.js';
 import { externalMcpServers } from './external-mcp.js';
 import { cliWorkspaces, runHistoryCli } from './history.js';
 
@@ -85,7 +85,13 @@ function writeWithBackup(filePath: string, content: string, expected?: string | 
   }
 }
 
-function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: string, cacheDir?: string): void {
+async function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: string, cacheDir?: string): Promise<void> {
+  requireHarnessPlugin(projectRoot, cacheDir);
+  const { assertExternalConfig, editConfig } = await loadAiHarness();
+  const writeConfig = (...args: Parameters<typeof writeWithBackup>) => {
+    assertExternalConfig(projectRoot, args[0]);
+    writeWithBackup(...args);
+  };
   const home = os.homedir();
   const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
   const codexHome = process.env.CODEX_HOME || path.join(home, '.codex');
@@ -149,7 +155,7 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
   const written: string[] = [];
   for (const agent of effectiveAgents) {
     if (agent === 'deepseek') {
-      const result = configureDeepSeek(projectRoot, disableFlag, cacheDir);
+      const result = await configureDeepSeek(projectRoot, disableFlag, cacheDir);
       written.push(...result.written);
       console.log(result.launchCommand);
     } else if (agent === 'claude-code' || agent === 'claude') {
@@ -177,14 +183,14 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
         profile.mcpServers[name] = { ...current, ...server };
       }
       const after = JSON.stringify(profile, null, 2);
-      if (hooks.text !== beforeHooks) writeWithBackup(p1, hooks.text, beforeHooks);
-      if (after !== before) writeWithBackup(p2, after, before);
+      if (hooks.text !== beforeHooks) writeConfig(p1, hooks.text, beforeHooks);
+      if (after !== before) writeConfig(p2, after, before);
       written.push(p1, p2);
     } else if (agent === 'antigravity' || agent === 'agy') {
       const p1 = path.join(home, '.gemini', 'config', 'mcp_config.json');
       const p2 = path.join(home, '.gemini', 'config', 'hooks.json');
-      writeWithBackup(p1, JSON.stringify(buildMcpObj('antigravity'), null, 2));
-      writeWithBackup(
+      writeConfig(p1, JSON.stringify(buildMcpObj('antigravity'), null, 2));
+      writeConfig(
         p2,
         JSON.stringify(
           buildHooksObj(
@@ -224,14 +230,14 @@ function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: str
       const desired = Object.fromEntries(Object.entries(groups).map(([event, entries]) => [event, entries[0]]));
       const hooks = editConfig('hooks', beforeHooks ?? '', desired, desired);
       if (hooks.conflicts.length) throw new Error('已有其他 Loom Hook：' + hooks.conflicts.join(', '));
-      if (toml !== beforeToml) writeWithBackup(p1, toml, beforeToml);
-      if (hooks.text !== beforeHooks) writeWithBackup(p2, hooks.text, beforeHooks);
+      if (toml !== beforeToml) writeConfig(p1, toml, beforeToml);
+      if (hooks.text !== beforeHooks) writeConfig(p2, hooks.text, beforeHooks);
       written.push(p1, p2);
     } else if (agent === 'cursor') {
       const p1 = path.join(home, '.cursor', 'mcp.json');
       const p2 = path.join(home, '.cursor', 'hooks.json');
-      writeWithBackup(p1, JSON.stringify(buildMcpObj('cursor'), null, 2));
-      writeWithBackup(p2, JSON.stringify(buildHooksObj('cursor', 'Bash|Edit|Write|MultiEdit', 'Edit|Write|MultiEdit'), null, 2));
+      writeConfig(p1, JSON.stringify(buildMcpObj('cursor'), null, 2));
+      writeConfig(p2, JSON.stringify(buildHooksObj('cursor', 'Bash|Edit|Write|MultiEdit', 'Edit|Write|MultiEdit'), null, 2));
       written.push(p1, p2);
     }
   }
@@ -250,12 +256,12 @@ async function main(): Promise<void> {
     return;
   }
   if (process.argv[2] === 'harness') {
-    const { configureHarness } = await import('./harness-setup.js');
+    const { configureHarness } = await import('../plugins/ai-harness-adapter.js');
     const args = process.argv.slice(3);
     const project = args.indexOf('--project');
     if (project >= 0 && (args[project + 1] === undefined || args[project + 1].startsWith('--'))) throw new Error('--project 缺少目录参数。');
     const sidecar = args.indexOf('--sidecar');
-    const action = (args[0] ?? 'status') as import('./harness-setup.js').HarnessAction;
+    const action = (args[0] ?? 'status') as Parameters<typeof configureHarness>[0];
     const report = await configureHarness(action, project < 0 ? undefined : args[project + 1], sidecar < 0 ? 'shadow-check' : args[sidecar + 1],
       args.find(a => a.startsWith('--disable='))?.slice(10).split(',').filter(Boolean));
     console.log(JSON.stringify(report));
@@ -275,7 +281,7 @@ async function main(): Promise<void> {
     args.projectRoot = fs.realpathSync(args.projectRoot);
     if (['deepseek', 'dsh', 'deepseek-harness'].includes(args.subArg ?? '')) {
       const configure = () => configureDeepSeek(args.projectRoot, args.disableFlag, args.cacheDir, args.externalMcp);
-      const result = process.env.QUITEER_SETUP_TRACKED === '1' ? configure()
+      const result = process.env.QUITEER_SETUP_TRACKED === '1' ? await configure()
         : await traceOperation(projectContext(args.projectRoot, args.cacheDir), '配置 AI 工具', 'deepseek', configure);
       console.log(process.argv.includes('--json') ? JSON.stringify(result) : result.launchCommand);
       return;
@@ -417,4 +423,8 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown());
 }
 
-void main().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });
+void main().catch(error => {
+  if (error instanceof PluginError && process.argv.includes('--json')) console.log(JSON.stringify({ ok: false, ...error.failure() }));
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+});

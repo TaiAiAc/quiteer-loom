@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
-import lockfile from 'proper-lockfile';
-import { atomicJson } from '../../runtime/operation-history.mjs';
+import { toolchainRequire } from './dependencies.js';
+import { assertExternalConfig } from './paths.js';
+import type { PluginDoctorCheck } from '@shadow/protocol';
+
+const lockfile: typeof import('proper-lockfile') = toolchainRequire('proper-lockfile');
 import { editConfig, type Fields, type Format } from './harness-config.js';
 import { harnessDir, harnessStateFile, readHarnessState } from './harness-state.js';
 
@@ -16,15 +18,6 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 function read(file: string) {
   try { return fs.readFileSync(file, 'utf8'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
-}
-function inside(root: string, file: string): boolean {
-  const rel = path.relative(root, file);
-  return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
-}
-function canonical(file: string): string {
-  if (fs.existsSync(file)) return fs.realpathSync(file);
-  const parent = path.dirname(file);
-  return parent === file ? file : path.join(canonical(parent), path.basename(file));
 }
 function hooks(agent: string, binary: string): Fields {
   // These paths are installed by Loom. Quote them for the client's command shell.
@@ -40,21 +33,13 @@ function hooks(agent: string, binary: string): Fields {
     PostToolUse: hook('PostToolUse', '--fresh', edit),
     ...(agent === 'antigravity' ? {} : { UserPromptSubmit: hook('UserPromptSubmit', 'source-prompt') }) };
 }
-function targets(binary: string) {
-  const plans = new Map<string, Target>();
+function clientConfigs() {
   const home = os.homedir();
-  const entry = fileURLToPath(new URL('../mcp/managed.js', import.meta.url));
-  if (!fs.existsSync(entry)) throw new Error('缺少已编译的 Loom MCP 入口。');
   const codex = process.env.CODEX_HOME || path.join(home, '.codex');
   const claude = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
   const dsh = process.env.DSH_HOME || path.join(home, '.dsh');
-  function add(agent: string, file: string, format: Format) {
-    const mcp = { command: process.execPath, args: [entry, agent] };
-    const desired = format === 'hooks' ? hooks(agent, binary)
-      : format === 'dsh' ? { mcp: { insert: [{ id: 'quiteer-loom', name: '@deepseek-ai/dsh-mcp-client',
-        config: { serverName: 'loom', transport: 'stdio', ...mcp, toolCallTimeoutMs: 310_000 } }] } } : { mcp };
-    plans.set(path.resolve(file), { agent, format, desired });
-  }
+  const files: Array<{ agent: string; file: string; format: Format }> = [];
+  const add = (agent: string, file: string, format: Format) => files.push({ agent, file: path.resolve(file), format });
   if (fs.existsSync(claude) || fs.existsSync(path.join(home, '.claude.json'))) {
     add('claude-code', path.join(process.env.CLAUDE_CONFIG_DIR || home, '.claude.json'), 'json');
     add('claude-code', path.join(claude, 'settings.json'), 'hooks');
@@ -69,6 +54,20 @@ function targets(binary: string) {
     add('antigravity', path.join(home, '.gemini/config/hooks.json'), 'hooks');
   }
   if (fs.existsSync(dsh)) add('deepseek', path.join(dsh, 'cordis.patch.yml'), 'dsh');
+  return files;
+}
+
+function targets(binary: string, entry: string) {
+  const plans = new Map<string, Target>();
+  if (!fs.existsSync(entry)) throw new Error('缺少已编译的 Loom MCP 入口。');
+  function add(agent: string, file: string, format: Format) {
+    const mcp = { command: process.execPath, args: [entry, agent] };
+    const desired = format === 'hooks' ? hooks(agent, binary)
+      : format === 'dsh' ? { mcp: { insert: [{ id: 'quiteer-loom', name: '@deepseek-ai/dsh-mcp-client',
+        config: { serverName: 'loom', transport: 'stdio', ...mcp, toolCallTimeoutMs: 310_000 } }] } } : { mcp };
+    plans.set(path.resolve(file), { agent, format, desired });
+  }
+  for (const { agent, file, format } of clientConfigs()) add(agent, file, format);
   return plans;
 }
 function replaceConfig(file: string, before: string | undefined, text: string) {
@@ -80,7 +79,10 @@ function replaceConfig(file: string, before: string | undefined, text: string) {
     fs.renameSync(tmp, file);
   } finally { fs.rmSync(tmp, { force: true }); }
 }
-export async function configureHarness(action: HarnessAction, project: string | undefined, binary: string, disabled?: string[]) {
+type HarnessHost = { managedEntry: string; atomicJson(file: string, value: unknown): void };
+
+export async function configureHarness(host: HarnessHost, action: HarnessAction, project: string | undefined, binary: string, disabled?: string[]) {
+  const { atomicJson } = host;
   if (!['sync', 'on', 'off', 'status'].includes(action)) throw new Error('支持 status、sync、on、off。');
   const dir = harnessDir();
   let selected = '';
@@ -88,7 +90,7 @@ export async function configureHarness(action: HarnessAction, project: string | 
     if (!fs.statSync(project, { throwIfNoEntry: false })?.isDirectory()) throw new Error('项目目录无效：' + project);
     selected = fs.realpathSync(project);
   }
-  if (selected && inside(selected, canonical(dir))) throw new Error('自动接入设置必须在项目目录之外。');
+  if (selected) assertExternalConfig(selected, harnessStateFile());
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const release = await lockfile.lock(dir, { retries: { retries: 20, minTimeout: 15, maxTimeout: 100 }, stale: 30_000 });
   try {
@@ -112,14 +114,13 @@ export async function configureHarness(action: HarnessAction, project: string | 
       // Disable live sessions before touching client files, even if a client file is read-only.
       const encoded = JSON.stringify(state) + '\n';
       if (read(harnessStateFile()) !== encoded) atomicJson(harnessStateFile(), state);
-      const plans = state.enabled ? targets(binary) : new Map<string, Target>();
+      const plans = state.enabled ? targets(binary, host.managedEntry) : new Map<string, Target>();
       for (const [file, claim] of Object.entries(journal.files)) {
         if (!plans.has(file)) plans.set(file, { ...claim, desired: {} });
       }
       for (const [file, plan] of plans) {
         try {
-          if (state.project && inside(state.project, canonical(file))) throw new Error('配置路径位于宿主项目内。');
-          if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('符号链接配置已保留。');
+          assertExternalConfig(state.project, file);
           if (plan.format === 'hooks' && Object.keys(plan.desired).length && path.isAbsolute(binary) && !fs.existsSync(binary)) throw new Error('找不到随包 Hook CLI。');
           const before = read(file);
           const edit = editConfig(plan.format, before ?? '', journal.files[file]?.fields ?? {}, plan.desired);
@@ -142,4 +143,57 @@ export async function configureHarness(action: HarnessAction, project: string | 
     }
     return { ...state, agents: [...new Set(Object.values(journal.files).map(file => file.agent))], errors };
   } finally { await release(); }
+}
+
+const clients = [
+  { id: 'codex', name: 'Codex', commands: ['codex'] },
+  { id: 'claude-code', name: 'Claude Code', commands: ['claude'] },
+  { id: 'cursor', name: 'Cursor', commands: ['cursor', 'cursor-agent'] },
+  { id: 'antigravity', name: 'Antigravity', commands: ['antigravity', 'agy'] },
+  { id: 'deepseek', name: 'DeepSeek Harness', commands: ['dsh'] },
+];
+
+function commandOnPath(commands: string[]): boolean {
+  const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', '.com'] : [''];
+  return (process.env.PATH || process.env.Path || '').split(path.delimiter).some(entry => {
+    const directory = entry.replace(/^"|"$/g, '');
+    if (!path.isAbsolute(directory)) return false;
+    return commands.some(command => extensions.some(extension => {
+      const executable = path.join(directory, command + extension);
+      try {
+        if (!fs.statSync(executable).isFile()) return false;
+        fs.accessSync(executable, fs.constants.X_OK);
+        return true;
+      } catch { return false; }
+    }));
+  });
+}
+
+export function doctor(project: string, pluginEnabled: boolean): PluginDoctorCheck[] {
+  const state = fs.existsSync(harnessStateFile()) ? readHarnessState() : { enabled: true, project: '' };
+  const journal: Journal = JSON.parse(read(path.join(harnessDir(), 'managed-files.json')) ?? '{"files":{}}');
+  const configs = clientConfigs();
+  return clients.map(({ id, name, commands }) => {
+    const expected = configs.filter(target => target.agent === id);
+    const executable = commandOnPath(commands);
+    if (!expected.length) return {
+      key: id, label: name, status: 'warn',
+      detail: executable ? '已检测到启动程序，尚无已初始化的配置。' : '未检测到启动程序或已初始化的配置。',
+    };
+    if (!pluginEnabled || !state.enabled || path.relative(project, state.project) !== '' || journal.pending) {
+      return { key: id, label: name, status: 'warn', detail: '已检测到客户端配置目录，当前工作区的自动接入未生效。' };
+    }
+    try {
+      const synced = expected.every(({ file, format }) => {
+        const claim = journal.files[file];
+        const original = fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? read(file) : undefined;
+        if (!claim || claim.agent !== id || claim.format !== format || original === undefined || !Object.keys(claim.fields).length) return false;
+        const result = editConfig(format, original, claim.fields, claim.fields);
+        return !result.conflicts.length && result.text === original;
+      });
+      return { key: id, label: name, status: synced ? 'pass' : 'warn', detail: synced ? '本机配置与 Loom 同步。' : '已检测到客户端配置目录，存在待同步项。' };
+    } catch {
+      return { key: id, label: name, status: 'warn', detail: '已检测到客户端配置目录，无法验证同步状态。' };
+    }
+  });
 }

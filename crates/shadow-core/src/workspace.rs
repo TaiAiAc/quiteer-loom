@@ -51,6 +51,21 @@ pub fn compute_project_hash(canonical_root: &str) -> String {
     sha256_hex(canonical_root.as_bytes())[..16].to_string()
 }
 
+/// Read the same workspace setting used by the daemon plugin registry.
+pub fn plugin_is_enabled(home: &Path, canonical_root: &str, id: &str) -> bool {
+    let file = home
+        .join(".config/quiteer-loom/plugin-settings")
+        .join(compute_project_hash(canonical_root))
+        .join(format!("{id}.json"));
+    match fs::read_to_string(file) {
+        Ok(text) => crate::json::parse_json(&text).ok().is_some_and(|value| {
+            value.get("enabled").and_then(crate::json::JsonValue::as_bool) == Some(true)
+                && matches!(value.get("values"), Some(crate::json::JsonValue::Object(_)))
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 pub fn resolve_cache_base_dir(explicit: Option<&str>) -> PathBuf {
     if let Some(dir) = explicit {
         return PathBuf::from(dir);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { pluginIcon } from './pluginIcons';
 import { computed, shallowRef } from 'vue';
-import { SButton, SCard, SEmpty, SIcon, SInput, SSelect, STag } from '@vean/ui';
+import { SButton, SCard, SEmpty, SIcon, SInput, SSegment, STag } from '@vean/ui';
 import PluginMarketplaceCard from './PluginMarketplaceCard.vue';
 import { categories, type MarketplaceSnapshot, type PluginEntry, type WorkspacePage } from '../../services/pluginMarketplaceApi';
 
@@ -21,7 +21,7 @@ const filtered = computed(() => {
     (category.value === '全部' || plugin.category === category.value)
     && [plugin.name, plugin.description, plugin.id, plugin.category].some(value => value.toLowerCase().includes(term)));
 });
-const recommendations = computed(() => props.snapshot.plugins.filter(plugin => plugin.recommended));
+const recommendations = computed(() => filtered.value.filter(plugin => plugin.recommended));
 
 function openWorkspace(plugin: PluginEntry) {
   if (plugin.uiSurface === 'workspace-page' && plugin.workspacePage && plugin.enabled) emit('workspace', plugin.workspacePage);
@@ -34,7 +34,9 @@ function openWorkspace(plugin: PluginEntry) {
       :control-props="{ 'aria-label': '搜索插件' }">
       <template #leading><SIcon :icon="pluginIcon('lucide:search')" aria-hidden="true" /></template>
     </SInput>
-    <SSelect :model-value="category" :items="categoryItems" size="sm" :trigger-props="{ 'aria-label': '插件分类' }"
+  </div>
+  <div class="marketplace-categories">
+    <SSegment :model-value="category" :items="categoryItems" size="sm" :list-props="{ 'aria-label': '插件分类' }"
       @update:model-value="category = String($event ?? '全部')" />
   </div>
   <SCard v-if="recommendations.length" :scrollable="false" class="marketplace-recommendation">

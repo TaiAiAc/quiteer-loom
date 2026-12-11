@@ -311,6 +311,7 @@ test('MCP waits for slow report-back and sends one Bitable batch, surfacing API 
   const writes: string[] = [];
   const rows = [{ record_id: 'recA', fields: { 进度: '待修', 说明: '' } }, { record_id: 'recB', fields: { 进度: '待修', 说明: '' } }];
   let rejectWrite = false, omitReceipt = false;
+  let pendingReceipt: Promise<void> | undefined;
   const { client, ws, ipc } = await feishuFixture(t, async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     const api = req.url!.split('?')[0];
@@ -327,6 +328,7 @@ test('MCP waits for slow report-back and sends one Bitable batch, surfacing API 
     const records = input.records ?? [{ record_id: 'recA', fields: input.fields }];
     for (const rec of records) Object.assign(rows.find(row => row.record_id === rec.record_id)!.fields, rec.fields);
     if (req.method === 'PUT') await delay(2200);
+    if (pendingReceipt) await pendingReceipt;
     res.end(JSON.stringify({ code: 0, data: { records: omitReceipt ? records.slice(1) : records, record: records[0] } }));
   });
   const fields = { query: 'bugs', statusField: '进度', noteField: '说明' };
@@ -363,7 +365,13 @@ test('MCP waits for slow report-back and sends one Bitable batch, surfacing API 
   // Simulate a caller with a shorter deadline while the plugin still owns the write.
   omitReceipt = false;
   const previousEntries = new Set(fs.readdirSync(journal));
-  await assert.rejects(ipc.call('report_back_source', { ...fields, records }, 5), /IPC request.*timed out.*回填结果未知/);
+  let releaseReceipt!: () => void;
+  pendingReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
+  try {
+    await assert.rejects(ipc.call('report_back_source', { ...fields, records }, 5), /IPC request.*timed out.*回填结果未知/);
+  } finally {
+    releaseReceipt();
+  }
   await waitFor(async () => fs.readdirSync(journal).filter(f => f.endsWith('.json') && !previousEntries.has(f))
     .filter(f => JSON.parse(fs.readFileSync(path.join(journal, f), 'utf8')).status === 'success').length === 2);
   assert.equal(writes.length, 5);

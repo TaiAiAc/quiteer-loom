@@ -11,7 +11,7 @@ import { parse as parseYaml } from 'yaml';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { editConfig } from '../src/cli/harness-config.js';
+import { editConfig } from '../../plugins/ai-harness/src/harness-config.js';
 
 test('managed file edits preserve user settings and stop at collisions', () => {
   const mcp = { command: 'node', args: ['managed.js'] };
@@ -36,9 +36,10 @@ test('startup installs five clients, off survives another startup, and an open M
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-attach-'));
   const client = new Client({ name:'hotplug-test', version:'1' });
   const stale = new Client({ name: 'other-workspace', version: '1' });
+  let stopDaemon: (() => Promise<unknown>) | undefined;
   t.after(async () => {
     try {
-      await Promise.all([client.close(), stale.close()]);
+      await Promise.all([client.close(), stale.close(), stopDaemon?.()]);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -47,6 +48,11 @@ test('startup installs five clients, off survives another startup, and an open M
   const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home,'.codex'),
     DSH_HOME: path.join(home,'.dsh'), CLAUDE_CONFIG_DIR: path.join(home,'.claude'), SHADOW_TOOLCHAIN_CACHE_DIR: path.join(home,'cache') } as Record<string,string>;
   const script = fileURLToPath(new URL('../dist/cli/daemon-cli.js', import.meta.url));
+  const root = path.join(home, 'project');
+  const exec = promisify(execFile);
+  const plugin = async (...args: string[]) => JSON.parse((await exec(process.execPath,
+    [script, 'plugin', ...args, '--project', root, '--json'], { env })).stdout);
+  stopDaemon = () => exec(process.execPath, [script, 'stop', '--project', root], { env }).catch(() => {});
   const run = async (action: string, project = 'project', ...extra: string[]) => JSON.parse((await promisify(execFile)(process.execPath,
     [script, 'harness', action, '--project', path.join(home,project), '--sidecar', process.execPath, ...extra], { env })).stdout);
   assert.equal((await run('sync')).agents.length, 5);
@@ -64,6 +70,29 @@ test('startup installs five clients, off survives another startup, and an open M
   fs.mkdirSync(path.join(home, 'project', '.git'));
   await client.connect(new StdioClientTransport({ ...command, env, cwd: path.join(home, 'project') }));
   assert.ok((await client.listTools()).tools.some(x => x.name === 'list_sources'));
+  const list = await plugin('list');
+  const harness = list.result.find((item: { manifest: { id: string } }) => item.manifest.id === 'ai-harness');
+  assert.equal(harness.category, 'ai-knowledge');
+  assert.equal(harness.enabled, true);
+  const checks = (await plugin('doctor', 'ai-harness')).result.checks;
+  assert.deepEqual(checks.map((check: { key: string; status: string }) => [check.key, check.status]),
+    ['codex', 'claude-code', 'cursor', 'antigravity', 'deepseek'].map(id => [id, 'pass']));
+  const toolsBefore = await client.listTools();
+  assert.equal((await plugin('disable', 'ai-harness')).result.status, 'disabled');
+  assert.equal((await plugin('status')).result.plugins.find((item: { id: string }) => item.id === 'ai-harness').status, 'disabled');
+  assert.deepEqual((await client.listTools()).tools, []);
+  await assert.rejects(run('sync'), /已停用 AI 接入插件/);
+  assert.equal((await run('status')).enabled, true);
+  assert.ok((await plugin('doctor', 'ai-harness')).result.checks.every((check: { status: string }) => check.status === 'warn'));
+  assert.equal((await plugin('enable', 'ai-harness')).result.status, 'idle');
+  assert.deepEqual(await client.listTools(), toolsBefore);
+  assert.equal((await plugin('config', 'set', 'ai-harness', '--key', 'deepseekProjectOverlay', '--value', 'false')).result.values.deepseekProjectOverlay, false);
+  const overlay = () => exec(process.execPath, [script, 'setup', 'deepseek', '--project', root, '--json'], { env });
+  await assert.rejects(overlay(), /已关闭 DeepSeek 项目启动配置/);
+  assert.equal((await plugin('config', 'set', 'ai-harness', '--key', 'deepseekProjectOverlay', '--value', 'true')).result.values.deepseekProjectOverlay, true);
+  assert.equal(JSON.parse((await overlay()).stdout).ok, true);
+  assert.ok((await plugin('logs', 'ai-harness')).result.some((entry: { message: string }) => entry.message === 'Plugin disabled.'));
+  assert.equal((await plugin('recover', 'ai-harness')).result.status, 'idle');
   await run('sync', 'project', '--disable=todos,plugins');
   assert.ok(!(await client.listTools()).tools.some(x => ['list_sources', 'add_todo'].includes(x.name)));
   await assert.rejects(client.callTool({ name:'list_sources',arguments:{} }), /关闭/);

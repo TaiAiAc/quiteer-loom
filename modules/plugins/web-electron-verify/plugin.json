@@ -4,7 +4,7 @@
   "name": "Web / Electron 验证",
   "version": "0.4.0",
   "description": "附着 Chromium 或 Electron 的 CDP 端口，将截图、控制台、网络错误和 DOM 现场保存到影子缓存。",
-  "category": "verify",
+  "category": "dev-diagnostics",
   "tags": [
     "web",
     "electron",

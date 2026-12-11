@@ -4,7 +4,7 @@
   "name": "Context7 依赖文档",
   "version": "0.4.0",
   "description": "扫描项目依赖并通过 Context7 查询库文档。",
-  "category": "docs",
+  "category": "ai-knowledge",
   "tags": ["dependencies", "documentation"],
   "recommendedForStacks": ["node", "vue", "electron", "tauri", "dart", "flutter", "rust"],
   "uiSurface": "toggle",

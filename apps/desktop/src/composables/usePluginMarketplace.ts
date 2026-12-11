@@ -39,12 +39,17 @@ export function usePluginMarketplace(projectRoot: () => string) {
     return run({ action: 'snapshot' });
   }
 
-  async function poll() {
+  async function poll(onlyHarness = false) {
     if (polling || busy.value || result.value?.source !== 'ipc') return;
     const current = generation;
     polling = true;
     try {
-      const response = await api.request(projectRoot(), { action: 'snapshot' });
+      const project = projectRoot();
+      if (onlyHarness) {
+        const enabled = await api.harnessEnabled(project);
+        if (current !== generation || enabled === plugins.value.some(plugin => plugin.id === 'ai-harness' && plugin.enabled)) return;
+      }
+      const response = await api.request(project, { action: 'snapshot' });
       if (current === generation) {
         result.value = { source: response.source, snapshot: response.snapshot };
         error.value = '';
@@ -64,7 +69,7 @@ export function usePluginMarketplace(projectRoot: () => string) {
     void refresh();
   }, { immediate: true, flush: 'sync' });
 
-  return { result, plugins, workspaceTabs, busy, error, run, refresh, poll, needsProject: computed(() => api.native && !projectRoot().trim()) };
+  return { result, plugins, workspaceTabs, busy, error, run, refresh, poll, pollHarness: () => poll(true), needsProject: computed(() => api.native && !projectRoot().trim()) };
 }
 
 export type PluginMarketplace = ReturnType<typeof usePluginMarketplace>;
