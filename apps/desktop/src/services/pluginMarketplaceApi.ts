@@ -8,7 +8,7 @@ import { createMarketplaceMock } from './pluginMarketplaceMock';
 
 const categoryLabels = {
   requirements: '需求与设计', 'code-intel': '代码智能', docs: '文档', database: '数据库',
-  verify: '多端验证', 'security-ops': '安全与运维', diagnostics: '诊断与运维',
+  'dev-ops': '开发运维', verify: '多端验证', 'security-ops': '安全与运维', diagnostics: '诊断与运维',
 } as const satisfies Record<LoomPluginCategory, string>;
 export const categories = Object.values(categoryLabels);
 export type PluginCategory = typeof categories[number];
@@ -121,6 +121,7 @@ type CommandArgs<K extends DesktopPluginCommand> = { projectRoot: string } & Plu
 export type PluginTransport = <K extends DesktopPluginCommand>(command: K, args: CommandArgs<K>) => Promise<unknown>;
 
 const tauriCommands = {
+  plugin_sentry: (args) => invoke('plugin_sentry', args),
   plugin_list: (args) => invoke('plugin_list', args),
   plugin_status: (args) => invoke('plugin_status', args),
   plugin_doctor: (args) => invoke('plugin_doctor', args),
@@ -170,7 +171,7 @@ const routePages: Readonly<Partial<Record<string, WorkspacePage>>> = {
 };
 const categoryIcons: Record<LoomPluginCategory, string> = {
   requirements: 'lucide:table-2', 'code-intel': 'lucide:network', docs: 'lucide:book-open',
-  database: 'lucide:database', verify: 'lucide:panels-top-left', 'security-ops': 'lucide:terminal',
+  'dev-ops': 'lucide:activity', database: 'lucide:database', verify: 'lucide:panels-top-left', 'security-ops': 'lucide:terminal',
   diagnostics: 'lucide:activity',
 };
 
@@ -337,5 +338,6 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
     };
   }
 
-  return { request, native };
+  return { request, native, sentry: (root: string, action: string, input?: Record<string,string>) =>
+    call(root, 'plugin_sentry', { id: 'sentry-observability', action, input }) };
 }

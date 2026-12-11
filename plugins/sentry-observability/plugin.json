@@ -1,0 +1,72 @@
+{
+  "manifestVersion": 1,
+  "id": "sentry-observability",
+  "name": "Sentry Observability",
+  "version": "1.0.0",
+  "description": "查询自建 Sentry 异常、复制 AI 排障现场包并检查发版回归。",
+  "category": "dev-ops",
+  "tags": [
+    "sentry",
+    "readonly"
+  ],
+  "recommendedForStacks": [],
+  "runtimeMode": "in-process",
+  "uiSurface": "drawer",
+  "configSchema": [
+    {
+      "key": "baseUrl",
+      "label": "Sentry 根地址",
+      "type": "string",
+      "required": true
+    },
+    {
+      "key": "orgSlug",
+      "label": "组织标识",
+      "type": "string",
+      "required": true
+    },
+    {
+      "key": "projectSlug",
+      "label": "项目标识（多个用逗号分隔）",
+      "type": "string",
+      "required": true
+    },
+    {
+      "key": "authToken",
+      "label": "只读 Token（可使用 SENTRY_AUTH_TOKEN）",
+      "type": "string",
+      "secret": true
+    },
+    {
+      "key": "environment",
+      "label": "默认环境",
+      "type": "string"
+    }
+  ],
+  "capabilities": [
+    {
+      "kind": "cli",
+      "name": "plugin sentry_list_issues"
+    },
+    {
+      "kind": "mcp",
+      "name": "sentry_list_issues"
+    },
+    {
+      "kind": "cli",
+      "name": "plugin sentry_get_crash_packet"
+    },
+    {
+      "kind": "mcp",
+      "name": "sentry_get_crash_packet"
+    },
+    {
+      "kind": "cli",
+      "name": "plugin sentry_release_regressions"
+    },
+    {
+      "kind": "mcp",
+      "name": "sentry_release_regressions"
+    }
+  ]
+}

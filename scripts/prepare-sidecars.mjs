@@ -124,6 +124,7 @@ if (fs.existsSync(builtinPluginsSrc)) {
       if (entry.isFile() && entry.name.endsWith('.mjs')) fs.copyFileSync(path.join(from, 'src', entry.name), path.join(to, 'src', entry.name));
     }
   }
+  copyDir(path.join(rootDir, 'plugins', 'sentry-observability'), path.join(builtinPluginsDst, 'sentry-observability'));
   console.log('[prepare-sidecars] Bundled built-in plugins -> resources/plugins');
 }
 

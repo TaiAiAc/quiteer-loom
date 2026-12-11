@@ -1,6 +1,6 @@
 /** Version 1 of the plugin market contract. Legacy source manifests remain supported. */
 export const LOOM_PLUGIN_CATEGORIES = [
-  'requirements', 'code-intel', 'docs', 'database', 'verify', 'security-ops', 'diagnostics',
+  'requirements', 'code-intel', 'docs', 'database', 'verify', 'dev-ops', 'security-ops', 'diagnostics',
 ] as const;
 export const LOOM_PLUGIN_RUNTIME_MODES = ['in-process', 'external-cli', 'mcp-bridge', 'daemon-sidecar'] as const;
 export type LoomPluginCategory = typeof LOOM_PLUGIN_CATEGORIES[number];
@@ -145,6 +145,9 @@ type ById = { id: string };
 /** Pass projectRoot alongside args to the Tauri command named by each key. */
 export interface PluginCommands {
   plugin_list: PluginCommand<Record<never, never>, readonly PluginListItem[]>;
+  plugin_sentry: PluginCommand<ById & { action: string; input?: Record<string, string> }, {
+    issues?: { id: string; project: string; title: string }[]; packet?: object; markdown?: string;
+  }>;
   plugin_schema: PluginCommand<ById & { objectType?: string; pattern?: string }, { results: Record<string, string>[]; truncated: boolean }>;
   plugin_doctor: PluginCommand<ById, PluginDoctorResult>;
   plugin_enable: PluginCommand<ById, PluginRuntimeState>;

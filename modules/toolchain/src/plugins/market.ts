@@ -16,6 +16,15 @@ import { LANHU_PLUGIN_ID, LanhuDeferredError, lanhuCooldown, migrateSnapshots, r
 import { hasLanhuSession } from '../tools/document-session.js';
 import { listConfiguredSources } from '../tools/sources-registry.js';
 
+const SENTRY_ID = 'sentry-observability';
+const packagedSentry = new URL('../../../plugins/sentry-observability/plugin.json', import.meta.url);
+const sentryManifest = fs.existsSync(packagedSentry) ? packagedSentry
+  : new URL('../../../../plugins/sentry-observability/plugin.json', import.meta.url);
+const loadSentry = () => loadPluginModule<{
+  doctor(ctx: PluginRuntimeContext): Promise<PluginDoctorCheck[]>;
+  execute(ctx: PluginRuntimeContext, action: string, input: Record<string,string>): Promise<{ issues?: {id:string; project:string; title:string}[]; packet?: object; markdown?: string }>;
+}>(new URL('./runtime.mjs', sentryManifest));
+
 const DBHUB_ID = 'dbhub';
 const DBHUB_MANIFEST = new URL('../../../plugins/dbhub/plugin.json', import.meta.url);
 const DBHUB_BRIDGE = new URL('./src/bridge.mjs', DBHUB_MANIFEST);
@@ -148,6 +157,13 @@ export class PluginMarket {
       this.invalid.add(DBHUB_ID);
     }
 
+    try {
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(sentryManifest)));
+      if (manifest.id !== SENTRY_ID || !manifest.configSchema?.some(field => field.key === 'authToken' && field.secret))
+        throw new Error('Invalid Sentry manifest');
+      this.runtime.register(manifest, { doctor: async ctx => (await loadSentry()).doctor(ctx) });
+    } catch { this.invalid.add(SENTRY_ID); }
+
     const flutterManifest = new URL('../../../plugins/flutter-dart/plugin.json', import.meta.url);
     try {
       const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(flutterManifest)));
@@ -195,7 +211,7 @@ export class PluginMarket {
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const folder of fs.readdirSync(catalog, { withFileTypes: true })) {
       const id = folder.name;
-      if (!folder.isDirectory() || !isPluginId(id) || [FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart', LANHU_PLUGIN_ID, 'web-electron-verify'].includes(id)) continue;
+      if (!folder.isDirectory() || !isPluginId(id) || [SENTRY_ID, FEISHU_PLUGIN_ID, DBHUB_ID, 'context7', 'graphify', 'flutter-dart', LANHU_PLUGIN_ID, 'web-electron-verify'].includes(id)) continue;
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
       try {
@@ -277,6 +293,16 @@ export class PluginMarket {
         this.prepareLanhuCache();
       }
       switch (command) {
+        case 'plugin_sentry': {
+          const { action, input = {} } = raw as Record<string, unknown>;
+          if (id !== SENTRY_ID || typeof action !== 'string' ||
+            !['sentry_list_issues','sentry_get_crash_packet','sentry_release_regressions','recent'].includes(action) ||
+            !input || typeof input !== 'object' || Array.isArray(input) ||
+            Object.values(input).some(v => typeof v !== 'string')) badRequest();
+          const result = await this.runtime.execute(id, action, caller === 'mcp' || caller === 'desktop' ? caller : 'cli',
+            async ctx => (await loadSentry()).execute(ctx, action, input as Record<string,string>));
+          return { ok: true, result };
+        }
         case 'plugin_schema': {
           if (id !== DBHUB_ID || (objectType !== undefined && (typeof objectType !== 'string' || !databaseObjectTypes.has(objectType)))
             || (pattern !== undefined && (typeof pattern !== 'string' || pattern.length > 128))) badRequest();

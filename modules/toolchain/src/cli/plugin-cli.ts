@@ -8,6 +8,8 @@ import { pluginFailure } from '../plugins/market.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 
 const aliases = new Map<string, PluginCommandName>([
+  ['sentry_list_issues', 'plugin_sentry'], ['sentry_get_crash_packet', 'plugin_sentry'],
+  ['sentry_release_regressions', 'plugin_sentry'],
   ['schema', 'plugin_schema'],
   ['list', 'plugin_list'], ['doctor', 'plugin_doctor'],
   ['enable', 'plugin_enable'], ['disable', 'plugin_disable'],
@@ -23,7 +25,7 @@ export function parsePluginArgs(argv: string[]) {
   const invalid = () => new PluginError('INVALID_PLUGIN_REQUEST',
     'Usage: loom plugin list|schema|doctor|enable|disable|config get|config set|cache clear|status|logs|restart|recover [id] [--project dir] --json');
   if (!command) throw invalid();
-  const id = command === 'plugin_list' || command === 'plugin_status' ? undefined : args.shift();
+  const id = command === 'plugin_sentry' ? 'sentry-observability' : command === 'plugin_list' || command === 'plugin_status' ? undefined : args.shift();
   if (id?.startsWith('-') || (id === undefined && command !== 'plugin_list' && command !== 'plugin_status')) throw invalid();
 
   const flags = new Map<string, string>();
@@ -33,6 +35,9 @@ export function parsePluginArgs(argv: string[]) {
     allowed.add('--value');
     allowed.add('--stdin');
   }
+  const sentryFlags = action === 'sentry_get_crash_packet' ? ['issue-id'] : action === 'sentry_release_regressions'
+    ? ['release', 'environment'] : ['status', 'environment', 'release', 'sort'];
+  if (command === 'plugin_sentry') for (const flag of sentryFlags) allowed.add('--' + flag);
   if (command === 'plugin_schema') {
     allowed.add('--object-type');
     allowed.add('--pattern');
@@ -48,15 +53,16 @@ export function parsePluginArgs(argv: string[]) {
   const key = flags.get('--key');
   const value = flags.get('--value');
   const fromStdin = flags.has('--stdin');
-  const dbhubSecret = id === 'dbhub' && key === 'dsn';
+  const secret = (id === 'dbhub' && key === 'dsn') || (id === 'sentry-observability' && key === 'authToken');
   if (command === 'plugin_config_set' && (!key ||
-    (dbhubSecret ? !fromStdin || value !== undefined : fromStdin || value === undefined))) throw invalid();
+    (secret ? !fromStdin || value !== undefined : fromStdin || value === undefined))) throw invalid();
   const tail = flags.get('--tail');
   if (tail !== undefined && !/^\d+$/.test(tail)) throw invalid();
   return {
     projectRoot: flags.get('--project') ?? process.cwd(),
     fromStdin,
-    params: { command, id, key, value, textValue: value !== undefined, tail: tail === undefined ? undefined : Number(tail),
+    params: { command, id, ...(command === 'plugin_sentry' && { action, input: Object.fromEntries(
+      sentryFlags.filter(flag => flags.has('--' + flag)).map(flag => [flag === 'issue-id' ? 'issueId' : flag, flags.get('--' + flag)])) }), key, value, textValue: value !== undefined, tail: tail === undefined ? undefined : Number(tail),
       objectType: flags.get('--object-type'), pattern: flags.get('--pattern') },
   };
 }
@@ -90,7 +96,7 @@ export async function pluginCli(argv: string[]): Promise<number> {
       process.stdin.setEncoding('utf8');
       for await (const chunk of process.stdin) {
         input += chunk;
-        if (input.length > 16_386) throw new PluginError('PLUGIN_CONFIG_INVALID', 'DBHub DSN exceeds the input limit.');
+        if (input.length > 16_386) throw new PluginError('PLUGIN_CONFIG_INVALID', 'Secret exceeds the input limit.');
       }
       params.value = input.replace(/\r?\n$/, '');
     }

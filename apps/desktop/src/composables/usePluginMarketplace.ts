@@ -64,7 +64,7 @@ export function usePluginMarketplace(projectRoot: () => string) {
     void refresh();
   }, { immediate: true, flush: 'sync' });
 
-  return { result, plugins, workspaceTabs, busy, error, run, refresh, poll, needsProject: computed(() => api.native && !projectRoot().trim()) };
+  return { sentry: (action: string, input?: Record<string,string>) => api.sentry(projectRoot(), action, input), result, plugins, workspaceTabs, busy, error, run, refresh, poll, needsProject: computed(() => api.native && !projectRoot().trim()) };
 }
 
 export type PluginMarketplace = ReturnType<typeof usePluginMarketplace>;

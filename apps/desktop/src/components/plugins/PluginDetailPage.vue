@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { pluginIcon } from './pluginIcons';
-import { computed, onMounted, reactive, shallowRef, useId, useTemplateRef, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, shallowRef, useId, useTemplateRef, watch } from 'vue';
 import { SAlert, SButton, SEmpty, SIcon, SInput, SSegment, SSwitch, STag } from '@vean/ui';
 import type { ConfigField, PluginConfig, PluginDetails, PluginEntry } from '../../services/pluginMarketplaceApi';
 import { PLUGIN_SECRET_MASK } from '@shadow/protocol';
@@ -9,6 +9,9 @@ import { formatBytes, inputType } from '../../modules/pluginMarketplace';
 const props = defineProps<{
   plugin: PluginEntry;
   details?: PluginDetails;
+  sentry: (action: string, input?: Record<string,string>) => Promise<{
+    issues?: {id:string; project:string; title:string}[]; markdown?: string;
+  }>;
   busy: boolean;
   error: string;
 }>();
@@ -44,6 +47,36 @@ watch(() => props.details?.config, config => {
   for (const key of Object.keys(draft)) delete draft[key];
   for (const key of Object.keys(revealed)) delete revealed[key];
   Object.assign(draft, config);
+}, { immediate: true });
+
+const issues = shallowRef<{id:string; project:string; title:string}[]>([]);
+const loadingIssues = shallowRef(false);
+const issueError = shallowRef('');
+const release = shallowRef('');
+const regressions = shallowRef<typeof issues.value>();
+let revision = 0;
+async function queryIssues(action: string, issueId?: string) {
+  const current = ++revision;
+  issueError.value = '';
+  loadingIssues.value = true;
+  try {
+    const input = action === 'sentry_release_regressions' ? { release: release.value.trim() } : issueId ? { issueId } : undefined;
+    const result = await props.sentry(action, input);
+    if (current !== revision) return;
+    if (action === 'sentry_release_regressions') regressions.value = result.issues;
+    else if (result.issues) issues.value = result.issues;
+    if (result.markdown) emit('copy', result.markdown, 'AI 排障现场包');
+  } catch (error) {
+    if (current === revision) issueError.value = String(error);
+  } finally {
+    if (current === revision) loadingIssues.value = false;
+  }
+}
+onUnmounted(() => { revision++; });
+watch(() => [props.plugin.enabled, props.plugin.cacheBytes], () => {
+  if (props.plugin.id !== 'sentry-observability') return;
+  if (props.plugin.enabled && props.plugin.cacheBytes && !loadingIssues.value) void queryIssues('recent');
+  if (!props.plugin.enabled || !props.plugin.cacheBytes) issues.value = [];
 }, { immediate: true });
 
 const dirty = computed(() => props.details?.configSchema.some(field =>
@@ -129,6 +162,30 @@ function save() {
         <SButton v-else size="sm" variant="outline" color="secondary" @click="emit('retry')">重新读取配置</SButton>
       </div>
       <template v-else>
+        <section v-if="plugin.id === 'sentry-observability' && plugin.enabled" class="marketplace-detail-section">
+          <div class="marketplace-section-heading">
+            <h3>最近的未解决 Issue</h3>
+            <SButton size="sm" variant="outline" :disabled="busy || loadingIssues" @click="queryIssues('sentry_list_issues')">拉取异常</SButton>
+          </div>
+          <SAlert v-if="issueError" color="destructive" :title="issueError" />
+          <SEmpty v-if="!issues.length" size="sm" description="暂无异常摘要。" />
+          <ul v-else><li v-for="issue in issues" :key="issue.id" class="marketplace-section-heading">
+            <span>{{ issue.project }} · {{ issue.title }}</span>
+            <SButton size="sm" :disabled="busy || loadingIssues" @click="queryIssues('sentry_get_crash_packet', issue.id)">复制 AI 排障现场包</SButton>
+          </li></ul>
+        </section>
+        <form v-if="plugin.id === 'sentry-observability' && plugin.enabled" class="marketplace-detail-section"
+          @submit.prevent="queryIssues('sentry_release_regressions')">
+          <label :for="prefix + '-release'">发版回归检查</label>
+          <div class="marketplace-row">
+            <SInput v-model="release" :disabled="loadingIssues" :control-props="{ id: prefix + '-release' }" placeholder="Release 版本" @update:model-value="regressions = undefined" />
+            <SButton type="submit" size="sm" :disabled="busy || loadingIssues || !release.trim()">检查回归</SButton>
+          </div>
+          <template v-if="regressions">
+            <SEmpty v-if="!regressions.length" size="sm" description="此版本未引入未解决异常。" />
+            <ul v-else><li v-for="issue in regressions" :key="issue.id">{{ issue.project }} · {{ issue.title }}</li></ul>
+          </template>
+        </form>
         <form class="marketplace-detail-section" @submit.prevent="save">
           <div class="marketplace-section-heading">
             <h2>配置与环境变量</h2>
@@ -147,7 +204,7 @@ function save() {
                 :model-value="String(draft[field.key] ?? '')"
                 :control-props="{ id: `${prefix}-${field.key}`, required: field.required, autocomplete: field.type === 'string' && field.secret ? 'new-password' : 'off' }"
                 @update:model-value="value => updateValue(field, value)" />
-              <SButton v-if="field.type === 'string' && field.secret" type="button" size="sm" variant="outline"
+              <SButton v-if="field.type === 'string' && field.secret && plugin.id !== 'sentry-observability'" type="button" size="sm" variant="outline"
                 :aria-label="`${revealed[field.key] ? '隐藏' : '显示'}${field.label}`" :aria-pressed="Boolean(revealed[field.key])"
                 @click="revealed[field.key] = !revealed[field.key]">
                 <SIcon :icon="pluginIcon(revealed[field.key] ? 'lucide:eye-off' : 'lucide:eye')" aria-hidden="true" />

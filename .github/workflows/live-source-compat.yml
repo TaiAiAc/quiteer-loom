@@ -16,6 +16,8 @@ on:
       - modules/toolchain/src/tools/document-session.ts
       - modules/toolchain/src/tools/source-awareness.ts
       - modules/toolchain/test/live-sources.test.ts
+      - plugins/sentry-observability/**
+      - modules/toolchain/test/sentry-observability.test.ts
       - modules/plugins/feishu-tables/**
       - packages/protocol/**
 permissions:
@@ -37,6 +39,8 @@ jobs:
       - run: npm run build:ts
       - name: Verify IPC responses and Feishu attachment archives
         run: node --import tsx --test modules/toolchain/test/ipc-e2e.test.ts modules/plugins/feishu-tables/src/materializer.test.mjs
+      - name: Verify Sentry mock HTTP and MCP lifecycle
+        run: npx --no-install tsx --test modules/toolchain/test/sentry-observability.test.ts
       - name: Stage released v0.3.0 daemon
         shell: bash
         run: |
