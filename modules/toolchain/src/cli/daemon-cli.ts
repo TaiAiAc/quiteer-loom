@@ -392,8 +392,8 @@ async function main(): Promise<void> {
   const daemon = new ShadowToolchainDaemon({
     projectRoot: args.projectRoot,
     cacheBaseDir: args.cacheDir,
-    enableLint: !args.noLint,
-    enableTypecheck: !args.noTypecheck,
+    enableLint: args.noLint ? false : undefined,
+    enableTypecheck: args.noTypecheck ? false : undefined,
   });
 
   // proper-lockfile keeps a killed owner's lease until its 10-second heartbeat expires.

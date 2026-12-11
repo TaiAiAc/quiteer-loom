@@ -343,14 +343,16 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null) {
     };
   }
 
-  async function harnessEnabled(projectRoot: string): Promise<boolean> {
+  async function routePluginStates(projectRoot: string) {
     const status = await call(projectRoot, 'plugin_status', {});
     if (!Array.isArray(status?.plugins)) invalid('plugin_status');
-    const harness = status.plugins.find(plugin => plugin?.id === 'ai-harness');
-    return Boolean(harness && readRuntime(harness, 'plugin_status').status !== 'disabled');
+    return ['ai-harness', 'frontend-diagnostics'].map(id => {
+      const entry = status.plugins.find(plugin => plugin?.id === id);
+      return [id, !!entry && readRuntime(entry, 'plugin_status').status !== 'disabled'] as const;
+    });
   }
 
   const sentry = (root: string, action: string, input?: Record<string, string>) =>
     call(root, 'plugin_sentry', { id: 'sentry-observability', action, input });
-  return { request, native, harnessEnabled, sentry };
+  return { request, native, routePluginStates, sentry };
 }

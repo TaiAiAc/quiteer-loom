@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { collectTypecheckFreshCutoffMs, safeMtimeMs, FreshCycleGate } from '../src/engines/fresh-cycle-gate.js';
+import { collectTypecheckFreshCutoffMs, safeMtimeMs, FreshCycleGate } from '../../plugins/frontend-diagnostics/src/fresh-cycle-gate.js';
 
 test('FreshCycleGate binds a fresh read to the save-overwrite cycle, not a previous one', async () => {
   const gate = new FreshCycleGate();

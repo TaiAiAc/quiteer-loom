@@ -7,8 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   generateShadowTsconfig,
-  parseJsonc,
-} from '../src/config/tsconfig-generator.js';
+} from '../../plugins/frontend-diagnostics/src/tsconfig-generator.js';
+import { parseJsonc } from '../runtime/host-tsconfig.mjs';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 
 test('parseJsonc strips comments and trailing commas while preserving URLs in strings', () => {

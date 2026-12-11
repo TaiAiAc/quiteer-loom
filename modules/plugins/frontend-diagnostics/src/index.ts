@@ -1,0 +1,157 @@
+import path from 'node:path';
+import type { EngineState, PluginDoctorCheck, TriggerLintResult, TypecheckFreshness } from '@shadow/protocol';
+import type { DiagnosticSink, DiagnosticsWorkspace } from './host.js';
+import { ensureShadowOxlintConfig } from './oxlint-migrator.js';
+import { generateShadowTsconfig } from './tsconfig-generator.js';
+import { OxlintEngine, isLintableFile } from './oxlint-engine.js';
+import { TypecheckEngine } from './typecheck-engine.js';
+
+export { isLintableFile };
+
+export interface DiagnosticsOptions {
+  enableLint: boolean;
+  enableTypecheck: boolean;
+  oxlintBinary?: string;
+  ts7Binary?: string;
+  vueTscBinary?: string;
+}
+
+export class FrontendDiagnostics {
+  private readonly lint: OxlintEngine;
+  private typecheck?: TypecheckEngine;
+  private lintConfigError?: string;
+  private typecheckConfigError?: string;
+  private stopped = false;
+  private configWarnings: string[] = [];
+
+  constructor(
+    private readonly workspace: DiagnosticsWorkspace,
+    private readonly store: DiagnosticSink,
+    private readonly options: DiagnosticsOptions,
+  ) {
+    this.lint = new OxlintEngine(workspace, store, { binaryPath: options.oxlintBinary });
+  }
+
+  async start(): Promise<void> {
+    if (this.options.enableLint) {
+      await this.reloadLintConfig();
+    }
+    if (!this.stopped && this.options.enableTypecheck) this.restartTypecheck();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.lint.stop();
+    this.typecheck?.stop();
+    for (const source of ['oxlint', 'ts7', 'vue-tsc'] as const) this.store.clearSource(source);
+  }
+
+  states(): { lint: EngineState; typecheck: EngineState } {
+    return {
+      lint: this.options.enableLint && !this.lintConfigError ? this.lint.getState()
+        : { name: 'oxlint', active: false, status: this.lintConfigError ? 'error' : 'disabled', detail: this.lintConfigError },
+      typecheck: this.typecheck?.getState() ??
+        { name: 'ts7', active: false, status: this.typecheckConfigError ? 'error' : 'disabled', detail: this.typecheckConfigError },
+    };
+  }
+
+  doctor(): PluginDoctorCheck[] {
+    const { lint, typecheck } = this.states();
+    return [lint, typecheck].map((engine, index) => ({
+      key: index === 0 ? 'lint' : 'typecheck',
+      label: engine.name,
+      status: engine.status === 'error' ? 'fail'
+        : (engine.status === 'ready' || engine.status === 'fallback') && (index === 0 || engine.hasVerifiedResult) ? 'pass' : 'warn',
+      detail: [engine.detail ?? engine.status, ...(index === 0 ? this.configWarnings : [])].join(' · '),
+    }));
+  }
+
+  lintFiles(files?: string[]): Promise<TriggerLintResult> {
+    if (this.options.enableLint && !this.lintConfigError) return this.lint.lintFiles(files);
+    return Promise.resolve({ scannedFiles: [], durationMs: 0, lintFailure: this.lintConfigError ?? 'Oxlint is disabled' });
+  }
+
+  getLintFailure(files?: string[]): string | undefined {
+    if (this.lintConfigError || !this.options.enableLint) return this.lintConfigError ?? 'Oxlint is disabled';
+    return this.lint.getFreshFailure(files);
+  }
+
+  getFreshness(files?: string[], timeout?: number): Promise<TypecheckFreshness> {
+    return this.typecheck?.getFreshness(files, timeout) ?? Promise.resolve({
+      status: 'checker_unavailable',
+      detail: this.typecheckConfigError ?? 'TypeScript checking is not enabled',
+    });
+  }
+
+  scheduleLint(file: string): void {
+    if (!this.lintConfigError) this.lint.scheduleIncrementalLint(file);
+  }
+
+  removeFile(file: string): void {
+    if (this.options.enableLint && isLintableFile(file)) this.lint.invalidateRemovedFile(file);
+  }
+
+  async reloadConfig(name: string): Promise<string[]> {
+    const actions = [];
+    if (this.options.enableLint && /^(?:\.oxlintrc\.json|\.eslintrc(?:\..*)?|eslint\.config\..+)$/.test(name)) {
+      await this.reloadLintConfig();
+      actions.push(this.lintConfigError ?? 'oxlintrc reloaded');
+    }
+    if (!this.stopped && this.options.enableTypecheck && /^(?:tsconfig(?:\..+)?|package)\.json$/.test(name)) {
+      this.restartTypecheck();
+      actions.push(this.typecheckConfigError ?? 'tsconfig.shadow reloaded');
+    }
+    return actions;
+  }
+
+  private async reloadLintConfig(): Promise<void> {
+    this.lint.stop();
+    this.store.clearSource('oxlint');
+    try {
+      const result = await ensureShadowOxlintConfig(this.workspace);
+      this.configWarnings = result.warning ? [result.warning] : [];
+      // A missing flat-config migration cannot certify a clean run under host lint rules.
+      this.lintConfigError = result.warning && result.sourceConfig ? result.warning : undefined;
+      if (!this.stopped && !this.lintConfigError) {
+        this.lint.start();
+        void this.lint.lintFiles();
+      }
+    } catch (error) {
+      this.lintConfigError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  private restartTypecheck(): void {
+    this.typecheck?.stop();
+    this.typecheck = undefined;
+    this.store.clearSource('ts7');
+    this.store.clearSource('vue-tsc');
+    this.typecheckConfigError = undefined;
+    try {
+      const { sourceConfigPath } = generateShadowTsconfig(this.workspace);
+      this.typecheck = new TypecheckEngine(this.workspace, this.store, {
+        ts7Binary: this.options.ts7Binary,
+        vueTscBinary: this.options.vueTscBinary,
+        fallbackTsconfigPath: sourceConfigPath,
+      });
+      this.typecheck.start();
+    } catch (error) {
+      this.typecheck?.stop();
+      this.typecheck = undefined;
+      this.typecheckConfigError = error instanceof Error ? error.message : String(error);
+    }
+  }
+}
+
+export function createDiagnosticsWorkspace(projectRoot: string, cachePath: string): DiagnosticsWorkspace {
+  return {
+    paths: {
+      projectRoot, configDir: cachePath,
+      oxlintConfigPath: path.join(cachePath, '.oxlintrc.json'),
+      tsconfigShadowPath: path.join(cachePath, 'tsconfig.shadow.json'),
+    },
+    ensureInitialized() {
+      // The plugin storage creates and validates this directory before starting the adapter.
+    },
+  };
+}

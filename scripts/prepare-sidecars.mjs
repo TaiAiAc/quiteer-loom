@@ -113,10 +113,10 @@ if (fs.existsSync(builtinPluginsSrc)) {
     if (!plugin.isDirectory()) continue;
     const from = path.join(builtinPluginsSrc, plugin.name);
     const to = path.join(builtinPluginsDst, plugin.name);
-    if (plugin.name === 'ai-harness') {
+    if (['ai-harness', 'frontend-diagnostics'].includes(plugin.name)) {
       if (!fs.existsSync(path.join(from, 'dist', 'index.js'))) {
         missingCritical = true;
-        console.error('[prepare-sidecars] Missing compiled AI harness plugin; run npm run build:ts.');
+        console.error(`[prepare-sidecars] Missing compiled ${plugin.name} plugin; run npm run build:ts.`);
         continue;
       }
       fs.mkdirSync(to, { recursive: true });

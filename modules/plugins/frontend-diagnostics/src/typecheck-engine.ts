@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_DIAGNOSTIC_FILE, type DiagnosticsStore } from '../diagnostics/store.js';
+import { PROJECT_DIAGNOSTIC_FILE } from '../../../toolchain/runtime/diagnostic-paths.mjs';
+import type { DiagnosticSink } from './host.js';
 import type { DiagnosticSeverity, DiagnosticSource, UnifiedDiagnostic } from '@shadow/protocol';
 import type { EngineState, TypecheckFreshness } from '@shadow/protocol';
-import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
-import { resolveSolutionTypecheckConfig } from '../config/tsconfig-generator.js';
+import type { DiagnosticsWorkspace } from './host.js';
+import { createVueFallbackConfig, resolveSolutionTypecheckConfig } from './tsconfig-generator.js';
 import { collectTypecheckFreshCutoffMs, safeMtimeMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FRESH_FILE_CLOCK_MARGIN_MS, FreshCycleGate, TYPECHECK_FRESH_EXTS } from './fresh-cycle-gate.js';
 
 /**
@@ -223,8 +224,8 @@ export interface TypecheckEngineOptions {
  * - 若 TS 7.1 不兼容或无法解析 @vue/content-mapper（TS18075/TS18068/进程异常），自动降级到 `vue-tsc --watch`
  */
 export class TypecheckEngine {
-  private readonly workspace: ShadowWorkspace;
-  private readonly store: DiagnosticsStore;
+  private readonly workspace: DiagnosticsWorkspace;
+  private readonly store: DiagnosticSink;
   private readonly options: TypecheckEngineOptions;
 
   private child: ChildProcess | null = null;
@@ -242,8 +243,8 @@ export class TypecheckEngine {
   };
 
   constructor(
-    workspace: ShadowWorkspace,
-    store: DiagnosticsStore,
+    workspace: DiagnosticsWorkspace,
+    store: DiagnosticSink,
     options: TypecheckEngineOptions = {},
     cycleGate?: FreshCycleGate,
   ) {
@@ -370,10 +371,22 @@ export class TypecheckEngine {
     this.store.clearSource('ts7');
     this.mode = 'vue-tsc';
 
-    const bin = this.options.vueTscBinary ?? resolveLocalBinary(this.workspace.paths.projectRoot, 'vue-tsc');
+    const bin = this.options.vueTscBinary ?? resolveVueTscBinary(this.workspace.paths.projectRoot);
     const configPath =
       selectedConfig ?? this.options.fallbackTsconfigPath ?? this.workspace.paths.tsconfigShadowPath;
     this.checkingConfig = configPath;
+    let shadowConfig = configPath;
+    try {
+      if (configPath !== this.workspace.paths.tsconfigShadowPath) {
+        shadowConfig = createVueFallbackConfig(configPath, this.workspace.paths.configDir);
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.failure = { status: 'checker_unavailable', detail };
+      this.state = { name: 'vue-tsc', active: false, status: 'error', detail };
+      this.cycleGate.abort();
+      return;
+    }
     const args = [
       '--watch',
       '--noEmit',
@@ -385,7 +398,7 @@ export class TypecheckEngine {
       '--tsBuildInfoFile',
       path.join(this.workspace.paths.configDir, 'vue-tsc.tsbuildinfo'),
       '-p',
-      configPath,
+      shadowConfig,
     ];
 
     this.state = {
@@ -504,7 +517,10 @@ export class TypecheckEngine {
   }
 }
 
-function resolveLocalBinary(projectRoot: string, binName: string): string {
+function resolveVueTscBinary(projectRoot: string): string {
+  const nodeEntry = path.join(projectRoot, 'node_modules', 'vue-tsc', 'bin', 'vue-tsc.js');
+  if (fs.existsSync(nodeEntry)) return nodeEntry;
+  const binName = 'vue-tsc';
   const ext = process.platform === 'win32' ? '.cmd' : '';
   const localBin = path.join(projectRoot, 'node_modules', '.bin', `${binName}${ext}`);
   if (fs.existsSync(localBin)) {
