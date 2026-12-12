@@ -14,8 +14,12 @@ export const defaultBrandColors: Overrides = {
   dark: { ...sidebarColors, primary: 'hsl(150 20.69% 54.51%)' },
 };
 
+export const desktopThemeDefaults = {
+  base: 'zinc', primary: defaultPrimaryPalette, overrides: defaultBrandColors,
+} satisfies ConfigProviderThemeOptions;
+
 export function defaultDesktopTheme(mode?: string) {
-  return JSON.stringify({ v: 2, options: { base: 'neutral', primary: defaultPrimaryPalette, overrides: defaultBrandColors },
+  return JSON.stringify({ v: 2, options: desktopThemeDefaults,
     mode: mode === 'light' ? 'light' : 'dark' });
 }
 
@@ -41,6 +45,16 @@ export function releaseBrandColors(overrides: Overrides): Overrides {
     for (const key of ['primary', 'primary-foreground'] as const) {
       if (next[mode][key] === defaultBrandColors[mode]?.[key]) delete next[mode][key];
     }
+  }
+  return next;
+}
+
+// Vean's built-in olive is a neutral palette. Restore Loom's tint on return,
+// without replacing hand-edited tokens or the other mode's overrides.
+export function restoreBrandColors(overrides?: Overrides): Overrides {
+  const next = { light: { ...overrides?.light }, dark: { ...overrides?.dark } };
+  for (const mode of modes) {
+    if (!next[mode].primary) next[mode] = { ...defaultBrandColors[mode], ...next[mode] };
   }
   return next;
 }

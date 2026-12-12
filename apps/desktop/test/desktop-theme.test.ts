@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defaultBrandColors, migrateDesktopTheme, releaseBrandColors } from '../src/desktop-theme';
+import { defaultBrandColors, migrateDesktopTheme, releaseBrandColors, restoreBrandColors } from '../src/desktop-theme';
 
 test('release the old green palette and surfaces while preserving hand-edited tokens and saved presets', () => {
   const presets = { night: { primary: 'rose' } };
@@ -46,4 +46,18 @@ test('the first palette change releases the brand but retains custom and sidebar
   assert.equal(next.light?.['sidebar-primary'], 'token.primary');
   assert.equal(next.light?.card, 'white');
   assert.equal(next.dark?.primary, 'red.300');
+});
+
+test('switching away and back to olive restores both brand colors', () => {
+  assert.deepEqual(restoreBrandColors(releaseBrandColors(defaultBrandColors)), defaultBrandColors);
+  assert.deepEqual(restoreBrandColors(), defaultBrandColors);
+});
+
+test('restoring a missing tint preserves explicit overrides in either mode', () => {
+  const saved = { light: { 'primary-foreground': 'slate.900' }, dark: { primary: 'blue.300', card: 'zinc.900' } } as const;
+  const restored = restoreBrandColors(saved);
+  assert.equal(restored.light?.primary, defaultBrandColors.light?.primary);
+  assert.equal(restored.light?.['primary-foreground'], 'slate.900');
+  assert.deepEqual(restored.dark, saved.dark);
+  assert.equal('primary' in saved.light, false);
 });
