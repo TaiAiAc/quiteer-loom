@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { SButton, SIcon } from '@vean/ui';
+import DynamicNavTabs from './DynamicNavTabs.vue';
+import { useTheme } from '@vean/ui';
 import CommandPalette, { type PaletteCommand } from './CommandPalette.vue';
 import { pluginIcon } from './plugins/pluginIcons';
 
@@ -11,27 +13,32 @@ interface NavigationItem {
 
 const props = defineProps<{
   tabs: NavigationItem[];
+  dynamicTabs: { id: string; label: string; notice?: string }[];
+  pins: string[];
+  empty: boolean;
   destinations: NavigationItem[];
   active: string;
   version: string;
   shortcutsEnabled: boolean;
   commands: PaletteCommand[];
 }>();
-const emit = defineEmits<{ navigate: [id: string]; execute: [id: string] }>();
+const emit = defineEmits<{ navigate: [id: string]; execute: [id: string]; arrange: [id: string, action: 'pin' | 'left' | 'right'] }>();
 
+const { effectiveMode, setMode } = useTheme('DesktopShell');
 const searching = ref(false);
 const commands = computed<PaletteCommand[]>(() => [
   ...props.commands.filter(item => item.group === '快捷操作'),
   ...props.destinations.map((item): PaletteCommand => ({
     ...item, id: 'page:' + item.id, group: '切换页面', icon: 'lucide:panels-top-left', keywords: item.id,
   })),
-  ...props.commands.filter(item => item.group === '切换插件开关'),
+  ...props.commands.filter(item => item.group !== '快捷操作'),
 ]);
 
 async function execute(id: string) {
   searching.value = false;
   await nextTick();
-  if (id.startsWith('page:')) emit('navigate', id.slice(5));
+  if (id === 'theme') setMode(effectiveMode.value === 'dark' ? 'light' : 'dark');
+  else if (id.startsWith('page:')) emit('navigate', id.slice(5));
   else emit('execute', id);
 }
 
@@ -70,7 +77,10 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts));
           :aria-current="active === item.id ? 'page' : undefined" @click="emit('navigate', item.id)">
           {{ item.label }}
         </SButton>
-        <slot name="overflow" />
+        <span v-if="dynamicTabs.length" class="tab-divider" />
+        <DynamicNavTabs v-if="dynamicTabs.length" :tabs="dynamicTabs" :active="active" :pins="pins"
+          @navigate="id => emit('navigate', id)" @arrange="(id, action) => emit('arrange', id, action)" />
+        <SButton v-else-if="empty" size="sm" variant="outline" style="border-style:dashed" @click="emit('navigate', 'plugins-hub')">+ 添加工作区</SButton>
         <span class="loom-nav-version">{{ version }}</span>
       </nav>
     </header>
@@ -85,3 +95,5 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts));
       @dismiss="searching = false" @execute="execute" />
   </div>
 </template>
+
+<style scoped>.tab-divider { height:14px; width:1px; flex:none; background:var(--loom-border); }</style>

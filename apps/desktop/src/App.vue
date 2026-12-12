@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { pluginPaletteCommands } from './modules/pluginPaletteCommands';
 import type { DaemonHealthResult, GetDiagnosticsResult, TelemetrySnapshot } from '@shadow/protocol';
 import { usePluginMarketplace } from './composables/usePluginMarketplace';
-import type { WorkspacePage } from './services/pluginMarketplaceApi';
+import { watchDisabledPlugin } from './composables/useShadowBridge';
+import { baseTabs, metaFor } from './modules/pluginCatalogMeta';
 import SourceLibraryPage from './components/SourceLibraryPage.vue';
 import { sourcePages } from './modules/source-pages';
 import { SAlert, SIcon, SPopover, SButton, SCard, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STabs, STag, toast, type TableColumn } from '@vean/ui';
@@ -165,21 +167,19 @@ function isInstallingSkill(id: string): boolean {
   return installingSkillIds.value.includes(id);
 }
 const marketplace = usePluginMarketplace(() => projectRoot.value);
-const frontendDiagnosticsEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'frontend-diagnostics' && plugin.enabled));
-const gitSafetyEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'git-safety' && plugin.enabled && plugin.status !== 'circuit-open'));
+const marketplacePages = new Set(['sources-feishu','sources-lanhu']);
+const detailId = ref('');
+const enabledPlugins = computed(() => marketplace.plugins.value.filter(p => p.enabled));
+const enabled = (id: string) => enabledPlugins.value.some(p => p.id === id);
+const frontendDiagnosticsEnabled = computed(() => enabled('frontend-diagnostics'));
+const visibleSourcePages = computed(() => sourcePages.filter(page => !marketplacePages.has(page.id)
+  || marketplace.workspaceTabs.value.some(tab => tab.id === page.id)));
+const activePlugin = computed(() => marketplace.plugins.value.find(p => (metaFor(p.id)?.page ?? (p.navSlot && 'plugin/' + p.navSlot.route)) === activeTab.value));
+const gitSafetyEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'git-safety' && plugin.enabled && plugin.status !== 'circuit_open' && !plugin.conflictNotice));
 const portRadarEnabled = computed(() => !projectRoot.value.trim() ||
-  marketplace.plugins.value.some(plugin => plugin.id === 'port-radar' && plugin.enabled && plugin.status !== 'circuit-open'));
+  marketplace.plugins.value.some(plugin => plugin.id === 'port-radar' && plugin.enabled && plugin.status !== 'circuit_open' && !plugin.conflictNotice));
 const snapshotReady = computed(() => canCreateGitSnapshot(
   projectRoot.value, health.value?.projectRoot, gitSafetyEnabled.value, loading.value,
-));
-const aiHarnessEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'ai-harness' && plugin.enabled));
-const marketplacePages = new Set<string>(['sources-feishu', 'sources-lanhu'] as const satisfies WorkspacePage[]);
-const visibleSourcePages = computed(() => sourcePages.filter(page =>
-  !marketplacePages.has(page.id) || marketplace.workspaceTabs.value.some(id => id === page.id)
-  // Keep the existing Lanhu source page until the installed catalog supplies its L3 manifest.
-  || (page.id === 'sources-lanhu' && !marketplace.plugins.value.some(
-    plugin => plugin.uiSurface === 'workspace-page' && plugin.workspacePage === page.id,
-  )),
 ));
 
 const loading = ref(false);
@@ -322,7 +322,7 @@ function enableAllIntegrations(): void {
   }
   showToast('已开启当前工具的全部集成能力');
 }
-const autoHarness = useAutoHarness(projectRoot, disabledCapabilities, aiHarnessEnabled);
+const autoHarness = useAutoHarness(projectRoot, disabledCapabilities, computed(() => enabledPlugins.value.some(p => p.id === 'ai-harness' && p.status !== 'circuit_open')));
 const agentGuides = computed(() =>
   buildAgentAdapterGuides(projectRoot.value, {
     ...integrationToggles.value,
@@ -1212,7 +1212,6 @@ const settingsPages = [
   { id: 'skills-hub', label: 'Skills' },
   { id: 'sources-api', label: '接口文档' },
   { id: 'sources-other', label: '其他资料源' },
-  { id: 'port-radar', label: '端口雷达' },
 ];
 const navigationGroups = [
   [{ id: 'overview', label: '概览' }, { id: 'cockpit', label: '驾驶舱' }, { id: 'todos', label: '待办队列' }],
@@ -1220,62 +1219,40 @@ const navigationGroups = [
   settingsPages,
 ];
 const secondaryNavigation = computed(() => navigationGroups.find(group => group.some(item => item.id === activeTab.value)));
-const pluginNavigation = computed(() => [
-  ...visibleSourcePages.value.filter(page => marketplace.workspaceTabs.value.some(id => id === page.id)).map(page => ({
-    id: page.id, label: page.id === 'sources-feishu' ? '飞书表格' : '蓝湖原型',
-  })),
-  ...marketplace.plugins.value.flatMap(plugin => plugin.enabled && plugin.navSlot
-    ? [{ id: 'plugin/' + plugin.navSlot.route, label: plugin.navSlot.title }] : []),
-]);
-const activeSlot = computed(() => marketplace.plugins.value.find(plugin => plugin.enabled &&
-  plugin.navSlot && activeTab.value === 'plugin/' + plugin.navSlot.route));
-watch(activeSlot, plugin => {
-  if (activeTab.value.startsWith('plugin/') && !plugin) switchTab('plugins-hub');
-});
-const navigation = computed(() => [
-  { id: 'overview', label: '概览' },
-  ...(frontendDiagnosticsEnabled.value ? [{ id: 'toolchain', label: '项目诊断' }] : []),
-  { id: 'plugins-hub', label: '插件' },
-  { id: 'runtime', label: '运行态' },
-  ...pluginNavigation.value.slice(0, 4),
-  ...(aiHarnessEnabled.value ? [{ id: 'setup', label: 'AI 接入' }] : []),
-  { id: 'settings', label: '设置' },
-]);
-const destinations = computed(() => navigation.value.filter(item => item.id !== 'workspaces').concat(
-  visibleSourcePages.value.filter(page => page.id === 'sources-lanhu' && !navigation.value.some(tab => tab.id === page.id)),
-  navigationGroups.flat().filter(item => !navigation.value.some(tab => tab.id === item.id) || item.id === 'workspaces'),
-));
+const activeSlot = computed(() => activePlugin.value?.enabled && activePlugin.value.navSlot &&
+  activeTab.value === 'plugin/' + activePlugin.value.navSlot.route ? activePlugin.value : undefined);
+const destinations = computed(() => [...baseTabs, { id: 'history', label: '操作记录' }]);
 const activeNav = computed(() => secondaryNavigation.value?.[0].id ?? activeTab.value);
 const currentWorktree = computed(() => worktrees.value.find(tree => normalizeWorkspacePath(tree.path) === normalizeWorkspacePath(projectRoot.value)));
 const runtimeSnapshot = computed(() => marketplace.result.value?.source === 'ipc' ? marketplace.result.value.snapshot : undefined);
 const syncedTools = computed(() => autoHarness.report.value?.enabled && !autoHarness.report.value.errors.length ? autoHarness.report.value.agents : []);
 const daemonLatency = ref<number | null>(null);
 
-const paletteCommands = computed<PaletteCommand[]>(() => {
-  const available: PaletteCommand[] = [];
-  if (frontendDiagnosticsEnabled.value && health.value && !scanning.value && !loading.value) {
-    available.push({ id: 'diagnose', group: '快捷操作', label: '执行增量诊断', icon: 'lucide:terminal', keywords: 'lint' });
-  }
-  if (snapshotReady.value) {
-    available.push({ id: 'snapshot', group: '快捷操作', label: '创建 Git 安全快照', icon: 'lucide:git-branch' });
-  }
-  if (projectRoot.value) {
-    available.push({ id: 'new-todo', group: '快捷操作', label: '新建工作区待办', icon: 'lucide:plus' });
-  }
-  if (runtimeSnapshot.value && !marketplace.busy.value) {
-    available.push({ id: 'doctor', group: '快捷操作', label: '一键体检全部插件', icon: 'lucide:shield-check' });
-    for (const plugin of marketplace.plugins.value) {
-      available.push({
-        id: 'plugin:' + plugin.id, group: '切换插件开关', label: (plugin.enabled ? '停用 ' : '启用 ') + plugin.name,
-        icon: plugin.icon, keywords: plugin.id,
-      });
-    }
-  }
-  return available;
-});
+const paletteCommands = computed<PaletteCommand[]>(() => [
+  { id: 'new-todo', group: '快捷操作', label: '新建工作区待办', icon: 'lucide:plus' },
+  { id: 'doctor', group: '快捷操作', label: '一键体检全部插件', icon: 'lucide:shield-check' },
+  { id: 'theme', group: '快捷操作', label: '切换主题', icon: 'lucide:sun' },
+  { id: 'presets', group: '快捷操作', label: '切换岗位预设', icon: 'lucide:layers' },
+  ...(snapshotReady.value ? [{
+    id: 'snapshot', group: '快捷操作' as const, label: '创建 Git 快照', icon: 'lucide:git-branch', keywords: '创建快照',
+  }] : []),
+  ...pluginPaletteCommands(marketplace.plugins.value),
+]);
+
+function showPlugin(id: string) {
+  switchTab('plugins-hub');
+  detailId.value = id;
+}
 
 async function executePaletteCommand(id: string) {
+  if (id.startsWith('disable:')) {
+    const result = await marketplace.run({ action: 'set-enabled', pluginId: id.slice(8), enabled: false });
+    if (!result || result.warning) showToast(marketplace.error.value || '插件状态更新失败');
+    return;
+  }
+  if (id.startsWith('detail:')) return showPlugin(id.slice(7));
   switch (id) {
+    case 'presets': return switchTab('plugins-hub');
     case 'diagnose': switchTab('toolchain'); return runLintNow();
     case 'snapshot': return handleCreateSnapshot();
     case 'new-todo': switchTab('todos'); openCreateTodoModal(); return;
@@ -1285,20 +1262,13 @@ async function executePaletteCommand(id: string) {
       return;
     }
   }
-  const plugin = marketplace.plugins.value.find(item => id === 'plugin:' + item.id);
-  if (!plugin || !runtimeSnapshot.value) return;
-  const enabled = !plugin.enabled;
-  const result = await marketplace.run({ action: 'set-enabled', pluginId: plugin.id, enabled });
-  showToast(result?.warning || marketplace.error.value || (result ? (enabled ? '插件已启用' : '插件已停用') : '插件正在处理其他操作'));
 }
 
 function switchTab(id: string): void {
-  if (id !== 'overview' && !Object.hasOwn(pageDetails, id) && !pluginNavigation.value.some(page => page.id === id)) return;
-  if (id === 'setup' && !aiHarnessEnabled.value) id = 'plugins-hub';
-  if (id === 'toolchain' && !frontendDiagnosticsEnabled.value) id = 'overview';
-  if (marketplacePages.has(id) && marketplace.result.value && !visibleSourcePages.value.some(page => page.id === id)) {
-    id = 'plugins-hub';
-  }
+  if (id !== 'overview' && !Object.hasOwn(pageDetails, id) && !marketplace.workspaceTabs.value.some(tab => tab.id === id)) return;
+  detailId.value = '';
+  const owner = marketplace.plugins.value.find(p => metaFor(p.id)?.page === id);
+  if (owner && !owner.enabled) id = 'overview';
   activeTab.value = id;
   if (id === 'todos') void refreshTodos();
   if (id === 'cockpit') void refreshShieldState();
@@ -1336,18 +1306,13 @@ function confirmKillPid(port: ListeningPortEntry) {
   });
 }
 
-watch(aiHarnessEnabled, enabled => {
-  if (!enabled && activeTab.value === 'setup') switchTab('plugins-hub');
+watchDisabledPlugin(() => activePlugin.value, () => {
+  switchTab('overview');
+  showToast('插件已禁用，已返回概览');
 });
-
-watch(frontendDiagnosticsEnabled, enabled => {
-  if (!enabled && activeTab.value === 'toolchain') switchTab('overview');
-});
-
-watch(marketplace.result, result => {
-  if (!result || !marketplacePages.has(activeTab.value)) return;
-  if (!sourcePage.value) switchTab('plugins-hub');
-});
+let marketPoll: number;
+onMounted(() => { marketPoll = window.setInterval(() => { if (!document.hidden) void marketplace.poll(); }, 5000); });
+onUnmounted(() => window.clearInterval(marketPoll));
 
 let preferencesReady = false;
 const loadPreference: Array<(saved: Record<string, string>) => void> = [];
@@ -1363,6 +1328,8 @@ function remember<T>(key: string, model: Ref<T>, valid: (value: T) => boolean = 
     if (preferencesReady) void dbSetSetting(key, JSON.stringify(value)).catch(err => showToast(String(err)));
   }, { deep: true, flush: 'sync' });
 }
+remember('pinnedPluginTabs', marketplace.pins, Array.isArray);
+remember('pluginTabOrder', marketplace.order, Array.isArray);
 remember('activeTab', activeTab, value => value === 'overview' || Boolean(pageDetails[value]));
 remember('activeAgent', activeAgent, id => agentGuides.value.some(guide => guide.id === id));
 remember('selectedWorkspace', selectedWorkspacePath);
@@ -1456,10 +1423,7 @@ onMounted(async () => {
   if (projectRoot.value.trim()) {
     await connectAndStart();
   }
-  pollTimer = window.setInterval(() => {
-    void pollLiveCockpit();
-    if (!document.hidden && activeTab.value !== 'runtime') void marketplace.pollRoutes();
-  }, 4000);
+  pollTimer = window.setInterval(() => void pollLiveCockpit(), 4000);
 });
 
 async function pollLiveCockpit(): Promise<void> {
@@ -1548,13 +1512,8 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
 
 <template>
   <SConfigProvider :key="themeRevision" persist-theme :toast="{ position: 'bottom-right' }">
-  <DesktopShell :tabs="navigation" :active="activeNav" :destinations="destinations" :version="desktopVersion"
+  <DesktopShell :tabs="baseTabs" :dynamic-tabs="marketplace.sortedTabs.value" :pins="marketplace.pins.value" :empty="Boolean(marketplace.result.value) && !enabledPlugins.length" @arrange="marketplace.arrange" :active="activeNav" :destinations="destinations" :version="desktopVersion"
     :shortcuts-enabled="shortcutsEnabled" :commands="paletteCommands" @navigate="switchTab" @execute="executePaletteCommand">
-    <template #overflow>
-      <SSelect v-if="pluginNavigation.length > 4" :items="pluginNavigation.slice(4).map(item => ({ value: item.id, label: item.label }))"
-        :model-value="pluginNavigation.slice(4).some(item => item.id === activeTab) ? activeTab : undefined"
-        size="sm" placeholder="更多" :trigger-props="{ 'aria-label': '更多插件页签' }" @update:model-value="id => id && switchTab(String(id))" />
-    </template>
     <template #workspace>
       <SSelect v-if="workspaces.length" :key="activeWorkspace?.name" :model-value="activeWorkspace?.path ?? ''"
         :items="workspaceSelectItems" size="sm" placeholder="选择工作区" :trigger-props="{ 'aria-label': '选择工作区' }"
@@ -1593,7 +1552,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
       <span><i class="loom-status-dot" :data-active="runtimeSnapshot?.isolationProtected === true" aria-hidden="true" />
         {{ runtimeSnapshot?.isolationProtected ? '微内核隔离保护中' : '微内核隔离状态待确认' }}
       </span>
-      <span v-if="syncedTools.length" class="loom-status-summary">{{ syncedTools.join(' · ') }} 已同步</span>
+      <span v-if="enabled('ai-harness') && syncedTools.length" class="loom-status-summary">{{ syncedTools.join(' · ') }} 已同步</span>
       <span class="loom-status-spacer" />
       <span>插件影子缓存 {{ runtimeSnapshot?.kpis ? formatBytes(runtimeSnapshot.kpis.cacheBytes) : '—' }}</span>
       <span>Daemon {{ health && daemonLatency !== null ? daemonLatency + ' ms' : '—' }}</span>
@@ -1610,7 +1569,11 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
       <SAlert v-if="registryError" title="工作区读取失败" :description="registryError" color="warning" role="alert">
         <SButton size="sm" variant="outline" @click="initWorkspaces">重新读取</SButton>
       </SAlert>
-      <WorkspaceOverview v-if="activeTab === 'overview'"
+      <SAlert v-if="activePlugin?.status === 'circuit_open'" color="warning" title="此插件已隔离"><SButton size="sm" @click="showPlugin(activePlugin.id)">前往体检</SButton></SAlert>
+      <SAlert v-else-if="activePlugin?.conflictNotice" color="warning" title="插件冲突" :description="activePlugin.conflictNotice">
+        <SButton size="sm" @click="showPlugin(activePlugin.id)">查看详情</SButton>
+      </SAlert>
+      <WorkspaceOverview v-else-if="activeTab === 'overview'"
         :project="folderBasename(projectRoot)" :workspace="activeWorkspace?.name"
         :snapshots="snapshots" :diagnostics="diagResult" :is-git="Boolean(currentWorktree)"
         :plugins="runtimeSnapshot?.plugins" :frontend-diagnostics-enabled="frontendDiagnosticsEnabled" :snapshot-ready="snapshotReady" @snapshot="handleCreateSnapshot"
@@ -1805,7 +1768,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         <STag>{{ activeSlot.status }}</STag>
         <SButton size="sm" @click="switchTab('plugins-hub')">管理插件</SButton>
       </section>
-      <PluginMarketplace v-else-if="['plugins-hub', 'runtime'].includes(activeTab)" :key="projectRoot + ':' + activeTab" :marketplace="marketplace" :runtime="activeTab === 'runtime'"
+      <PluginMarketplace v-else-if="['plugins-hub', 'runtime'].includes(activeTab)" :key="projectRoot + ':' + activeTab" :marketplace="marketplace" :detail-id="detailId" @closed="detailId = ''" :runtime="activeTab === 'runtime'"
         @workspace="switchTab" @confirm="requestConfirm" @notify="showToast"
         @copy="(value, label) => copyText('marketplace', value, label)" />
 
@@ -2019,7 +1982,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         </STabs>
       </section>
 
-      <section v-else-if="activeTab === 'setup' && aiHarnessEnabled" class="page-content loom-ai">
+      <section v-else-if="activeTab === 'setup'" class="page-content loom-ai">
         <header class="loom-workspace-heading loom-ai-heading">
           <div class="inline-group"><h1>AI 接入与 Skills</h1><STag size="sm" variant="soft">{{ desktopVersion }}</STag></div>
           <SSegment v-model="aiView" size="sm" :list-props="{ 'aria-label': 'AI 接入视图' }"

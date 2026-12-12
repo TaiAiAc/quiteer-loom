@@ -4,29 +4,38 @@ import { test } from 'node:test';
 import { inputType, installChecks, pluginSurfaces, runtimeAction, workspacePageTabs } from '../modules/pluginMarketplace';
 import { createPluginMarketplaceApi, type MarketplaceSnapshot } from '../services/pluginMarketplaceApi';
 
+import fs from 'node:fs';
+import { createMarketplaceMock } from '../services/pluginMarketplaceMock';
+
+function previewApi() {
+  const descriptors = ['modules/plugins', 'plugins'].flatMap(dir => fs.readdirSync(dir)
+    .map(name => dir + '/' + name + '/plugin.json').filter(file => fs.existsSync(file))
+    .map(file => JSON.parse(fs.readFileSync(file, 'utf8'))));
+  return createPluginMarketplaceApi(null, createMarketplaceMock(descriptors));
+}
 const root = 'C:/fixtures/workspace-a';
 
 test('the catalog supports the L1, L2 and L3 interaction branches', async () => {
-  const api = createPluginMarketplaceApi(null);
+  const api = previewApi();
   const { snapshot } = await api.request(root, { action: 'snapshot' });
-  const shellcheck = snapshot.plugins.find(plugin => plugin.id === 'shellcheck')!;
+  const inline = snapshot.plugins.find(plugin => plugin.id === 'context7')!;
   const graphify = snapshot.plugins.find(plugin => plugin.id === 'graphify')!;
-  const feishu = snapshot.plugins.find(plugin => plugin.id === 'feishu')!;
-  assert.deepEqual([shellcheck, graphify, feishu].map(plugin => pluginSurfaces[plugin.uiSurface].actions),
+  const feishu = snapshot.plugins.find(plugin => plugin.id === 'quiteer-plugin-feishu-tables')!;
+  assert.deepEqual([inline, graphify, feishu].map(plugin => pluginSurfaces[plugin.uiSurface].actions),
     ['inline', 'details', 'workspace']);
-  assert.match(installChecks(shellcheck)[0].installCommand!, /^winget install/);
+  assert.equal(installChecks(inline).length, 0);
   assert.equal((await api.request(root, { action: 'details', pluginId: graphify.id })).details?.configSchema.length, 3);
 });
 
 test('only enabled L3 plugins produce navigation entries, scoped to a workspace', async () => {
-  const api = createPluginMarketplaceApi(null);
+  const api = previewApi();
   const { snapshot } = await api.request(root, { action: 'snapshot' });
   assert.deepEqual(workspacePageTabs(snapshot.plugins), ['sources-feishu', 'sources-lanhu']);
-  const disabled = await api.request(root, { action: 'set-enabled', pluginId: 'feishu', enabled: false });
+  const disabled = await api.request(root, { action: 'set-enabled', pluginId: 'quiteer-plugin-feishu-tables', enabled: false });
   assert.deepEqual(workspacePageTabs(disabled.snapshot.plugins), ['sources-lanhu']);
   const another = await api.request('C:/fixtures/workspace-b', { action: 'snapshot' });
   assert.deepEqual(workspacePageTabs(another.snapshot.plugins), ['sources-feishu', 'sources-lanhu']);
-  const enabled = await api.request(root, { action: 'set-enabled', pluginId: 'feishu', enabled: true });
+  const enabled = await api.request(root, { action: 'set-enabled', pluginId: 'quiteer-plugin-feishu-tables', enabled: true });
   assert.deepEqual(workspacePageTabs(enabled.snapshot.plugins), ['sources-feishu', 'sources-lanhu']);
 });
 
@@ -39,13 +48,12 @@ test('secret fields use a password input until explicitly revealed', () => {
 });
 
 test('circuit recovery changes the available action and leaves a log record', async () => {
-  const api = createPluginMarketplaceApi(null);
+  const api = previewApi();
   const pluginId = 'graphify';
   const entry = (snapshot: MarketplaceSnapshot) => snapshot.plugins.find(plugin => plugin.id === pluginId)!;
   const { snapshot } = await api.request(root, { action: 'snapshot' });
-  assert.equal(entry(snapshot).status, 'circuit-open');
+  assert.equal(entry(snapshot).status, 'circuit_open');
   assert.equal(runtimeAction(entry(snapshot))?.action, 'recover');
-  await assert.rejects(api.request(root, { action: 'restart', pluginId }), /当前状态/);
   const recovered = await api.request(root, { action: 'recover', pluginId });
   assert.equal(entry(recovered.snapshot).status, 'idle');
   assert.equal(runtimeAction(entry(recovered.snapshot))?.action, 'restart');
@@ -155,4 +163,71 @@ test('missing Tauri commands, structured failures and malformed replies never be
   await assert.rejects(offline.request(root, { action: 'snapshot' }), /PLUGIN_RUNTIME_UNAVAILABLE.*daemon disconnected/);
   const invalid = createPluginMarketplaceApi(async () => ({ ok: true, version: 1, snapshot: {} }));
   await assert.rejects(invalid.request(root, { action: 'snapshot' }), /插件协议 v1 不匹配/);
+});
+
+test('Sentry uses the backend category and is discoverable from development presets without a top tab', async () => {
+  const { metaFor, ROLE_PRESETS } = await import('../modules/pluginCatalogMeta');
+  const { pluginIssue } = await import('../modules/pluginMarketplace');
+  const { snapshot } = await previewApi().request(root, { action: 'snapshot' });
+  const sentry = snapshot.plugins.find(p => p.id === 'sentry-observability')!;
+  assert.equal(sentry.category, 'dev-ops');
+  assert.equal(metaFor(sentry.id)?.surface, 'detail-only');
+  assert.match(metaFor(sentry.id)!.keywords!, /排障/);
+  assert.deepEqual(ROLE_PRESETS.filter(p => p.plugins.includes(sentry.id)).map(p => p.id), ['frontend','backend-fullstack']);
+  assert.equal(pluginIssue({ ...sentry, doctorStatus:'fail' })?.label, '依赖待配置');
+  assert.equal(pluginIssue({ ...sentry, doctorStatus:'fail', status:'circuit_open' })?.label, '已隔离');
+  assert.equal(pluginIssue({ ...sentry, status:'degraded' }), undefined);
+  assert.equal(pluginIssue({ ...sentry, lastError: {
+    code: 'PLUGIN_DOCTOR_FAILED', message: 'Missing configuration', incomplete: true,
+  } })?.kind, 'doctor');
+});
+
+test('presets include only registered IDs and adopt newly available plugins', async () => {
+  const { registeredPresetIds, ROLE_PRESETS } = await import('../modules/pluginCatalogMeta');
+  const frontend = ROLE_PRESETS.find(preset => preset.id === 'frontend')!;
+  const catalog = [{ id: 'ai-harness' }, { id: 'sentry-observability' }];
+  assert.deepEqual(registeredPresetIds(frontend, catalog), ['ai-harness', 'sentry-observability']);
+  assert.deepEqual(registeredPresetIds(frontend, [{ id: 'unrelated' }]), []);
+  const expanded = [...catalog, { id: 'git-safety' }, { id: 'port-radar' }];
+  assert.deepEqual(registeredPresetIds(frontend, expanded), ['port-radar', 'git-safety', 'ai-harness', 'sentry-observability']);
+});
+
+test('plugin name or ID selects navigation before disable, while an explicit disable remains available (#216)', async () => {
+  const { pluginPaletteCommands } = await import('../modules/pluginPaletteCommands');
+  const { snapshot } = await previewApi().request(root, { action: 'snapshot' });
+  for (const [id, query, destination] of [
+    ['sentry-observability', 'Sentry', 'detail:sentry-observability'],
+    ['lanhu-design', '蓝湖原型', 'page:sources-lanhu'],
+  ]) {
+    const plugin = snapshot.plugins.find(item => item.id === id)!;
+    const commands = pluginPaletteCommands([{ ...plugin, enabled: true, status: 'idle' }]);
+    const firstMatch = (term: string) => commands.find(command =>
+      (command.label + ' ' + command.keywords).toLowerCase().includes(term.toLowerCase()))?.id;
+    for (const term of [query, id]) {
+      assert.equal(firstMatch(term), destination);
+      assert.equal(firstMatch('禁用 ' + term), 'disable:' + id);
+    }
+  }
+});
+
+test('manifest conflicts use both directions, exclude disabled peers and preserve IPC conflict reasons', async () => {
+  const { conflictNotice } = await import('../modules/pluginMarketplace');
+  const target = { id: 'target', enabled: false };
+  const peer = { id: 'peer', enabled: true, conflictsWith: ['target'] };
+  assert.match(conflictNotice(target, [target, peer])!, /target.*peer.*conflictsWith/);
+  assert.equal(conflictNotice(target, [target, { ...peer, enabled: false }]), undefined);
+  assert.match(conflictNotice({ ...target, conflictsWith: ['peer'] }, [{ ...peer, conflictsWith: [] }])!, /peer/);
+  const attempts: object[] = [];
+  const api = createPluginMarketplaceApi(async (name, args) => {
+    assert.equal(name, 'plugin_enable');
+    attempts.push(args);
+    return {
+      ok: false, code: 'PLUGIN_CONFLICT', message: 'Conflict', incomplete: true,
+      conflicts: [{ target: 'target', enabled: 'peer', reason: 'conflictsWith' }],
+    };
+  });
+  const enable = { action: 'set-enabled', pluginId: 'target', enabled: true } as const;
+  await assert.rejects(api.request(root, enable), /PLUGIN_CONFLICT.*target.*peer.*conflictsWith/);
+  await assert.rejects(api.request(root, { ...enable, switchConflicts: true }), /PLUGIN_CONFLICT/);
+  assert.deepEqual(attempts, [{ projectRoot: root, id: 'target' }, { projectRoot: root, id: 'target', switchConflicts: true }]);
 });

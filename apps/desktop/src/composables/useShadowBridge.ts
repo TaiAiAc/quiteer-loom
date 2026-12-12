@@ -1,3 +1,4 @@
+import { watch } from 'vue';
 import type {
   ActivityEvent,
   FeishuTaskComment,
@@ -385,12 +386,7 @@ export async function syncProjectRules(
 
 export async function listGitWorktrees(projectRoot: string): Promise<GitWorktreeEntry[]> {
   const invoke = getTauriInvoke();
-  if (!invoke) {
-    return [
-      { path: projectRoot, branch: 'main' },
-      { path: `${projectRoot}-ai-refactor`, branch: 'feat/ai-refactor' },
-    ];
-  }
+  if (!invoke) return [];
   const raw = await invoke<string>('list_git_worktrees', { projectRoot });
   return JSON.parse(raw) as GitWorktreeEntry[];
 }
@@ -1351,4 +1347,11 @@ export async function queryBranchOverlaps(projectRoot: string): Promise<{ files:
   } catch (error) {
     return { files: [], warnings: ['无法扫描工作树：' + String(error)] };
   }
+}
+
+/** Reconcile the visible page with both local mutations and polled CLI changes. */
+export function watchDisabledPlugin(active: () => { enabled: boolean } | undefined, redirect: () => void) {
+  return watch(active, plugin => {
+    if (plugin && !plugin.enabled) redirect();
+  }, { flush: 'sync', immediate: true });
 }

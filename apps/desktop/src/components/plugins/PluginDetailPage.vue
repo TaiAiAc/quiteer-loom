@@ -4,9 +4,11 @@ import { computed, onMounted, onUnmounted, reactive, shallowRef, useId, useTempl
 import { SAlert, SButton, SEmpty, SIcon, SInput, SSegment, SSwitch, STag } from '@vean/ui';
 import type { ConfigField, PluginConfig, PluginDetails, PluginEntry } from '../../services/pluginMarketplaceApi';
 import { PLUGIN_SECRET_MASK } from '@shadow/protocol';
-import { formatBytes, inputType } from '../../modules/pluginMarketplace';
+import { metaFor, mountLabels } from '../../modules/pluginCatalogMeta';
+import { formatBytes, inputType, pluginIssue } from '../../modules/pluginMarketplace';
 
 const props = defineProps<{
+  pinned: boolean;
   plugin: PluginEntry;
   details?: PluginDetails;
   sentry: (action: string, input?: Record<string,string>) => Promise<{
@@ -16,9 +18,9 @@ const props = defineProps<{
   error: string;
 }>();
 const emit = defineEmits<{
+  workspace: []; pin: []; logs: []; restart: [];
   close: [];
   recover: [id: string];
-  logs: [id: string];
   toggle: [enabled: boolean];
   doctor: [];
   save: [config: PluginConfig];
@@ -77,9 +79,9 @@ async function queryIssues(action: string, issueId?: string) {
   }
 }
 onUnmounted(() => { revision++; });
-watch(() => [props.plugin.enabled, props.plugin.cacheBytes], () => {
+watch(() => [props.plugin.enabled, props.plugin.status, props.plugin.cacheBytes], () => {
   if (props.plugin.id !== 'sentry-observability') return;
-  if (props.plugin.enabled && props.plugin.cacheBytes && !loadingIssues.value) void queryIssues('recent');
+  if (props.plugin.enabled && props.plugin.status !== 'circuit_open' && props.plugin.cacheBytes && !loadingIssues.value) void queryIssues('recent');
   if (!props.plugin.enabled || !props.plugin.cacheBytes) issues.value = [];
 }, { immediate: true });
 
@@ -125,6 +127,7 @@ function save() {
         <div>
           <h1 ref="pageHeading" tabindex="-1">{{ plugin.name }}</h1>
           <div class="marketplace-tags">
+            <STag v-if="metaFor(plugin.id)" size="md">{{ mountLabels[metaFor(plugin.id)!.surface] }}</STag>
             <STag size="md" color="secondary" variant="soft">v{{ plugin.version }}</STag>
             <STag size="md" color="secondary" variant="soft">{{ plugin.mode }}</STag>
             <STag v-if="plugin.recommended" size="md" color="primary" variant="soft">本项目推荐</STag>
@@ -134,12 +137,22 @@ function save() {
           @update:model-value="value => emit('toggle', Boolean(value))" />
       </header>
 
-      <div v-if="plugin.status === 'circuit-open'" role="alert" class="marketplace-actions">
-        <STag color="warning">已熔断</STag>
-        <SButton size="sm" :disabled="busy" @click="emit('logs', plugin.id)">查看日志</SButton>
-        <SButton size="sm" :disabled="busy" @click="emit('recover', plugin.id)">一键恢复</SButton>
-        <SButton size="sm" :disabled="busy" @click="emit('toggle', false)">禁用</SButton>
+      <div v-if="metaFor(plugin.id)?.surface === 'tab'" class="inline-group">
+        <SButton size="sm" :disabled="!plugin.enabled || plugin.status === 'circuit_open'" @click="emit('workspace')">打开工作区</SButton>
+        <label>固定到顶栏 <SSwitch :model-value="pinned" aria-label="固定到顶栏" @update:model-value="emit('pin')" /></label>
       </div>
+      <div v-if="plugin.status === 'circuit_open'" class="section-stack">
+        <SAlert color="warning" title="PLUGIN_CIRCUIT_OPEN · 已隔离" description="微内核已隔离此插件，核心工作台与其他插件仍可使用。" />
+        <div class="inline-group">
+          <SButton size="sm" :disabled="busy" @click="emit('doctor')">重新体检</SButton>
+          <SButton size="sm" :disabled="busy" @click="emit('logs')">查看运行日志</SButton>
+          <SButton size="sm" :disabled="busy" @click="emit('restart')">尝试重启</SButton>
+          <SButton size="sm" :disabled="busy" @click="emit('recover', plugin.id)">一键恢复</SButton>
+          <SButton size="sm" :disabled="busy" @click="emit('toggle', false)">暂时禁用</SButton>
+        </div>
+      </div>
+      <SAlert v-else-if="pluginIssue(plugin)?.kind === 'conflict'" color="warning" title="插件冲突" :description="plugin.conflictNotice" />
+      <SAlert v-else-if="pluginIssue(plugin)?.kind === 'doctor'" color="warning" title="PLUGIN_DOCTOR_FAILED · 依赖待配置" description="请检查下方配置和体检结果，按需安装缺失依赖。" />
       <SAlert v-if="error" color="destructive" title="插件操作失败" :description="error" role="alert" />
       <section class="marketplace-detail-section">
         <div class="marketplace-section-heading">
@@ -172,7 +185,7 @@ function save() {
         <SButton v-else size="sm" variant="outline" color="secondary" @click="emit('retry')">重新读取配置</SButton>
       </div>
       <template v-else>
-        <section v-if="plugin.id === 'sentry-observability' && plugin.enabled" class="marketplace-detail-section">
+        <section v-if="plugin.id === 'sentry-observability' && plugin.enabled && plugin.status !== 'circuit_open'" class="marketplace-detail-section">
           <div class="marketplace-section-heading">
             <h3>最近的未解决 Issue</h3>
             <SButton size="sm" variant="outline" :disabled="busy || loadingIssues" @click="queryIssues('sentry_list_issues')">拉取异常</SButton>
@@ -184,7 +197,7 @@ function save() {
             <SButton size="sm" :disabled="busy || loadingIssues" @click="queryIssues('sentry_get_crash_packet', issue.id)">复制 AI 排障现场包</SButton>
           </li></ul>
         </section>
-        <form v-if="plugin.id === 'sentry-observability' && plugin.enabled" class="marketplace-detail-section"
+        <form v-if="plugin.id === 'sentry-observability' && plugin.enabled && plugin.status !== 'circuit_open'" class="marketplace-detail-section"
           @submit.prevent="queryIssues('sentry_release_regressions')">
           <label :for="prefix + '-release'">发版回归检查</label>
           <div class="marketplace-row">
