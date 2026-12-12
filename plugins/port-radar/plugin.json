@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 1,
+  "id": "port-radar",
+  "name": "端口雷达",
+  "version": "0.4.0",
+  "description": "读取本机 TCP 监听地址、端口和对应进程。",
+  "category": "dev-ops",
+  "tags": ["tcp", "process"],
+  "runtimeMode": "in-process",
+  "uiSurface": "toggle",
+  "recommendedForStacks": [],
+  "readonly": false,
+  "capabilities": [
+    {"kind": "cli", "name": "port-radar ports list"},
+    {"kind": "cli", "name": "port-radar ports kill"}
+  ]
+}

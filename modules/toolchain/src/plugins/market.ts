@@ -14,6 +14,7 @@ import { AI_HARNESS_ID, AI_HARNESS_MANIFEST, loadAiHarness } from './ai-harness-
 import {
   FRONTEND_DIAGNOSTICS_ID, FRONTEND_DIAGNOSTICS_MANIFEST, hasFrontendConfig, isFrontendConfig, loadFrontendDiagnostics,
 } from './frontend-diagnostics-adapter.js';
+import { devopsManifest, doctorGitSafety, doctorPortRadar, GIT_SAFETY_ID, PORT_RADAR_ID, loadGitSafety } from './devops-adapter.js';
 import { LocalPluginStorage } from './storage.js';
 import { LANHU_MANIFEST, loadLanhuAdapter, loadPluginModule } from './adapters.js';
 import { LANHU_PLUGIN_ID, LanhuDeferredError, lanhuCooldown, migrateSnapshots, resetLanhuQueues } from '../tools/lanhu-policy.js';
@@ -264,6 +265,20 @@ export class PluginMarket {
       this.reject(FRONTEND_DIAGNOSTICS_ID, error);
     }
 
+    const devopsPlugins = [
+      { id: GIT_SAFETY_ID, doctor: (ctx: PluginRuntimeContext) => doctorGitSafety(workspace.paths.projectRoot, ctx.signal) },
+      { id: PORT_RADAR_ID, doctor: (ctx: PluginRuntimeContext) => doctorPortRadar(ctx.signal) },
+    ];
+    for (const { id, doctor } of devopsPlugins) {
+      try {
+        const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(devopsManifest(id))));
+        if (manifest.id !== id) throw new Error('Built-in plugin ID mismatch.');
+        this.runtime.register(manifest, { doctor }, true);
+      } catch (error) {
+        this.reject(id, error);
+      }
+    }
+
     for (const { manifest } of this.runtime.list(new Set())) {
       if (['graphify', 'context7', 'flutter-dart', 'web-electron-verify'].includes(manifest.id)) {
         this.cli.set(manifest.id, {
@@ -273,6 +288,7 @@ export class PluginMarket {
         });
       }
     }
+
     const catalog = path.join(configRoot, 'plugins');
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const folder of fs.readdirSync(catalog, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -335,6 +351,31 @@ export class PluginMarket {
       if (report.errors.length) throw new PluginError('PLUGIN_CONFIG_INVALID', report.errors.join('\n'));
     }
     return result;
+  }
+
+  gitSafetyEnabled(): boolean {
+    return this.runtime.has(GIT_SAFETY_ID) && this.storage.read(GIT_SAFETY_ID, true).enabled;
+  }
+
+  private async gitSafety() {
+    if (!this.runtime.has(GIT_SAFETY_ID)) throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Git 安全插件未安装。');
+    if (!this.gitSafetyEnabled()) throw new PluginError('PLUGIN_DISABLED', '此工作区已停用 Git 安全插件。');
+    const adapter = await loadGitSafety();
+    if (!this.gitSafetyEnabled()) throw new PluginError('PLUGIN_DISABLED', '此工作区已停用 Git 安全插件。');
+    return adapter;
+  }
+
+  async runGitSafety<T>(
+    action: string, caller: string,
+    task: (adapter: Awaited<ReturnType<typeof loadGitSafety>>, ctx: PluginRuntimeContext) => T | Promise<T>,
+  ): Promise<T> {
+    if (!this.runtime.has(GIT_SAFETY_ID)) throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Git 安全插件未安装。');
+    if (!this.gitSafetyEnabled()) throw new PluginError('PLUGIN_DISABLED', '此工作区已停用 Git 安全插件。');
+    return this.runtime.execute(GIT_SAFETY_ID, action, caller, async ctx => {
+      const adapter = await this.gitSafety();
+      ctx.signal.throwIfAborted();
+      return task(adapter, ctx);
+    });
   }
 
   frontendSettings() {

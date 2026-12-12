@@ -65,14 +65,17 @@ export class LocalPluginStorage implements PluginStorage {
   read(id: string, enabledByDefault: boolean): PluginSettings {
     return storageOperation(() => {
       const file = this.settingsFile(id);
-      let raw: string;
-      try {
-        raw = fs.readFileSync(file, 'utf8');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { enabled: enabledByDefault, values: {} };
-        throw error;
+      const data: PluginSettings = stat(file)
+        ? JSON.parse(fs.readFileSync(file, 'utf8'))
+        : { enabled: enabledByDefault, values: {} };
+      const counter = this.nativeCounter(id, file);
+      if (counter && stat(counter)) {
+        const raw = fs.readFileSync(counter, 'utf8').trim();
+        if (!/^\d+$/.test(raw)) throw new Error('Malformed failure count.');
+        const count = Number(raw);
+        if (count !== data.failures) data.statusFailure = false;
+        data.failures = count;
       }
-      const data = JSON.parse(raw) as PluginSettings;
       if (typeof data?.enabled !== 'boolean' || (data.failures !== undefined && (!Number.isSafeInteger(data.failures) || data.failures < 0)) || !data.values || typeof data.values !== 'object' || Array.isArray(data.values)) {
         throw new Error('Malformed settings.');
       }
@@ -80,16 +83,38 @@ export class LocalPluginStorage implements PluginStorage {
     });
   }
 
+  // Native calls can run offline. Only the failure count is shared with Rust.
+  private nativeCounter(id: string, settings: string): string | undefined {
+    if (id !== 'port-radar' && id !== 'git-safety') return;
+    const file = path.join(path.dirname(settings), id + '.failures');
+    const info = stat(file);
+    if (info && (!info.isFile() || info.nlink !== 1)) unsafe();
+    return file;
+  }
+
+  private replace(file: string, value: string): void {
+    const temp = file + '.' + randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temp, value + '\n', { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temp, file);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  }
+
   write(id: string, settings: PluginSettings): void {
     storageOperation(() => {
       const file = this.settingsFile(id, true);
-      const temp = file + '.' + randomUUID() + '.tmp';
-      try {
-        fs.writeFileSync(temp, JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
-        fs.renameSync(temp, file);
-      } finally {
-        fs.rmSync(temp, { force: true });
-      }
+      this.replace(file, JSON.stringify(settings));
+    });
+  }
+
+  writeFailures(id: string, settings: PluginSettings): void {
+    storageOperation(() => {
+      const file = this.settingsFile(id, true);
+      const counter = this.nativeCounter(id, file);
+      this.replace(file, JSON.stringify(settings));
+      if (counter) this.replace(counter, String(settings.failures ?? 0));
     });
   }
 
@@ -171,7 +196,15 @@ export class LocalPluginStorage implements PluginStorage {
   clearCache(id: string): void {
     storageOperation(() => {
       this.cacheEntries(id);
-      fs.rmSync(this.cachePath(id), { recursive: true, force: true });
+      const root = this.cachePath(id);
+      // Active leases protect other editors. Clearing generated files must preserve them.
+      if (id === 'git-safety' && stat(path.join(root, 'locks.json'))) {
+        for (const name of fs.readdirSync(root)) {
+          if (name !== 'locks.json') fs.rmSync(path.join(root, name), { recursive: true, force: true });
+        }
+        return;
+      }
+      fs.rmSync(root, { recursive: true, force: true });
     });
   }
 }

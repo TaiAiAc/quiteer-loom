@@ -16,7 +16,7 @@ You are working inside a repository monitored by **Quiteer Loom**. Follow these 
 
 2. **Check Impact & Take a Safety Snapshot Before Multi-File Refactors**
    - Before editing shared components, stores, or utils, run `shadow-check impact <file>` (or `get_file_impact`) to see all downstream importers.
-   - Before a risky multi-file change, run `shadow-check snapshot before-refactor` (or `create_snapshot`) to save a non-intrusive rollback point.
+   - Before a risky multi-file change, run `shadow-check snapshot before-refactor` (or `git-safety_create_snapshot`) to save a non-intrusive rollback point.
 
 3. **Use Fast Shadow Diagnostics & IPC Alignment Checks**
    - After editing `.ts`/`.tsx`/`.js`/`.vue` files, run `shadow-check <files...> --fresh` (or `get_diagnostics`) instead of slow cold `eslint`/`vue-tsc`.

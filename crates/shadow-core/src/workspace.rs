@@ -66,6 +66,14 @@ pub fn plugin_is_enabled(home: &Path, canonical_root: &str, id: &str) -> bool {
     }
 }
 
+/// Native consumers share the workspace toggle written by the plugin market.
+pub fn workspace_plugin_enabled(project: &Path, id: &str) -> bool {
+    let primary = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let alternate = if cfg!(windows) { "HOME" } else { "USERPROFILE" };
+    let Some(home) = env::var_os(primary).or_else(|| env::var_os(alternate)) else { return false; };
+    plugin_is_enabled(Path::new(&home), &resolve_canonical_path(project), id)
+}
+
 pub fn resolve_cache_base_dir(explicit: Option<&str>) -> PathBuf {
     if let Some(dir) = explicit {
         return PathBuf::from(dir);

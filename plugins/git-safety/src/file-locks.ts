@@ -1,8 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
+type LockWorkspace = { paths: { projectRoot: string; rootDir: string } };
 
 export interface FileLeaseLock {
   file: string;
@@ -42,7 +43,7 @@ export interface BranchOverlapReport {
 
 const DEFAULT_LOCK_TTL_MS = 10 * 60 * 1000;
 
-function locksFilePath(workspace: ShadowWorkspace): string {
+function locksFilePath(workspace: LockWorkspace): string {
   return path.join(workspace.paths.rootDir, 'locks.json');
 }
 
@@ -54,7 +55,7 @@ function normalizeRelFile(projectRoot: string, rawFile: string): string {
   return rel.startsWith('..') ? trimmed.replace(/\\/g, '/') : rel;
 }
 
-function readRawLocks(workspace: ShadowWorkspace): FileLeaseLock[] {
+function readRawLocks(workspace: LockWorkspace): FileLeaseLock[] {
   const file = locksFilePath(workspace);
   if (!fs.existsSync(file)) return [];
   const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -65,7 +66,7 @@ function readRawLocks(workspace: ShadowWorkspace): FileLeaseLock[] {
   return parsed.filter(lock => lock.expiresAt > Date.now());
 }
 
-function writeRawLocks(workspace: ShadowWorkspace, locks: FileLeaseLock[]): void {
+function writeRawLocks(workspace: LockWorkspace, locks: FileLeaseLock[]): void {
   const file = locksFilePath(workspace);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + '.' + randomUUID() + '.tmp';
@@ -77,12 +78,12 @@ function writeRawLocks(workspace: ShadowWorkspace, locks: FileLeaseLock[]): void
   }
 }
 
-export function listActiveFileLocks(workspace: ShadowWorkspace): FileLeaseLock[] {
+export function listActiveFileLocks(workspace: LockWorkspace): FileLeaseLock[] {
   return readRawLocks(workspace);
 }
 
 export function checkFileLockConflicts(
-  workspace: ShadowWorkspace,
+  workspace: LockWorkspace,
   input: { sessionId: string; files: string[] },
 ): { ok: boolean; conflicts: FileLockConflict[] } {
   const active = readRawLocks(workspace);
@@ -108,7 +109,7 @@ export function checkFileLockConflicts(
 }
 
 export function acquireFileLocks(
-  workspace: ShadowWorkspace,
+  workspace: LockWorkspace,
   input: {
     sessionId: string;
     caller: string;
@@ -157,7 +158,7 @@ export function acquireFileLocks(
  * 3. 仅传 file：释放指定文件锁；仅传 sessionId：释放该会话持有的全部锁。
  */
 export function releaseFileLocksDetailed(
-  workspace: ShadowWorkspace,
+  workspace: LockWorkspace,
   input: { file?: string; sessionId?: string; all?: boolean },
 ): ReleaseLocksResult {
   const active = readRawLocks(workspace);
@@ -198,7 +199,7 @@ export function releaseFileLocksDetailed(
 }
 
 export function releaseFileLocks(
-  workspace: ShadowWorkspace,
+  workspace: LockWorkspace,
   input: { file?: string; sessionId?: string; all?: boolean },
 ): FileLeaseLock[] {
   return releaseFileLocksDetailed(workspace, input).locks;
@@ -216,50 +217,26 @@ export function formatLocksCompact(locks: FileLeaseLock[]): string {
   return lines.join('\n');
 }
 
-function gitOutput(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000,
-  });
-}
-
-/**
- * 使用 `git status --porcelain=v1 -z` 按 NUL 记录严格解析，保留首行状态空格（避免 ` M alpha.ts` 被 trim 截成 `lpha.ts`）
- */
-export function parsePorcelainV1Z(rawOutput: string): string[] {
-  const files: string[] = [];
-  const records = rawOutput.split('\0');
-  for (let i = 0; i < records.length; i += 1) {
-    const rec = records[i];
-    if (!rec || rec.length < 4) continue;
-    const x = rec[0];
-    const y = rec[1];
-    const filePath = rec.slice(3).replace(/\\/g, '/');
-    if (filePath) {
-      files.push(filePath);
-    }
-    // Rename / Copy 在 -z 模式下会紧跟一条原路径记录，一并纳入并跳过消费
-    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
-      const origPath = records[i + 1];
-      if (origPath) {
-        files.push(origPath.replace(/\\/g, '/'));
-        i += 1;
-      }
-    }
-  }
-  return files;
-}
+const execGit = promisify(execFile);
 
 /**
  * 多分支 / Worktree 重叠文件红灯扫描（纯只读 git 命令，零侵入宿主仓库）
  */
-export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport {
-  const rawWt = gitOutput(projectRoot, ['worktree', 'list', '--porcelain', '-z']);
+export async function scanBranchFileOverlaps(
+  projectRoot: string, parsePorcelainV1Z: (status: string) => string[], signal?: AbortSignal,
+): Promise<BranchOverlapReport> {
+  async function gitOutput(cwd: string, args: string[]) {
+    signal?.throwIfAborted();
+    const result = await execGit('git', args, { cwd, signal, timeout: 4000, windowsHide: true });
+    return result.stdout;
+  }
+  const rawWt = await gitOutput(projectRoot, ['worktree', 'list', '--porcelain', '-z']);
   const worktrees: WorktreeSummary[] = [];
   const warnings: string[] = [];
-  const refs = new Set(gitOutput(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin']).trimEnd().split('\n'));
+  const refs = new Set((await gitOutput(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'])).trimEnd().split('\n'));
   let defaultRemote: string | undefined;
-  try { defaultRemote = gitOutput(projectRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']).trim(); }
-  catch { /* Local-only repositories may have no remote HEAD. */ }
+  try { defaultRemote = (await gitOutput(projectRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])).trim(); }
+  catch { signal?.throwIfAborted(); /* Local-only repositories may have no remote HEAD. */ }
   const localDefault = defaultRemote?.replace(/^refs\/remotes\/origin\//, 'refs/heads/');
   const base = [localDefault, defaultRemote, 'refs/heads/main', 'refs/heads/master'].find(ref => ref && refs.has(ref));
   if (!base) warnings.push('无法确定默认分支，已提交的分支变更未扫描。');
@@ -273,13 +250,14 @@ export function scanBranchFileOverlaps(projectRoot: string): BranchOverlapReport
     const branch = branchRef?.replace(/^refs\/heads\//, '') ?? 'detached';
     const files = new Set<string>();
     try {
-      const status = gitOutput(wtPath, ['status', '--porcelain=v1', '--untracked-files=all', '-z']);
+      const status = await gitOutput(wtPath, ['status', '--porcelain=v1', '--untracked-files=all', '-z']);
       for (const file of parsePorcelainV1Z(status)) files.add(file);
       if (base && branchRef !== base) {
-        const difference = gitOutput(wtPath, ['diff', '--no-renames', '--name-only', '-z', base + '...HEAD', '--']);
+        const difference = await gitOutput(wtPath, ['diff', '--no-renames', '--name-only', '-z', base + '...HEAD', '--']);
         for (const file of difference.split('\0')) if (file) files.add(file);
       }
     } catch {
+      signal?.throwIfAborted();
       warnings.push('工作树未能完整扫描：' + wtPath);
     }
     worktrees.push({ path: wtPath, branch, changedFiles: Array.from(files).sort() });

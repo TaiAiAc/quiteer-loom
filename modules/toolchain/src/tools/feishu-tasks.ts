@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { AgentCaller, FeishuTaskComment, FeishuTaskDetail, FeishuTaskListOptions, FeishuTaskOperation, FeishuTaskResult, FeishuTaskSummary, GetDiagnosticsResult, TriggerLintResult } from '@shadow/protocol';
 import { z } from 'zod';
-import { createGitSafetySnapshot } from './snapshot.js';
+import { loadGitSafety } from '../plugins/devops-adapter.js';
 import { resolvePluginDir } from './sources-registry.js';
 
 export const FEISHU_TASK_TIMEOUT_MS = 80_000;
@@ -245,6 +245,7 @@ interface OperationContext {
   projectRoot: string;
   caller?: AgentCaller;
   requireCleanCheck: () => Promise<void>;
+  createSnapshot?: Awaited<ReturnType<typeof loadGitSafety>>['createGitSafetySnapshot'];
   openApi?: () => Promise<FeishuTaskApi>;
   completionAllowed?: () => Promise<boolean>;
   signal?: AbortSignal;
@@ -275,7 +276,8 @@ export async function runFeishuTask(operation: FeishuTaskOperation, raw: unknown
       const git = promisify(execFile);
       const { stdout } = await git('git', ['-C', context.projectRoot, 'rev-parse', '--abbrev-ref', 'HEAD']);
       context.signal?.throwIfAborted();
-      const snapshot = await createGitSafetySnapshot(context.projectRoot, 'feishu-task-claim');
+      const createSnapshot = context.createSnapshot ?? (await loadGitSafety()).createGitSafetySnapshot;
+      const snapshot = await createSnapshot(context.projectRoot, 'feishu-task-claim');
       const content = JSON.stringify({
         action: 'claim', project: path.basename(context.projectRoot), branch: stdout.trim(),
         snapshot: { ref: snapshot.refName, sha: snapshot.sha }, caller: context.caller ?? 'unknown',

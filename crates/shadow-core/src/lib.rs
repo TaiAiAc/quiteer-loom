@@ -4,6 +4,7 @@ pub mod ipc;
 pub mod json;
 pub mod sha256;
 pub mod workspace;
+pub mod plugin;
 
 /// Desktop distributions place the Node executable next to the toolchain's dist directory.
 pub fn bundled_node(script: &std::path::Path) -> Option<std::path::PathBuf> {

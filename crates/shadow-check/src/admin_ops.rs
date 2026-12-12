@@ -626,37 +626,18 @@ pub fn run_doctor(project_root: &str, json_output: bool, explicit_cache: Option<
 }
 
 /// 6. `shadow-check ports [list | kill <pid>]` — 端口与僵尸进程雷达 CLI
-pub fn run_ports(args: &[String], json_output: bool) -> Result<(), String> {
+pub fn run_ports(project: &str, args: &[String], json_output: bool) -> Result<(), String> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
     if sub == "kill" {
         let pid_str = args.get(1).ok_or_else(|| "Usage: shadow-check ports kill <pid>".to_string())?;
         let pid: u32 = pid_str.parse().map_err(|_| "无效的 PID".to_string())?;
-        #[cfg(not(windows))]
-        let st = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-        #[cfg(windows)]
-        let st = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
-        return match st {
-            Ok(s) if s.success() => {
-                println!("OK: terminated process PID {}", pid);
-                Ok(())
-            }
-            _ => Err(format!("终止进程 PID {} 失败", pid)),
-        };
+        shadow_core::plugin::run(Path::new(project), "port-radar", |deadline|
+            loom_plugin_port_radar::kill_process_by_pid(pid, deadline))?;
+        println!("OK: terminated process PID {}", pid);
+        return Ok(());
     }
 
-    #[cfg(not(windows))]
-    let out = Command::new("lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN"]).output();
-    #[cfg(windows)]
-    let out = Command::new("netstat").args(["-ano", "-p", "TCP"]).output();
-
-    let tool = if cfg!(windows) { "netstat" } else { "lsof" };
-    let output = out.map_err(|e| format!("{} 端口查询失败: {}", tool, e))?;
-    let no_matches = !cfg!(windows) && output.status.code() == Some(1)
-        && output.stdout.is_empty() && output.stderr.is_empty();
-    if !output.status.success() && !no_matches {
-        return Err(format!("{} 端口查询失败 ({}): {}", tool, output.status, String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = shadow_core::plugin::run(Path::new(project), "port-radar", loom_plugin_port_radar::raw_listening_ports)?;
     if json_output {
         println!(r#"{{"raw":{}}}"#, escape_json_string(&text));
     } else {
@@ -722,19 +703,8 @@ pub fn run_worktrees(project_root: &str) -> Result<(), String> {
 }
 
 pub fn run_list_snapshots(project_root: &str) -> Result<(), String> {
-    let out = Command::new("git")
-        .args([
-            "-C",
-            project_root,
-            "for-each-ref",
-            "--sort=-version:refname",
-            "--format=%(objectname:short)  %(refname:short)",
-            "refs/quiteer-snapshots",
-        ])
-        .output()
-        .map_err(|e| format!("读取快照失败: {}", e))?;
-    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()); }
-    let txt = String::from_utf8_lossy(&out.stdout);
+    let txt = shadow_core::plugin::run(Path::new(project_root), "git-safety", |deadline|
+        loom_plugin_git_safety::list_snapshot_refs(project_root, true, deadline))?;
     if txt.trim().is_empty() {
         println!("No safety snapshots found in refs/quiteer-snapshots/*");
     } else {

@@ -176,7 +176,17 @@ fn parse_cli_args() -> CliOptions {
     let mut max_depth: usize = 6;
     let mut subcommand = Subcommand::Check;
 
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    if args.starts_with(&["plugin".into(), "git-safety".into()]) {
+        args.drain(..2);
+    } else if args.starts_with(&["plugin".into(), "port-radar".into()]) {
+        // Accept both the manifest command and the shorter port-radar alias.
+        if args.get(2).map(String::as_str) == Some("ports") {
+            args.drain(..2);
+        } else {
+            args.splice(..2, ["ports".into()]);
+        }
+    }
     let mut i = 0;
 
     if let Some(first) = args.first() {
@@ -681,12 +691,32 @@ fn run_context_cmd(socket_path: &str, caller: &str, json_output: bool, strict: b
     ExitCode::from(1)
 }
 
+fn native_failure(message: &str, json_output: bool) -> ExitCode {
+    let code = ["PLUGIN_CIRCUIT_OPEN", "PLUGIN_TIMEOUT", "PLUGIN_BUSY", "PLUGIN_STORAGE_ERROR",
+        "PLUGIN_STORAGE_UNSAFE", "PLUGIN_DISABLED"].into_iter()
+        .find(|code| message.contains(code)).unwrap_or("PLUGIN_CALL_FAILED");
+    if json_output {
+        println!("{}", serde_json::json!({"ok": false, "incomplete": true, "code": code, "error": message}));
+    }
+    eprintln!("[shadow-check] {message}");
+    ExitCode::FAILURE
+}
+
+fn plugin_disabled(id: &str, json_output: bool) -> ExitCode {
+    let message = format!("Workspace plugin {id} is disabled or its settings are unavailable");
+    if json_output {
+        println!(r#"{{"ok":false,"error":{{"code":"PLUGIN_DISABLED","message":{},"incomplete":true}}}}"#, escape_json_string(&message));
+    }
+    eprintln!("[shadow-check] {message}");
+    ExitCode::from(1)
+}
+
 fn run_simple_compact_cmd(socket_path: &str, req: &str, json_output: bool, strict: bool) -> ExitCode {
     run_compact_response(send_ndjson_request(socket_path, req), json_output, strict)
 }
 
-fn run_confirmed_write(socket_path: &str, req: &str, json_output: bool, operation: &str, code: &str) -> ExitCode {
-    match send_ndjson_request(socket_path, req) {
+fn run_confirmed_write(response: Result<String, String>, json_output: bool, operation: &str, code: &str) -> ExitCode {
+    match response {
         Ok(raw) => run_compact_response(Ok(raw), json_output, true),
         Err(error) => {
             // A missing reply can also mean the write landed before the connection broke.
@@ -700,8 +730,8 @@ fn run_confirmed_write(socket_path: &str, req: &str, json_output: bool, operatio
     }
 }
 
-fn run_required_query(socket_path: &str, request: &str, json_output: bool, operation: &str) -> ExitCode {
-    match send_ndjson_request(socket_path, request) {
+fn run_required_query(response: Result<String, String>, json_output: bool, operation: &str) -> ExitCode {
+    match response {
         Ok(raw) => run_compact_response(Ok(raw), json_output, true),
         Err(error) => {
             let message = format!("{operation}，守护进程未连接：{error}");
@@ -865,7 +895,14 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    if env::args().nth(1).as_deref() == Some("plugin") {
+    let mut plugin_args = env::args().skip(2);
+    let native_plugin = match (plugin_args.next().as_deref(), plugin_args.next().as_deref()) {
+        (Some("git-safety"), Some("snapshot" | "locks" | "overlaps" | "guard")) => true,
+        (Some("port-radar"), Some("list" | "kill")) => true,
+        (Some("port-radar"), Some("ports")) => matches!(plugin_args.next().as_deref(), Some("list" | "kill")),
+        _ => false,
+    };
+    if env::args().nth(1).as_deref() == Some("plugin") && !native_plugin {
         if env::args().skip(2).take(3).eq(["lanhu-design", "sources", "catalog"].map(String::from)) {
             let result = env::current_exe().and_then(|exe| std::process::Command::new(exe)
                 .args(env::args().skip(3)).status());
@@ -994,6 +1031,9 @@ fn main() -> ExitCode {
             );
             if let Ok(raw) = send_ndjson_request(&ep.socket_path, &req) {
                 if let Ok(v) = parse_json(&raw) {
+                    if v.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str) == Some("PLUGIN_DISABLED") {
+                        return ExitCode::SUCCESS;
+                    }
                     if v.get("result").and_then(|r| r.get("ok")).and_then(|b| b.as_bool()) != Some(true) {
                         if v.get("error").is_some() { eprintln!("Lock acquisition failed: {}", raw); }
                         if let Some(msg) = v.get("result").and_then(|r| r.get("compactText")).and_then(|s| s.as_str()) {
@@ -1066,7 +1106,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("unlock")),
                 params
             );
-            return run_confirmed_write(&ep.socket_path, &req, opts.json_output, "File unlock", "WRITE_UNCONFIRMED");
+            return run_confirmed_write(send_ndjson_request(&ep.socket_path, &req), opts.json_output, "File unlock", "WRITE_UNCONFIRMED");
         }
         let req = format!(
             r#"{{"id":{},"method":"list_file_locks","params":{{}}}}"#,
@@ -1081,7 +1121,7 @@ fn main() -> ExitCode {
             r#"{{"id":{},"method":"scan_branch_overlaps","params":{{}}}}"#,
             escape_json_string(&make_request_id("overlaps"))
         );
-        return run_required_query(&ep.socket_path, &req, opts.json_output, "无法扫描工作树重叠");
+        return run_required_query(send_ndjson_request_with_timeout(&ep.socket_path, &req, 31_000), opts.json_output, "无法扫描工作树重叠");
     }
 
     if opts.subcommand == Subcommand::Setup {
@@ -1141,13 +1181,12 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Ports {
-        return match admin_ops::run_ports(&opts.files, opts.json_output) {
+        if !shadow_core::workspace::workspace_plugin_enabled(std::path::Path::new(&opts.project_root), "port-radar") {
+            return plugin_disabled("port-radar", opts.json_output);
+        }
+        return match admin_ops::run_ports(&opts.project_root, &opts.files, opts.json_output) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                if opts.json_output { println!(r#"{{"ok":false,"error":{}}}"#, shadow_core::json::escape_json_string(&e)); }
-                eprintln!("[shadow-check ports] {}", e);
-                ExitCode::from(1)
-            }
+            Err(e) => native_failure(&e, opts.json_output),
         };
     }
     if opts.subcommand == Subcommand::Skills {
@@ -1234,7 +1273,7 @@ fn main() -> ExitCode {
             escape_json_string(file),
             escape_json_string(&opts.caller)
         );
-        return run_required_query(&endpoint.socket_path, &req, opts.json_output, "无法查询文件影响范围");
+        return run_required_query(send_ndjson_request(&endpoint.socket_path, &req), opts.json_output, "无法查询文件影响范围");
     }
     if opts.subcommand == Subcommand::IpcCheck {
         let req = format!(
@@ -1245,13 +1284,13 @@ fn main() -> ExitCode {
         return run_simple_compact_cmd(&endpoint.socket_path, &req, opts.json_output, opts.strict);
     }
     if opts.subcommand == Subcommand::Snapshot {
+        if !shadow_core::workspace::workspace_plugin_enabled(std::path::Path::new(&opts.project_root), "git-safety") {
+            return plugin_disabled("git-safety", opts.json_output);
+        }
         if opts.files.first().map(|s| s.as_str()) == Some("list") {
             return match admin_ops::run_list_snapshots(&opts.project_root) {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("[shadow-check snapshot] {}", e);
-                    ExitCode::from(1)
-                }
+                Err(e) => native_failure(&e, opts.json_output),
             };
         }
         let label = opts.files.first().map(|s| s.as_str()).unwrap_or("agent-snapshot");
@@ -1261,7 +1300,7 @@ fn main() -> ExitCode {
             escape_json_string(label),
             escape_json_string(&opts.caller)
         );
-        return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Snapshot creation", "WRITE_UNCONFIRMED");
+        return run_confirmed_write(send_ndjson_request_with_timeout(&endpoint.socket_path, &req, 31_000), opts.json_output, "Snapshot creation", "WRITE_UNCONFIRMED");
     }
     if opts.subcommand == Subcommand::Task {
         if let Some(task_id) = opts.files.first() {
@@ -1310,7 +1349,7 @@ fn main() -> ExitCode {
                 escape_json_string(ver),
                 escape_json_string(opts.files.get(5).map(String::as_str).unwrap_or(""))
             );
-            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Source registration", "WRITE_UNCONFIRMED");
+            return run_confirmed_write(send_ndjson_request(&endpoint.socket_path, &req), opts.json_output, "Source registration", "WRITE_UNCONFIRMED");
         }
         if first == Some("login") {
             let [_, alias, action] = opts.files.as_slice() else {
@@ -1354,7 +1393,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("srcrm")),
                 escape_json_string(alias)
             );
-            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Source removal", "WRITE_UNCONFIRMED");
+            return run_confirmed_write(send_ndjson_request(&endpoint.socket_path, &req), opts.json_output, "Source removal", "WRITE_UNCONFIRMED");
         }
         let req = format!(
             r#"{{"id":{},"method":"list_sources","params":{{"caller":{}}}}}"#,
@@ -1393,7 +1432,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("todo")),
                 escape_json_string(id)
             );
-            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
+            return run_confirmed_write(send_ndjson_request(&endpoint.socket_path, &req), opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
         }
         if first == Some("done") {
             let Some(id) = opts.files.get(1) else {
@@ -1406,7 +1445,7 @@ fn main() -> ExitCode {
                 escape_json_string(id),
                 escape_json_string(&opts.caller)
             );
-            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
+            return run_confirmed_write(send_ndjson_request(&endpoint.socket_path, &req), opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
         }
         if first == Some("add") {
             let title = opts.files.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
@@ -1419,7 +1458,7 @@ fn main() -> ExitCode {
                 escape_json_string(&make_request_id("todo")),
                 escape_json_string(&title)
             );
-            return run_confirmed_write(&endpoint.socket_path, &req, opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
+            return run_confirmed_write(send_ndjson_request(&endpoint.socket_path, &req), opts.json_output, "Todo write", "TODO_WRITE_UNCONFIRMED");
         }
         let req = format!(
             r#"{{"id":{},"method":"list_todos","params":{{"status":"all","caller":{}}}}}"#,

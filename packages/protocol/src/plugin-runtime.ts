@@ -27,6 +27,7 @@ export interface PluginSettings {
 export interface PluginStorage {
   read(id: string, enabledByDefault: boolean): PluginSettings;
   write(id: string, settings: PluginSettings): void;
+  writeFailures?(id: string, settings: PluginSettings): void;
   cachePath(id: string): string;
   ensureCache(id: string): string;
   ensureCacheAsync?(id: string): Promise<string>;
@@ -120,6 +121,18 @@ export class PluginRuntimeManager {
     return this.storage.read(plugin.manifest.id, plugin.enabledByDefault);
   }
 
+  private refreshCircuit(plugin: Runtime): PluginSettings {
+    const settings = this.settings(plugin);
+    if (settings.failures !== undefined && settings.failures !== plugin.failures) {
+      plugin.failures = settings.failures;
+      plugin.open = plugin.failures >= (this.options.threshold ?? 3);
+      plugin.statusFailure = settings.statusFailure === true;
+      plugin.lastError = plugin.failures ? new PluginError('PLUGIN_CALL_FAILED', 'Native plugin invocation failed.').failure() : null;
+      this.log(plugin, 'Updated external failure count: ' + plugin.failures, plugin.lastError?.code);
+    }
+    return settings;
+  }
+
   private config(plugin: Runtime, publicView: boolean): Record<string, PluginConfigValue> {
     const { values } = this.settings(plugin);
     const config: Record<string, PluginConfigValue> = Object.create(null);
@@ -175,7 +188,7 @@ export class PluginRuntimeManager {
     const ordered = [...plugin.latencies].sort((a, b) => a - b);
     return {
       id,
-      status: !this.settings(plugin).enabled ? 'disabled' : plugin.open ? 'circuit_open'
+      status: !this.refreshCircuit(plugin).enabled ? 'disabled' : plugin.open ? 'circuit_open'
         : plugin.active && !plugin.active.signal.aborted ? 'running' : plugin.failures ? 'degraded' : 'idle',
       runtimeMode: plugin.manifest.runtimeMode, lastLatencyMs: plugin.latencies.at(-1) ?? null,
       p50LatencyMs: ordered[Math.ceil(ordered.length / 2) - 1] ?? null,
@@ -295,7 +308,9 @@ export class PluginRuntimeManager {
     plugin.statusFailure = statusFailure;
     plugin.failures = failures;
     const settings = this.settings(plugin);
-    this.storage.write(plugin.manifest.id, { ...settings, failures, statusFailure });
+    const next = { ...settings, failures, statusFailure };
+    if (this.storage.writeFailures) this.storage.writeFailures(plugin.manifest.id, next);
+    else this.storage.write(plugin.manifest.id, next);
   }
 
   recordLifecycleFailure(id: string, error: unknown): void {
@@ -321,6 +336,7 @@ export class PluginRuntimeManager {
   async recover(id: string): Promise<PluginRuntimeState> {
     const plugin = this.get(id);
     this.assertIdle(plugin);
+    this.refreshCircuit(plugin);
     this.reset(plugin);
     this.log(plugin, 'Plugin circuit reset.');
     await this.doctor(id);
@@ -330,7 +346,7 @@ export class PluginRuntimeManager {
   async restart(id: string): Promise<PluginRuntimeState> {
     const plugin = this.get(id);
     this.assertIdle(plugin);
-    if (!this.settings(plugin).enabled) throw new PluginError('PLUGIN_DISABLED', 'Plugin is disabled.');
+    if (!this.refreshCircuit(plugin).enabled) throw new PluginError('PLUGIN_DISABLED', 'Plugin is disabled.');
     if (plugin.open) throw new PluginError('PLUGIN_CIRCUIT_OPEN', 'Recover the plugin first.');
     plugin.latencies = [];
     plugin.doctor = null;
@@ -381,7 +397,7 @@ export class PluginRuntimeManager {
       }, 50);
     };
     try {
-      if (!options.allowDisabled && !this.settings(plugin).enabled) throw new PluginError('PLUGIN_DISABLED', 'Plugin is disabled.');
+      if (!this.refreshCircuit(plugin).enabled && !options.allowDisabled) throw new PluginError('PLUGIN_DISABLED', 'Plugin is disabled.');
       if (!options.allowDisabled) this.conflicts(plugin, false);
       if (plugin.open) throw new PluginError('PLUGIN_CIRCUIT_OPEN', 'Plugin circuit is open. Recover it before retrying.');
       this.assertIdle(plugin);
