@@ -6,11 +6,23 @@ import { generateShadowTsconfig, projectConfigs } from './tsconfig-generator.js'
 import { TypecheckEngine, type TypecheckEngineOptions } from './typecheck-engine.js';
 
 export class TypecheckProjects {
+  private readonly snapshots = new Map<string, string | undefined>();
+
+  // Include solution-only nodes, which have no compiler watcher of their own.
+  inputsChanged(): boolean {
+    for (const [file, previous] of this.snapshots) {
+      try {
+        if ((fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined) !== previous) return true;
+      } catch { return true; }
+    }
+    return this.engines.some(engine => engine.hasDirtyJson());
+  }
+
   private readonly engines: TypecheckEngine[];
 
   constructor(workspace: DiagnosticsWorkspace, store: DiagnosticSink, options: TypecheckEngineOptions) {
     const { projectRoot, configDir } = workspace.paths;
-    const configs = projectConfigs(projectRoot);
+    const configs = projectConfigs(projectRoot, this.snapshots);
     const batches = new Map<string, UnifiedDiagnostic[]>();
     this.engines = (configs.length ? configs : [undefined]).map((config, index) => {
       const multiple = configs.length > 1;
@@ -20,6 +32,7 @@ export class TypecheckProjects {
         ensureInitialized() { fs.mkdirSync(dir, { recursive: true }); },
       } : workspace;
       const { sourceConfigPath } = generateShadowTsconfig(scope, {
+        snapshots: this.snapshots,
         sourceTsconfigName: config && path.relative(projectRoot, config),
       });
       // Each watcher replaces only its own batch, including when it switches compilers.

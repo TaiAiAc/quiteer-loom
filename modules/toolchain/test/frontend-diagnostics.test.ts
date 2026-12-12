@@ -101,7 +101,7 @@ test('frontend plugin recommends a detected project, switches real IPC diagnosti
     assert.ok(doctor.checks.some(check => check.key === 'lint' && check.status === 'pass'));
     const running = (await plugin<PluginStatusResult>('status')).plugins.find(item => item.id === 'frontend-diagnostics');
     assert.equal(running?.cachePath, path.join(daemon.workspace.paths.rootDir, 'plugins', 'frontend-diagnostics'));
-    assert.ok(fs.existsSync(path.join(running.cachePath, '.oxlintrc.json')));
+    assert.equal(fs.existsSync(path.join(running.cachePath, '.oxlintrc.json')), false);
 
     await plugin('disable');
     assert.equal((await ipc.health()).engines.lint.status, 'disabled');
@@ -166,3 +166,33 @@ test('failed foreground lint trips the diagnostics circuit while the daemon stay
     await daemon.stop();
   }
 });
+
+for (const name of ['.oxlintrc.jsonc', '.oxlintrc.json']) {
+  test(`#186 #187 ${name} applies host-relative overrides with JSON taking priority`, async t => {
+    const { project, cache } = fixture(t);
+    fs.mkdirSync(path.join(project, 'src/pages'), { recursive: true });
+    for (const file of ['src/pages/view.ts', 'src/other.ts']) fs.writeFileSync(path.join(project, file), 'debugger;');
+    fs.writeFileSync(path.join(project, '.oxlintrc.jsonc'), '{"rules":{"no-debugger":"off"}}');
+    const config = `{
+      // only page components
+      "rules": {"no-debugger":"off"},
+      "overrides": [{"files":["src/pages/**"],"rules":{"no-debugger":"error"}}]
+    }`;
+    fs.writeFileSync(path.join(project, name), config);
+    const daemon = new ShadowToolchainDaemon({ projectRoot: project, cacheBaseDir: cache, enableTypecheck: false });
+    try {
+      await daemon.start();
+      const ipc = new IpcClient(daemon.workspace.paths.socketPath);
+      const result = await ipc.getDiagnostics({ fresh: true, sources: ['oxlint'] });
+      assert.equal(result.lintFailure, undefined);
+      assert.deepEqual(result.diagnostics.map(d => [d.file, d.severity]), [['src/pages/view.ts', 'error']]);
+      assert.equal(fs.readFileSync(path.join(project, name), 'utf8'), config);
+      fs.writeFileSync(path.join(project, '.oxlintrc.json'), '{"rules":{"no-debugger":"off"}}');
+      const updated = await ipc.getDiagnostics({ fresh: true, sources: ['oxlint'] });
+      assert.equal(updated.lintFailure, undefined);
+      assert.deepEqual(updated.diagnostics, []);
+    } finally {
+      await daemon.stop();
+    }
+  });
+}

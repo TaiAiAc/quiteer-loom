@@ -415,15 +415,21 @@ export class ShadowToolchainDaemon {
 
       // 非桌面端轮询时记入 AI 调用轨迹，确保驾驶舱真实反映 Agent 使用情况
       if (params.caller !== 'desktop') {
+        // Presentation filters cannot establish that a previously seen error was fixed.
+        const observed = params.sources || params.severities
+          ? this.store.query({ files: params.files, maxItems: 0 })
+          : allMatched;
+        const counts = this.store.summarize(observed);
         this.telemetry.record({
           caller: params.caller ?? 'hook-cli',
           tool: 'get_diagnostics',
           files: params.files,
           diagnosticFiles: params.files?.map(file => this.store.normalizeFilePath(file)),
           durationMs: Date.now() - t0,
-          diagnostics: allMatched,
-          errorCount: summary.errorCount,
-          warningCount: summary.warningCount,
+          diagnostics: lintFailure || (checked && 'detail' in checked && !checked.diagnosticsCurrent)
+            ? undefined : observed,
+          errorCount: counts.errorCount,
+          warningCount: counts.warningCount,
           compactTextLength: compactText.length,
         });
       }
@@ -966,12 +972,16 @@ export class ShadowToolchainDaemon {
     const baseName = path.basename(filePath);
     const isRootConfig = path.dirname(path.resolve(filePath)) === this.workspace.paths.projectRoot;
 
+    if (/^tsconfig.*\.json$/i.test(baseName) && this.frontendDiagnostics) {
+      void this.reloadShadowConfigs(baseName);
+      return;
+    }
     if (isRootConfig && isFrontendConfig(baseName) && this.frontendDiagnostics) {
       this.scheduleConfigReload(baseName);
       return;
     }
 
-    this.frontendDiagnostics?.scheduleLint(filePath);
+    this.frontendDiagnostics?.handleFileChange(filePath);
   }
 
   private scheduleConfigReload(changedConfig: string): void {

@@ -170,7 +170,7 @@ export class TscWatchStreamParser {
     // --listFiles emits absolute paths from the actual program, including
     // files reached through imports (not just tsconfig's root names).
     if (this.currentCycleStartedAt != null && path.isAbsolute(clean) &&
-        TYPECHECK_FRESH_EXTS.has(path.extname(clean).toLowerCase())) {
+        (TYPECHECK_FRESH_EXTS.has(path.extname(clean).toLowerCase()) || /\.json$/i.test(clean))) {
       this.programFiles.add(pathKey(clean));
       this.lastDiag = null;
       return null;
@@ -267,9 +267,22 @@ export class TypecheckEngine {
     return this.cycleGate.waitForCutoff(cutoffMs, timeoutMs);
   }
 
+  // Some compiler watchers list resolved JSON but do not schedule a cycle on save.
+  hasDirtyJson(): boolean {
+    const batch = this.lastBatch;
+    if (batch?.cycleStartedAt == null) return false;
+    for (const file of batch.programFiles) {
+      if (!/\.json$/i.test(file)) continue;
+      const stamp = safeMtimeMs(file);
+      if (!stamp || stamp + FRESH_FILE_CLOCK_MARGIN_MS > batch.cycleStartedAt) return true;
+    }
+    return false;
+  }
+
   public async getFreshness(files?: string[], timeoutMs = DEFAULT_FRESH_WAIT_TIMEOUT_MS): Promise<TypecheckFreshness> {
     const root = this.workspace.paths.projectRoot;
-    const typedFiles = files?.filter((file) => TYPECHECK_FRESH_EXTS.has(path.extname(file).toLowerCase()));
+    const typedFiles = files?.filter(file => TYPECHECK_FRESH_EXTS.has(path.extname(file).toLowerCase()) ||
+      (/\.json$/i.test(file) && !/^(?:tsconfig.*|package)\.json$/i.test(path.basename(file))));
     const configFiles = files?.filter((file) => /^(?:tsconfig.*|package)\.json$/i.test(path.basename(file)));
     const relevant = [...(typedFiles ?? []), ...(configFiles ?? [])];
     if (files?.length && relevant.length === 0) return { status: 'not_applicable' };

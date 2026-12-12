@@ -50,9 +50,9 @@ export function detectHostLintConfig(projectRoot: string): {
   kind: 'oxlint' | 'eslint-flat' | 'eslint-legacy' | 'none';
   filePath?: string;
 } {
-  const existingOxlint = path.join(projectRoot, '.oxlintrc.json');
-  if (fs.existsSync(existingOxlint)) {
-    return { kind: 'oxlint', filePath: existingOxlint };
+  for (const name of ['.oxlintrc.json', '.oxlintrc.jsonc']) {
+    const filePath = path.join(projectRoot, name);
+    if (fs.existsSync(filePath)) return { kind: 'oxlint', filePath };
   }
 
   for (const name of FLAT_ESLINT_CONFIGS) {
@@ -98,6 +98,16 @@ export function createDefaultOxlintConfig(): Record<string, unknown> {
   };
 }
 
+export function hostOxlintRevision(root: string): string {
+  const config = detectHostLintConfig(root);
+  if (config.kind !== 'oxlint' || !config.filePath) return '';
+  try {
+    return config.filePath + ':' + hashFileContent(config.filePath);
+  } catch {
+    return 'unreadable';
+  }
+}
+
 function hashFileContent(filePath: string): string {
   const buf = fs.readFileSync(filePath);
   return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
@@ -117,15 +127,9 @@ export async function ensureShadowOxlintConfig(
   const hashStampPath = path.join(workspace.paths.configDir, '.oxlintrc.source.hash');
   const detected = detectHostLintConfig(workspace.paths.projectRoot);
 
-  // 1. 宿主项目本身已有 .oxlintrc.json：只读复制到影子目录，不修改宿主
+  // Oxlint resolves overrides and extends relative to the config's own directory.
   if (detected.kind === 'oxlint' && detected.filePath) {
-    const srcHash = hashFileContent(detected.filePath);
-    if (fs.existsSync(targetPath) && readTrimmed(hashStampPath) === srcHash) {
-      return { configPath: targetPath, mode: 'cached', sourceConfig: detected.filePath };
-    }
-    fs.copyFileSync(detected.filePath, targetPath);
-    fs.writeFileSync(hashStampPath, srcHash, 'utf8');
-    return { configPath: targetPath, mode: 'existing-oxlint', sourceConfig: detected.filePath };
+    return { configPath: detected.filePath, mode: 'existing-oxlint', sourceConfig: detected.filePath };
   }
 
   // 2. 宿主使用 ESLint Flat Config：在影子目录调用 @oxlint/migrate 翻译

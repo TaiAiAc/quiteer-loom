@@ -10,6 +10,7 @@ export function stripJsonCommentsAndTrailingCommas(input) {
   let i = 0;
   let inString = false;
   let escaped = false;
+  let comma = -1;
 
   while (i < input.length) {
     const ch = input[i];
@@ -29,6 +30,7 @@ export function stripJsonCommentsAndTrailingCommas(input) {
     }
 
     if (ch === '"') {
+      comma = -1;
       inString = true;
       out += ch;
       i += 1;
@@ -38,7 +40,7 @@ export function stripJsonCommentsAndTrailingCommas(input) {
     // 单行注释
     if (ch === '/' && next === '/') {
       i += 2;
-      while (i < input.length && input[i] !== '\n') {
+      while (i < input.length && input[i] !== '\n' && input[i] !== '\r') {
         i += 1;
       }
       continue;
@@ -50,16 +52,21 @@ export function stripJsonCommentsAndTrailingCommas(input) {
       while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) {
         i += 1;
       }
+      if (i >= input.length) throw new SyntaxError('Unterminated JSONC comment');
       i += 2;
+      out += ' ';
       continue;
     }
 
+    // Only whitespace and comments may separate a trailing comma from its closer.
+    if (!/\s/.test(ch)) {
+      if (comma >= 0 && (ch === ']' || ch === '}')) out = out.slice(0, comma);
+      comma = ch === ',' ? out.length : -1;
+    }
     out += ch;
     i += 1;
   }
-
-  // 清除对象和数组中的尾随逗号
-  return out.replace(/,\s*([}\]])/g, '$1');
+  return out;
 }
 
 export function parseJsonc(content) {
