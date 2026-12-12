@@ -638,10 +638,60 @@ test('Lanhu reader confirms Axure blanks only with intact published page data', 
     title, url: new URL('/' + title + '.html', source).href,
   })), { delayRangeMs: [0, 0] });
   assert.deepEqual(pages.map(page => [page.title, page.body, page.blank]), [
-    ['blank', '', true], ['broken', '', undefined], ['deferred', '', true], ['content', '有效原型正文', undefined],
+    ['blank', '', true], ['broken', '', undefined], ['deferred', '', undefined], ['content', '有效原型正文', undefined],
   ]);
   assert.match(await readLanhu(context, source, '读取原型'), /已确认空白页（0 字）/);
   await assert.rejects(readLanhu(context, new URL('/broken.html', source), '读取原型'), /页面数据加载失败/);
+});
+
+test('ordinary pulls retry HTTP 200 script errors and cache only executed blank pages', {
+  skip: !process.env.LOOM_TEST_LANHU_BROWSER,
+}, async t => {
+  const { launchDocumentBrowser } = await import('../src/tools/document-session.js');
+  const { readLanhuPagesBatch } = await import('../src/tools/lanhu-reader.js');
+  const { pullLanhuSelectedPages, clearLanhuCooldown, saveLanhuCatalog, readLanhuCachedPage, getLanhuCatalogState } = await import('../src/tools/lanhu-policy.js');
+  const browser = await launchDocumentBrowser(true);
+  t.after(() => browser.close());
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-axure-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const projectDir = path.join(home, 'cache');
+  const address = 'https://lanhuapp.com/web/#/prototype?docId=test';
+  const scripts = new Map([['syntax', 'const = ;'], ['valid', 'window.pageData = {};'], ['runtime', 'throw Error("init")']]);
+  const entries = [...scripts.keys()].map(title => ({ title, url: 'https://axure-file.lanhuapp.com/' + title + '.html' }));
+  const urls = entries.map(entry => entry.url);
+  saveLanhuCatalog(projectDir, address, entries, urls);
+  const pulls: string[][] = [];
+  const pull = () => pullLanhuSelectedPages(projectDir, address, urls, async (targets, started) => {
+    pulls.push(targets.map(target => target.title));
+    const context = await browser.newContext();
+    const newPage = context.newPage.bind(context);
+    t.mock.method(context, 'newPage', async () => {
+      const tab = await newPage();
+      await tab.route('**/*', route => {
+        const pathname = new URL(route.request().url()).pathname;
+        const name = pathname.slice(1).split(/[/.]/)[0];
+        return pathname.endsWith('/data.js')
+          ? route.fulfill({ status: 200, contentType: 'text/javascript', body: scripts.get(name) })
+          : route.fulfill({ contentType: 'text/html', body: `<head><script src="/${name}/data.js"></script></head><body><div id="base"></div></body>` });
+      });
+      return tab;
+    });
+    const captured = await readLanhuPagesBatch(context, new URL(address), targets, { started, delayRangeMs: [0, 0] });
+    await context.close();
+    return captured.map(item => ({ ...item, at: Date.now() }));
+  });
+  assert.equal((await pull()).pulledCount, 1);
+  assert.deepEqual(urls.map(url => readLanhuCachedPage(projectDir, address, url)?.blank), [undefined, true, undefined]);
+  for (const url of [urls[0], urls[2]]) assert.equal(readLanhuCachedPage(projectDir, address, url), null);
+  const failed = () => getLanhuCatalogState(projectDir, address).catalog?.failedPages?.map(item => item.title) ?? [];
+  assert.deepEqual(failed(), ['syntax', 'runtime']);
+  clearLanhuCooldown(address);
+  for (const key of scripts.keys()) scripts.set(key, 'window.pageData = {};');
+  assert.equal((await pull()).pulledCount, 2);
+  assert.deepEqual(pulls, [['syntax', 'valid', 'runtime'], ['syntax', 'runtime']]);
+  assert.deepEqual(failed(), []);
+  assert.ok(urls.every(url => readLanhuCachedPage(projectDir, address, url)?.blank));
 });
 
 test('Lanhu cooldown survives daemon restart, shares a user slot, and keeps snapshot contents project-private', async t => {

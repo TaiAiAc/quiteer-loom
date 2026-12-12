@@ -7,8 +7,7 @@ import {
 } from '../services/pluginMarketplaceApi';
 import { metaFor, registeredPresetIds, type RolePreset } from '../modules/pluginCatalogMeta';
 
-export function usePluginMarketplace(projectRoot: () => string) {
-  const api = createPluginMarketplaceApi();
+export function usePluginMarketplace(projectRoot: () => string, api = createPluginMarketplaceApi()) {
   const result = shallowRef<Pick<MarketplaceResult, 'source' | 'snapshot'> | null>(null);
   const busy = shallowRef(false);
   const error = shallowRef('');

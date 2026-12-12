@@ -33,8 +33,30 @@ interface PrototypeFrame {
   title: string;
   body: string;
   denied: boolean;
-  blankScript?: string;
+  blankScript?: string | null;
   pages: Entry[];
+}
+
+type AxureWindow = Window & { loomScriptLoaded?: (script: HTMLScriptElement) => boolean };
+
+async function readerPage(context: BrowserContext) {
+  const page = await context.newPage();
+  // A script element fires load even on SyntaxError. Observe both signals before
+  // parsing starts, with fresh evidence for each document in a reused batch tab.
+  await page.addInitScript(() => {
+    if (location.hostname !== 'axure-file.lanhuapp.com') return;
+    const loaded = new WeakSet<HTMLScriptElement>();
+    let failed = false;
+    document.addEventListener('load', event => {
+      if (event.target instanceof HTMLScriptElement) loaded.add(event.target);
+    }, true);
+    window.addEventListener('error', (event: Event) => {
+      if (event instanceof ErrorEvent || event.target instanceof HTMLScriptElement) failed = true;
+    }, true);
+    window.addEventListener('unhandledrejection', () => { failed = true; });
+    (window as AxureWindow).loomScriptLoaded = script => loaded.has(script) && !failed;
+  });
+  return page;
 }
 
 async function inspect(frame: Frame, contentFrame: boolean): Promise<PrototypeFrame> {
@@ -90,7 +112,7 @@ async function inspect(frame: Frame, contentFrame: boolean): Promise<PrototypeFr
     body = body.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 24000);
     // A published Axure page has a page-data marker even when its canvas has no widgets.
     // The outer player and an unfinished or non-empty canvas provide no such evidence.
-    let blankScript: string | undefined;
+    let blankScript: string | null | undefined;
     if (contentFrame && location.protocol === 'https:' && location.hostname === 'axure-file.lanhuapp.com'
       && document.readyState === 'complete' && !bodyText && base && !base.childElementCount && !base.textContent?.trim()
       && Array.from(document.body.children).every(element => element === base || element.tagName === 'SCRIPT')) {
@@ -100,7 +122,7 @@ async function inspect(frame: Frame, contentFrame: boolean): Promise<PrototypeFr
         try {
           const url = new URL(value, location.href);
           if (url.origin === location.origin && url.pathname.endsWith('/data.js')) {
-            blankScript = url.href;
+            blankScript = (window as AxureWindow).loomScriptLoaded?.(script) ? url.href : null;
             break;
           }
         } catch { /* Non-navigable placeholders are not page data. */ }
@@ -191,9 +213,9 @@ async function inspectPlayer(
 ) {
   const end = performance.now() + timeoutMs;
   let pages: Entry[] = [];
-  let previousBlankScript: string | undefined;
+  let previousBlankScript: string | null | undefined;
   do {
-    let blankScript: string | undefined;
+    let blankScript: string | null | undefined;
     const byUrl = new Map<string, Entry>();
     const bodies: (Entry & {body: string})[] = [];
     for (const frame of page.frames().slice(0, 48)) {
@@ -232,7 +254,7 @@ async function inspectPlayer(
     }
     pages = [...byUrl.values()];
     if ((!requireDirectory && bodies.length) || (directoryOnly && (pages.length || hasManifestPages()))) return { pages, bodies, blankScript: undefined };
-    if (!directoryOnly && blankScript && blankScript === previousBlankScript) return { pages, bodies, blankScript };
+    if (!directoryOnly && blankScript !== undefined && blankScript === previousBlankScript) return { pages, bodies, blankScript };
     previousBlankScript = blankScript;
     await new Promise(resolve => setTimeout(resolve, 200));
   } while (performance.now() < end);
@@ -315,7 +337,7 @@ export async function readLanhu(context: BrowserContext, source: URL, query: str
 
 export async function readLanhuCatalog(context: BrowserContext, source: URL): Promise<Entry[]> {
   return withLanhuSession(context, source, async ({ failedDocuments, manifestPages, manifestTasks }) => {
-    const page = await context.newPage();
+    const page = await readerPage(context);
     page.setDefaultTimeout(15_000);
     await navigate(page, source, source);
     const initial = await inspectPlayer(page, source, true, () => manifestPages.length > 0, 20_000, true);
@@ -365,7 +387,7 @@ export async function readLanhuPagesBatch(
   const options: LanhuBatchOptions = typeof optionsOrStarted === 'function' ? { started: optionsOrStarted } : (optionsOrStarted ?? {});
   const [minDelay, maxDelay] = options.delayRangeMs ?? [1200, 2200];
   return withLanhuSession(context, source, async ({ failedDocuments, failedPageScripts, getBackoff }) => {
-    const page = await context.newPage();
+    const page = await readerPage(context);
     page.setDefaultTimeout(15_000);
     options.started?.();
     const results: LanhuPage[] = [];
@@ -420,7 +442,7 @@ async function readPages(
   manifestTasks: Promise<void>[],
   started?: () => void,
 ) {
-  const page = await context.newPage();
+  const page = await readerPage(context);
   page.setDefaultTimeout(15_000);
   started?.();
   await navigate(page, source, source);
@@ -447,7 +469,7 @@ async function readPages(
   let { bodies, blankScript } = initial;
   if (selected && !bodies.some(item => stripUrlQuery(item.url) === stripUrlQuery(selected.url))) {
     // A second page forces navigation even for same-document hash routes.
-    const detail = await context.newPage();
+    const detail = await readerPage(context);
     await navigate(detail, new URL(selected.url), source);
     ({ bodies, blankScript } = await inspectPlayer(detail, source, false));
   }
@@ -460,8 +482,8 @@ async function readPages(
   }
   const citation = selected && !new URL(selected.url).search ? selected.url : source.href;
   if (!bodies.length) {
-    if (blankScript && !directoryOnly) {
-      if (failedPageScripts.has(blankScript)) throw new Error('蓝湖 Axure 页面数据加载失败，无法确认空白页。');
+    if (blankScript !== undefined && !directoryOnly) {
+      if (!blankScript || failedPageScripts.has(blankScript)) throw new Error('蓝湖 Axure 页面数据加载失败，无法确认空白页。');
       return ['蓝湖原型 · 已确认空白页（0 字）', selected?.title, citation].filter(Boolean).join('\n');
     }
     const currentUrl = safePage(page.url(), source.href, source);

@@ -62,3 +62,10 @@ export function formatBytes(bytes: number): string {
   const power = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log(bytes) / Math.log(1024))));
   return `${(bytes / 1024 ** power).toFixed(power ? 1 : 0)} ${units[power]}`;
 }
+
+export function historyPluginDisabled(
+  row: { project: string; pluginId?: string }, current: string,
+  plugins: ReadonlyMap<string, { enabled: boolean }>,
+): boolean {
+  return !!current && row.project === current && !!row.pluginId && plugins.get(row.pluginId)?.enabled === false;
+}

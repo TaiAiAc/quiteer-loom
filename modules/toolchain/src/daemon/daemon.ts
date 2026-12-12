@@ -319,14 +319,15 @@ export class ShadowToolchainDaemon {
             this.frontendDiagnostics = undefined;
           }
           const result = await this.market.command(raw);
-          if (result.ok || command === 'plugin_cache_clear') {
+          if (result.ok || result.toggle?.workspaceUpdated || command === 'plugin_cache_clear') {
             this.frontendDiagnostics?.stop();
             this.frontendDiagnostics = undefined;
             if (this.running) await this.startFrontendDiagnostics();
             await this.syncFrontendWatcher();
           }
           if (result.ok && this.frontendError) {
-            throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', this.frontendError);
+            const failure = pluginFailure(new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', this.frontendError));
+            return { ...failure, toggle: result.toggle };
           }
           return result;
         });

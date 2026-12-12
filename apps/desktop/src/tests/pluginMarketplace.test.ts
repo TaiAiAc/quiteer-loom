@@ -1,7 +1,12 @@
 import { PLUGIN_SECRET_MASK, type LoomPluginManifest, type PluginListItem, type PluginRuntimeState } from '@shadow/protocol';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inputType, installChecks, pluginSurfaces, runtimeAction, workspacePageTabs } from '../modules/pluginMarketplace';
+import { effectScope, ref } from 'vue';
+import { usePluginMarketplace } from '../composables/usePluginMarketplace';
+import { useRoleOnboarding } from '../composables/useRoleOnboarding';
+import { usePresetChoice } from '../composables/usePresetChoice';
+import { ROLE_PRESETS } from '../modules/pluginCatalogMeta';
+import { historyPluginDisabled, inputType, installChecks, pluginSurfaces, runtimeAction, workspacePageTabs } from '../modules/pluginMarketplace';
 import { createPluginMarketplaceApi, type MarketplaceSnapshot } from '../services/pluginMarketplaceApi';
 
 import fs from 'node:fs';
@@ -84,6 +89,7 @@ test('real v1 replies align all 11 commands, runtime state, route and redacted c
   };
   const requests: [string, object][] = [];
   let stored = 'deliberately-unmasked-fixture';
+  let syncConflict = false;
   const api = createPluginMarketplaceApi(async (name, args) => {
     requests.push([name, args]);
     switch (name) {
@@ -100,6 +106,10 @@ test('real v1 replies align all 11 commands, runtime state, route and redacted c
       case 'plugin_enable':
       case 'plugin_disable':
         list[1].enabled = name === 'plugin_enable';
+        if (syncConflict) return {
+          ok: false, code: 'PLUGIN_CONFIG_INVALID', message: '工作区已停用，Harness 同步失败', incomplete: true,
+          toggle: { workspaceUpdated: true, enabled: false, harnessSync: 'failed' },
+        };
         return { ok: true, result: { ...state, id: feishu.id, status: list[1].enabled ? 'idle' : 'disabled' } };
       case 'plugin_config_set':
         assert.deepEqual(args, { projectRoot: root, id: drawer.id, key: 'token', value: 'new-secret' });
@@ -127,10 +137,22 @@ test('real v1 replies align all 11 commands, runtime state, route and redacted c
   assert.equal(initial.snapshot.calls[0].status, 'blocked');
   assert.equal(initial.snapshot.calls[0].tool, 'checks_query');
   assert.deepEqual(workspacePageTabs(initial.snapshot.plugins), ['sources-feishu']);
+  list[0].enabled = false;
+  state.status = 'degraded';
+  state.lastError = { code: 'PLUGIN_STORAGE_ERROR', message: 'Cache unreadable', incomplete: true };
+  for (let i = 0; i < 3; i++) {
+    const snapshot = (await api.request(root, { action: 'snapshot' })).snapshot;
+    assert.equal(snapshot.plugins[0].enabled, false);
+    assert.equal(snapshot.plugins[0].lastError?.code, 'PLUGIN_STORAGE_ERROR');
+  }
+  list[0].enabled = true;
   const checked = await api.request(root, { action: 'doctor', pluginId: drawer.id });
   assert.match(checked.warning!, /PLUGIN_DOCTOR_FAILED/);
   assert.equal(installChecks(checked.snapshot.plugins[0])[0].installCommand, 'install test-fixture');
+  syncConflict = true;
   const disabled = await api.request(root, { action: 'set-enabled', pluginId: feishu.id, enabled: false });
+  assert.match(disabled.warning!, /PLUGIN_CONFIG_INVALID.*工作区已停用.*Harness/);
+  syncConflict = false;
   assert.deepEqual(workspacePageTabs(disabled.snapshot.plugins), []);
   await api.request(root, { action: 'set-enabled', pluginId: feishu.id, enabled: true });
   const details = (await api.request(root, { action: 'details', pluginId: drawer.id })).details!;
@@ -231,3 +253,51 @@ test('manifest conflicts use both directions, exclude disabled peers and preserv
   await assert.rejects(api.request(root, { ...enable, switchConflicts: true }), /PLUGIN_CONFLICT/);
   assert.deepEqual(attempts, [{ projectRoot: root, id: 'target' }, { projectRoot: root, id: 'target', switchConflicts: true }]);
 });
+
+test('history only marks disabled plugins for rows owned by the current workspace', async t => {
+  const api = previewApi();
+  const pluginId = 'lanhu-design';
+  await api.request('A', { action: 'set-enabled', pluginId, enabled: false });
+  const requests = t.mock.method(api, 'request');
+  for (const current of ['A', 'B', 'A', 'B']) {
+    const { snapshot } = await api.request(current, { action: 'snapshot' });
+    const plugins = new Map(snapshot.plugins.map(plugin => [plugin.id, plugin]));
+    assert.equal(historyPluginDisabled({ project: 'A', pluginId }, current, plugins), current === 'A');
+    assert.equal(historyPluginDisabled({ project: 'B', pluginId }, current, plugins), false);
+    assert.equal(historyPluginDisabled({ project: '', pluginId }, current, plugins), false);
+  }
+  assert.deepEqual(requests.mock.calls.map(call => call.arguments[1].action), Array(4).fill('snapshot'));
+});
+
+for (const action of ['overwrite', 'append', 'cancel', 'escape']) {
+  test('onboarding previews removals and scopes writes to the selected workspace · ' + action, async t => {
+    const api = previewApi();
+    const project = ref('A');
+    const scope = effectScope();
+    t.after(() => scope.stop());
+    const requests = t.mock.method(api, 'request');
+    const market = scope.run(() => usePluginMarketplace(() => project.value, api))!;
+    await new Promise(resolve => setImmediate(resolve));
+    let applied: Promise<boolean> | undefined;
+    const flow = scope.run(() => useRoleOnboarding(() => project.value, () => !market.busy.value,
+      async (preset, append) => { applied = market.applyPreset(preset, append); await applied; }))!;
+    const choice = usePresetChoice(() => market.plugins.value, flow.select);
+    flow.open.value = true;
+    choice.choose(ROLE_PRESETS[1]);
+    assert.deepEqual(choice.closing.value.map(p => p.id).sort(), ['ai-harness', 'graphify']);
+    const writes = () => requests.mock.calls.map(call => call.arguments).filter(([, op]) => op.action === 'set-enabled');
+    assert.deepEqual(writes(), []);
+    if (action === 'cancel') choice.cancel();
+    else if (action === 'escape') flow.dismiss();
+    else choice.confirm(action === 'append');
+    await applied;
+    project.value = 'B';
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(writes().every(([root]) => root === 'A'));
+    const changed = writes().map(([, op]) => op).filter(op => op.action === 'set-enabled');
+    assert.deepEqual(changed.filter(op => !op.enabled).map(op => op.pluginId).sort(),
+      action === 'overwrite' ? ['ai-harness', 'graphify'] : []);
+    assert.deepEqual(changed.filter(op => op.enabled).map(op => op.pluginId).sort(),
+      action === 'overwrite' || action === 'append' ? ['port-radar', 'web-electron-verify'] : []);
+  });
+}

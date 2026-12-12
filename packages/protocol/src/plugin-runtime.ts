@@ -43,7 +43,6 @@ interface Runtime {
   active?: AbortController;
   open: boolean;
   failures: number;
-  statusFailure: boolean;
   lastError: PluginFailure | null;
   doctor: PluginListItem['doctor'];
   latencies: number[];
@@ -95,11 +94,11 @@ export class PluginRuntimeManager {
       if (this.claims.has(claim)) throw new PluginError('INVALID_PLUGIN_MANIFEST', 'Duplicate registration: ' + claim);
     }
     const settings = this.storage.read(parsed.id, enabledByDefault);
-    const failures = settings.failures ?? 0;
+    const failures = settings.statusFailure ? 0 : settings.failures ?? 0;
     for (const claim of claims) this.claims.add(claim);
     this.plugins.set(parsed.id, {
       manifest: parsed, adapter, enabledByDefault, open: failures >= (this.options.threshold ?? 3), failures, lastError: null,
-      statusFailure: settings.statusFailure === true, doctor: null, latencies: [], logs: [],
+      doctor: null, latencies: [], logs: [],
     });
   }
 
@@ -123,14 +122,19 @@ export class PluginRuntimeManager {
 
   private refreshCircuit(plugin: Runtime): PluginSettings {
     const settings = this.settings(plugin);
-    if (settings.failures !== undefined && settings.failures !== plugin.failures) {
-      plugin.failures = settings.failures;
+    // Older daemons persisted cache probe errors as execution failures.
+    const failures = settings.statusFailure ? 0 : settings.failures;
+    if (failures !== undefined && failures !== plugin.failures) {
+      plugin.failures = failures;
       plugin.open = plugin.failures >= (this.options.threshold ?? 3);
-      plugin.statusFailure = settings.statusFailure === true;
       plugin.lastError = plugin.failures ? new PluginError('PLUGIN_CALL_FAILED', 'Native plugin invocation failed.').failure() : null;
       this.log(plugin, 'Updated external failure count: ' + plugin.failures, plugin.lastError?.code);
     }
     return settings;
+  }
+
+  enabled(id: string): boolean {
+    return this.settings(this.get(id)).enabled;
   }
 
   private config(plugin: Runtime, publicView: boolean): Record<string, PluginConfigValue> {
@@ -185,10 +189,11 @@ export class PluginRuntimeManager {
 
   state(id: string, cacheBytes = this.storage.measureCache(id)): PluginRuntimeState {
     const plugin = this.get(id);
+    const { enabled } = this.refreshCircuit(plugin);
     const ordered = [...plugin.latencies].sort((a, b) => a - b);
     return {
       id,
-      status: !this.refreshCircuit(plugin).enabled ? 'disabled' : plugin.open ? 'circuit_open'
+      enabled, status: !enabled ? 'disabled' : plugin.open ? 'circuit_open'
         : plugin.active && !plugin.active.signal.aborted ? 'running' : plugin.failures ? 'degraded' : 'idle',
       runtimeMode: plugin.manifest.runtimeMode, lastLatencyMs: plugin.latencies.at(-1) ?? null,
       p50LatencyMs: ordered[Math.ceil(ordered.length / 2) - 1] ?? null,
@@ -200,26 +205,20 @@ export class PluginRuntimeManager {
   private unavailableState(id: string, error: unknown): PluginRuntimeState {
     const plugin = this.get(id);
     const failure = error instanceof PluginError ? error : new PluginError('PLUGIN_STORAGE_ERROR', 'Plugin status unavailable.');
-    if (!plugin.open) this.recordFailure(plugin, failure, true);
+    let enabled: boolean | undefined;
+    try { enabled = this.refreshCircuit(plugin).enabled; }
+    catch { /* Settings themselves are unavailable. Preserve the original read error. */ }
     return {
-      id, status: plugin.open ? 'circuit_open' : 'degraded', runtimeMode: plugin.manifest.runtimeMode,
+      id, enabled, status: enabled === false ? 'disabled' : plugin.open ? 'circuit_open' : 'degraded', runtimeMode: plugin.manifest.runtimeMode,
       lastLatencyMs: plugin.latencies.at(-1) ?? null, p50LatencyMs: null,
       cacheBytes: 0, cachePath: this.storage.cachePath(id), consecutiveFailures: plugin.failures,
       lastError: failure.failure(),
     };
   }
 
-  private pollState(id: string, cacheBytes?: number): PluginRuntimeState {
-    const state = this.state(id, cacheBytes);
-    const plugin = this.get(id);
-    if (plugin.open || !plugin.statusFailure) return state;
-    this.reset(plugin);
-    return this.state(id, state.cacheBytes);
-  }
-
   async statusAsync(): Promise<PluginStatusResult> {
     const states = await Promise.all([...this.plugins.keys()].sort().map(async id => {
-      try { return this.pollState(id, await this.storage.measureCacheAsync?.(id)); }
+      try { return this.state(id, await this.storage.measureCacheAsync?.(id)); }
       catch (error) { return this.unavailableState(id, error); }
     }));
     return this.summarize(states);
@@ -227,7 +226,7 @@ export class PluginRuntimeManager {
 
   status(): PluginStatusResult {
     return this.summarize([...this.plugins.keys()].sort().map(id => {
-      try { return this.pollState(id); }
+      try { return this.state(id); }
       catch (error) { return this.unavailableState(id, error); }
     }));
   }
@@ -292,7 +291,9 @@ export class PluginRuntimeManager {
     }
     for (const other of blockers) this.log(other, 'Disabled by explicit switch to ' + id);
     this.log(plugin, enabled ? 'Plugin enabled.' : 'Plugin disabled.');
-    return this.state(id);
+    // The write has committed. A cache probe failure is a health warning.
+    try { return this.state(id); }
+    catch (error) { return this.unavailableState(id, error); }
   }
 
   clearCache(id: string): PluginRuntimeState {
@@ -303,12 +304,11 @@ export class PluginRuntimeManager {
     return this.state(id);
   }
 
-  private persistFailures(plugin: Runtime, failures: number, statusFailure = false): void {
-    if (plugin.failures === failures && plugin.statusFailure === statusFailure) return;
-    plugin.statusFailure = statusFailure;
+  private persistFailures(plugin: Runtime, failures: number): void {
+    if (plugin.failures === failures) return;
     plugin.failures = failures;
     const settings = this.settings(plugin);
-    const next = { ...settings, failures, statusFailure };
+    const next = { ...settings, failures, statusFailure: false };
     if (this.storage.writeFailures) this.storage.writeFailures(plugin.manifest.id, next);
     else this.storage.write(plugin.manifest.id, next);
   }
@@ -318,11 +318,11 @@ export class PluginRuntimeManager {
       'PLUGIN_PROCESS_EXIT', 'PLUGIN_CALL_FAILED'].includes(error.code)) this.recordFailure(this.get(id), error);
   }
 
-  private recordFailure(plugin: Runtime, failure: PluginError, statusFailure = false): void {
+  private recordFailure(plugin: Runtime, failure: PluginError): void {
     const failures = plugin.failures + 1;
     plugin.open = failures >= (this.options.threshold ?? 3);
     plugin.lastError = failure.failure();
-    try { this.persistFailures(plugin, failures, statusFailure); }
+    try { this.persistFailures(plugin, failures); }
     catch { this.log(plugin, 'Could not persist circuit state.', 'PLUGIN_STORAGE_ERROR'); }
     if (plugin.open) this.log(plugin, 'Plugin circuit opened.', 'PLUGIN_CIRCUIT_OPEN');
   }

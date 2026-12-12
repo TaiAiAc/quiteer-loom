@@ -1344,17 +1344,17 @@ onUnmounted(() => window.clearInterval(marketPoll));
 
 const startupReady = ref(false);
 const presetReady = () => startupReady.value && Boolean(marketplace.result.value) && !marketplace.busy.value;
-async function applyRolePreset(preset: RolePreset) {
+async function applyRolePreset(preset: RolePreset, append = true) {
   const root = projectRoot.value;
-  const ok = await marketplace.applyPreset(preset, false);
+  const ok = await marketplace.applyPreset(preset, append);
   if (!ok && root === projectRoot.value) showToast(marketplace.error.value || '部分插件未能启用，可在插件中心重试');
 }
 const { open: onboardingOpen, completed: onboardingCompleted, pendingPreset, dismiss: dismissOnboarding, select: selectPreset } =
   useRoleOnboarding(() => projectRoot.value, presetReady, applyRolePreset);
 
-function enterWorkspace(preset: RolePreset) {
-  selectPreset(preset);
-  if (!projectRoot.value) showToast('已保存岗位预设，选择工作区后将自动应用');
+function enterWorkspace(preset: RolePreset, append: boolean) {
+  selectPreset(preset, append);
+  if (!projectRoot.value) showToast('已保存岗位预设，选择工作区后将仅追加插件');
   switchTab('overview');
 }
 function enterMinimalWorkspace() {
@@ -1365,7 +1365,7 @@ function enterMinimalWorkspace() {
       title: '切换到最小工作台？', message: '将禁用当前工作区已启用的插件。', confirmLabel: '禁用并进入', danger: true,
       onConfirm: async () => {
         if (projectRoot.value !== root || !presetReady()) return;
-        await applyRolePreset({ id: 'minimal', label: '最小工作台', plugins: [] });
+        await applyRolePreset({ id: 'minimal', label: '最小工作台', plugins: [] }, false);
         if (projectRoot.value === root) switchTab('overview');
       },
     });
@@ -2202,7 +2202,7 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         </SCard>
       </section>
   </DesktopShell>
-  <OnboardingModal v-if="onboardingOpen" :catalog="marketplace.plugins.value" :minimal-disabled="Boolean(projectRoot) && !presetReady()"
+  <OnboardingModal v-if="onboardingOpen" :key="projectRoot" :catalog="marketplace.plugins.value" :minimal-disabled="Boolean(projectRoot) && !presetReady()"
     @dismiss="dismissOnboarding" @minimal="enterMinimalWorkspace" @enter="enterWorkspace" />
 
         <TodoComposerModal

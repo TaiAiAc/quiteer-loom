@@ -315,7 +315,7 @@ test('nested cache paths reject traversal and outside hard links', t => {
   assert.throws(() => storage.ensureCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
 });
 
-test('repeated status failures survive a daemon restart and recover reprobes the adapter', async t => {
+test('cache probe warnings never persist circuit failures or block execution', async t => {
   const { storage, project } = fixture(t);
   let probes = 0;
   const make = () => {
@@ -326,19 +326,65 @@ test('repeated status failures survive a daemon restart and recover reprobes the
   const first = make();
   const file = path.join(storage.ensureCache('fixture'), 'outside');
   fs.symlinkSync(project, file, process.platform === 'win32' ? 'junction' : 'dir');
-  assert.equal((await first.statusAsync()).plugins[0].consecutiveFailures, 1);
-  if (process.platform === 'win32') fs.rmdirSync(file); else fs.unlinkSync(file);
-  assert.equal((await first.statusAsync()).plugins[0].consecutiveFailures, 0);
-  fs.symlinkSync(project, file, process.platform === 'win32' ? 'junction' : 'dir');
-  for (const expected of ['degraded', 'degraded', 'circuit_open']) {
-    assert.equal((await first.statusAsync()).plugins[0].status, expected);
+  for (let i = 0; i < 3; i++) {
+    for (const state of [first.status(), await first.statusAsync()]) {
+      assert.equal(state.plugins[0].status, 'degraded');
+      assert.equal(state.plugins[0].consecutiveFailures, 0);
+      assert.equal(state.plugins[0].lastError?.code, 'PLUGIN_STORAGE_UNSAFE');
+    }
   }
   if (process.platform === 'win32') fs.rmdirSync(file); else fs.unlinkSync(file);
   const next = make();
-  await assert.rejects(next.doctor('fixture'), { code: 'PLUGIN_CIRCUIT_OPEN' });
-  assert.equal((await next.recover('fixture')).status, 'idle');
+  assert.equal(next.state('fixture').status, 'idle');
+  await next.doctor('fixture');
   assert.equal(probes, 1);
-  assert.equal(make().state('fixture').consecutiveFailures, 0);
+});
+
+test('disabled plugins stay off during unreadable cache polls and can restart after permission repair', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const { workspace, config, storage } = fixture(t);
+  const market = new PluginMarket(workspace, config);
+  const id = 'context7';
+  const command = (command: string) => market.command({ command, id });
+  assert.ok((await command('plugin_disable')).ok);
+  const cache = storage.ensureCache(id);
+  fs.chmodSync(cache, 0o100);
+  try {
+    for (let i = 0; i < 3; i++) {
+      const list = await command('plugin_list');
+      assert.ok(list.ok && Array.isArray(list.result));
+      assert.equal(list.result.find(item => item.manifest.id === id).enabled, false);
+      const response = await command('plugin_status');
+      assert.ok(response.ok && 'plugins' in response.result);
+      const state = response.result.plugins.find(item => item.id === id)!;
+      assert.equal(state.enabled, false);
+      assert.equal(state.status, 'disabled');
+      assert.equal(state.lastError?.code, 'PLUGIN_STORAGE_ERROR');
+      assert.equal(state.consecutiveFailures, 0);
+    }
+  } finally { fs.chmodSync(cache, 0o700); }
+  assert.ok((await command('plugin_enable')).ok);
+  assert.ok((await command('plugin_restart')).ok);
+  assert.equal(new PluginMarket(workspace, config).runtime.state(id).status, 'idle');
+});
+
+test('a settings write failure reports unchanged state and does not start Harness sync', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const { workspace, config } = fixture(t);
+  const market = new PluginMarket(workspace, config);
+  const id = 'context7';
+  const enabled = await market.command({ command: 'plugin_enable', id });
+  assert.deepEqual(enabled.toggle, { workspaceUpdated: true, enabled: true, harnessSync: 'not_required' });
+  const settings = path.join(config, 'plugin-settings', workspace.paths.projectHash);
+  fs.chmodSync(settings, 0o500);
+  try {
+    const failed = await market.command({ command: 'plugin_disable', id });
+    assert.ok(!failed.ok && failed.code === 'PLUGIN_STORAGE_ERROR' && failed.incomplete);
+    assert.deepEqual(failed.toggle, { workspaceUpdated: false, enabled: true, harnessSync: 'not_started' });
+    assert.equal(market.runtime.state(id).enabled, true);
+  } finally { fs.chmodSync(settings, 0o700); }
 });
 
 test('a malformed duplicate descriptor cannot shadow a bundled plugin', async t => {

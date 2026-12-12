@@ -222,6 +222,21 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
       assert.equal(await sentryCard.getByRole('switch').getAttribute('aria-checked'), 'true');
       await settings.click();
     }
+    for (const action of ['取消', 'Escape', '仅追加', '覆盖']) {
+      await page.getByRole('button', { name: '重新引导' }).click();
+      await guide.getByRole('button', { name: '进入工作区' }).click();
+      const confirmation = guide.getByRole('group', { name: '确认应用岗位预设' });
+      await confirmation.getByText(/覆盖将关闭.*Sentry Observability/).waitFor();
+      if (action === 'Escape') await page.keyboard.press('Escape');
+      else await confirmation.getByRole('button', { name: action, exact: true }).click();
+      if (action === '取消') await guide.getByRole('button', { name: '进入工作区' }).waitFor();
+      if (await guide.isVisible()) await page.keyboard.press('Escape');
+      await guide.waitFor({ state: 'hidden' });
+      await navigation.getByRole('button', { name: '概览', exact: true }).click();
+      const count = action === '覆盖' ? 2 : action === '仅追加' ? 8 : 7;
+      await page.getByLabel('工作区指标').getByText(count + ' / ' + catalogSize, { exact: true }).waitFor();
+      await settings.click();
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
