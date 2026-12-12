@@ -75,7 +75,7 @@
 <g id="node6" class="node">
 <title>old</title>
 <path fill="#ffffff" stroke="#86938c" d="M112,-40C112,-40 13,-40 13,-40 7,-40 1,-34 1,-28 1,-28 1,-12 1,-12 1,-6 7,0 13,0 13,0 112,0 112,0 118,0 124,-6 124,-12 124,-12 124,-28 124,-28 124,-34 118,-40 112,-40"/>
-<text text-anchor="middle" x="62.5" y="-23.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">get_task_packet</text>
+<text text-anchor="middle" x="62.5" y="-23.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">index.json</text>
 <text text-anchor="middle" x="62.5" y="-9.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#26362f">读取已归档版本</text>
 </g>
 <!-- revision&#45;&gt;old -->

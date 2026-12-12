@@ -1,33 +1,33 @@
 ---
 layout: home
-title: 中文使用手册
+title: v0.4.0 使用手册
 hero:
   name: Quiteer Loom
-  text: 把项目现场交给你的编码助手
-  tagline: 在桌面连接项目，让 Agent 从同一个工作区读待办、查类型错误、取飞书表格。这里从第一次连接讲到每个结果如何产生。
+  text: 按项目启用插件
+  tagline: 团队和 Agent 在同一工作区共享任务、诊断与排障证据。配置与缓存存放在项目外，工作树零侵入。
   actions:
     - theme: brand
-      text: 连接第一个项目
-      link: /guide/getting-started
-    - theme: alt
-      text: 安装命令行
-      link: /guide/getting-started#install-cli
+      text: 按岗位上手
+      link: /guide/roles
     - theme: alt
       text: 下载桌面版
       link: https://github.com/TaiAiAc/quiteer-loom/releases/latest
+    - theme: alt
+      text: 独立 CLI
+      link: /guide/getting-started#install-cli
 guides:
-  - title: 我想让 Agent 接手一项工作
-    details: 创建一条能辨认的待办，在自己的编码工具里把它读回来。
-    link: /guide/ai-agents
-    linkText: 验证接入
-  - title: 我需要知道这次检查能否放行
-    details: 跟踪一次保存怎样进入类型检查周期，读懂严格模式的三个退出码。
-    link: /guide/state-machines
-    linkText: 阅读状态图
-  - title: 我遇到了一个具体问题
-    details: 守护进程离线、检查范围不对、飞书权限不足和端口未就绪分别怎么查。
-    link: /guide/troubleshooting
-    linkText: 按症状查找
+  - title: 为项目挑选插件
+    details: 对照 12 个官方插件的权限、依赖和联网条件，按需启用并验证。
+    link: /plugins/
+    linkText: 浏览插件目录
+  - title: 判断检查能否放行
+    details: 从项目路径查到引擎状态，分清未覆盖、服务离线和检查完成且零错误。
+    link: /guide/troubleshooting.html
+    linkText: 按症状排错
+  - title: 从 v0.3.9 升级
+    details: 核对新入口和 Git 安全工具名，逐项确认已有租约与客户端配置。
+    link: /guide/migrate-040.html
+    linkText: 阅读迁移指南
 ---
 
-本手册覆盖 **v0.3.9**。公开安装包的版本以 Releases 为准。[版本与升级](./reference/preview)
+本手册面向 **v0.4.0**。下载按钮指向最新正式版，请先对照 [版本记录](./reference/preview) 核对安装版本。
