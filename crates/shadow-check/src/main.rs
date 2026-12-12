@@ -180,7 +180,12 @@ fn parse_cli_args() -> CliOptions {
     if args.starts_with(&["plugin".into(), "git-safety".into()]) {
         args.drain(..2);
     } else if args.starts_with(&["plugin".into(), "port-radar".into()]) {
-        args.splice(..2, ["ports".into()]);
+        // Accept both the manifest command and the shorter port-radar alias.
+        if args.get(2).map(String::as_str) == Some("ports") {
+            args.drain(..2);
+        } else {
+            args.splice(..2, ["ports".into()]);
+        }
     }
     let mut i = 0;
 
@@ -890,11 +895,13 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let native_plugin = matches!(
-        (env::args().nth(2).as_deref(), env::args().nth(3).as_deref()),
-        (Some("git-safety"), Some("snapshot" | "locks" | "overlaps" | "guard"))
-            | (Some("port-radar"), Some("list" | "kill"))
-    );
+    let mut plugin_args = env::args().skip(2);
+    let native_plugin = match (plugin_args.next().as_deref(), plugin_args.next().as_deref()) {
+        (Some("git-safety"), Some("snapshot" | "locks" | "overlaps" | "guard")) => true,
+        (Some("port-radar"), Some("list" | "kill")) => true,
+        (Some("port-radar"), Some("ports")) => matches!(plugin_args.next().as_deref(), Some("list" | "kill")),
+        _ => false,
+    };
     if env::args().nth(1).as_deref() == Some("plugin") && !native_plugin {
         if env::args().skip(2).take(3).eq(["lanhu-design", "sources", "catalog"].map(String::from)) {
             let result = env::current_exe().and_then(|exe| std::process::Command::new(exe)

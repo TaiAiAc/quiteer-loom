@@ -52,6 +52,6 @@ Codex、Claude Code、Cursor、Antigravity 和 DeepSeek 的宿主配置由 `ai-h
 
 ## 原生运维插件
 
-`loom plugin port-radar list` 与 `loom plugin git-safety snapshot list` 使用各自的命名空间。原有 `loom ports`、`loom snapshot`、`loom locks`、`loom overlaps` 入口仍可用。Git 安全向 MCP 注册 `git-safety_create_snapshot`、`git-safety_list_file_locks`、`git-safety_release_file_lock` 和 `git-safety_check_branch_overlaps`，内部 IPC 方法沿用原名。
+`loom plugin port-radar ports list` 与 `loom plugin git-safety snapshot list` 使用各自的命名空间。原有 `loom ports`、`loom snapshot`、`loom locks`、`loom overlaps` 入口仍可用。Git 安全向 MCP 注册 `git-safety_create_snapshot`、`git-safety_list_file_locks`、`git-safety_release_file_lock` 和 `git-safety_check_branch_overlaps`，内部 IPC 方法沿用原名。
 
 Rust CLI 与桌面端的原生操作共用 30 秒预算。两个插件的失败计数保存在工作区设置目录的 `<id>.failures`，守护进程会在查询状态或执行任务前同步离线调用的结果。Git 文件租约首次访问时从工作区缓存根迁移至 `plugins/git-safety/locks.json`，禁用插件或清理生成文件时保留租约。端口雷达按需读取系统状态。

@@ -40,6 +40,15 @@ test('dev-ops plugins share market activation with Git snapshot and lock IPC', a
     for (const id of ['port-radar', 'git-safety']) {
       const plugin = list.find(item => item.manifest.id === id);
       assert.equal(plugin?.category, 'dev-ops');
+      const capabilities = plugin?.manifest.capabilities?.filter(cap => typeof cap !== 'string') ?? [];
+      const names = (kind: string) => capabilities.filter(cap => cap.kind === kind).map(cap => cap.name).sort();
+      if (id === 'port-radar') {
+        assert.deepEqual(names('cli'), ['port-radar ports kill', 'port-radar ports list']);
+      } else {
+        assert.deepEqual(names('cli'), ['git-safety locks', 'git-safety overlaps', 'git-safety snapshot']);
+        assert.ok(names('mcp').includes('git-safety_create_snapshot'));
+        assert.deepEqual(names('hook'), ['loom guard']);
+      }
       assert.equal(plugin?.enabled, true);
       assert.equal((await command<PluginRuntimeState>('disable', id)).status, 'disabled');
       assert.equal((await command<PluginRuntimeState>('enable', id)).status, 'idle');

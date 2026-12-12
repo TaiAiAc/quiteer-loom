@@ -18,6 +18,6 @@
     {"kind": "mcp", "name": "git-safety_list_file_locks"},
     {"kind": "mcp", "name": "git-safety_release_file_lock"},
     {"kind": "mcp", "name": "git-safety_check_branch_overlaps"},
-    {"kind": "hook", "name": "git-safety guard"}
+    {"kind": "hook", "name": "loom guard"}
   ]
 }

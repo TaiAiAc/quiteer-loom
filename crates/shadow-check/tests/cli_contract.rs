@@ -45,6 +45,7 @@ fn version_help_offline_and_removed_commands_work_without_a_daemon() {
     let report = parse_json(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
     assert_eq!(report.get("cacheWritable").unwrap().as_bool(), Some(true));
     let result = Command::new(env!("CARGO_BIN_EXE_shadow-check")).args(["ports", "list", "--json"])
+        .current_dir(&host).env("HOME", &root).env("USERPROFILE", &root)
         .env("PATH", &blocked).output().unwrap();
     // Windows may find netstat in the Windows system directory independently of PATH.
     if !cfg!(windows) {
@@ -52,6 +53,14 @@ fn version_help_offline_and_removed_commands_work_without_a_daemon() {
         let error = parse_json(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
         assert_eq!(error.get("ok").unwrap().as_bool(), Some(false));
         assert!(error.get("error").unwrap().as_str().unwrap().contains("lsof"));
+    }
+    for args in [
+        &["plugin", "port-radar", "ports", "kill"][..],
+        &["plugin", "port-radar", "kill"],
+    ] {
+        let result = run(args);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("ports kill <pid>"));
     }
     for spelling in ["version", "-V", "--version"] {
         let result = run(&[spelling]);
@@ -142,7 +151,9 @@ fn snapshot_list_orders_by_capture_time_even_when_newer_ref_points_at_older_comm
     git(recent, &["commit", "--allow-empty", "-m", "newer object"]);
     git(recent, &["update-ref", "refs/quiteer-snapshots/100-first", "HEAD"]);
     git(recent, &["update-ref", "refs/quiteer-snapshots/101-second", "HEAD~1"]);
+    let home = tempfile::tempdir().unwrap();
     let listed = Command::new(env!("CARGO_BIN_EXE_shadow-check"))
+        .env("HOME", home.path()).env("USERPROFILE", home.path())
         .args(["snapshot", "list"]).current_dir(repo.path()).output().unwrap();
     assert!(listed.status.success());
     let text = String::from_utf8(listed.stdout).unwrap();
