@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { conflictingPlugins } from '../../modules/pluginMarketplace';
 import type { QuiteerPluginManifest } from '@shadow/protocol';
 import { pluginIcon } from './pluginIcons';
 import { computed, onMounted, shallowRef, watch, nextTick, useTemplateRef } from 'vue';
@@ -53,8 +54,7 @@ async function runAndNotify(operation: MarketplaceOperation, message: string) {
 
 function setEnabled(id: string, enabled: boolean) {
   const target = plugins.value.find(plugin => plugin.id === id);
-  const blockers = plugins.value.filter(plugin => plugin.enabled &&
-    (target?.conflictsWith?.includes(plugin.id) || plugin.conflictsWith?.includes(id)));
+  const blockers = target ? conflictingPlugins(target, plugins.value) : [];
   if (enabled && blockers.length) {
     emit('confirm', {
       title: '切换互斥插件？',

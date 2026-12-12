@@ -1,3 +1,4 @@
+import { conflictNotice } from '../modules/pluginMarketplace';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   isPluginConfigValue, LOOM_PLUGIN_RUNTIME_MODES, parseLoomPluginManifest, parsePluginDoctorChecks, PLUGIN_SECRET_MASK,
@@ -214,7 +215,11 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null, p
 
   async function call<K extends DesktopPluginCommand>(projectRoot: string, name: K, args: PluginCommands[K]['args']) {
     const reply = await command(projectRoot, name, args);
-    if (!reply.ok) throw new Error(`${reply.code}：${reply.message}`);
+    if (!reply.ok) {
+      const conflicts = reply.code === 'PLUGIN_CONFLICT' ? reply.conflicts : undefined;
+      const details = conflicts?.map(item => item.target + ' ↔ ' + item.enabled + '（' + item.reason + '）').join('、');
+      throw new Error(`${reply.code}：${details || reply.message}`);
+    }
     return reply.result;
   }
 
@@ -329,6 +334,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null, p
         capabilities: (item.manifest.capabilities ?? []).map(entry => typeof entry === 'string' ? entry : `${entry.kind} · ${entry.name}`),
       };
     }
+    for (const plugin of plugins) plugin.conflictNotice = conflictNotice(plugin, plugins);
     const calls: PluginCall[] = [...status.recentInvocations].reverse().map((entry, index) => {
       if (!entry || typeof entry.timestamp !== 'string' || typeof entry.caller !== 'string'
         || typeof entry.toolName !== 'string' || typeof entry.pluginId !== 'string'

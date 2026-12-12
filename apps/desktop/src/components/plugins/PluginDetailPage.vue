@@ -147,6 +147,7 @@ function save() {
           <SButton size="sm" :disabled="busy" @click="emit('doctor')">重新体检</SButton>
           <SButton size="sm" :disabled="busy" @click="emit('logs')">查看运行日志</SButton>
           <SButton size="sm" :disabled="busy" @click="emit('restart')">尝试重启</SButton>
+          <SButton size="sm" :disabled="busy" @click="emit('recover', plugin.id)">一键恢复</SButton>
           <SButton size="sm" :disabled="busy" @click="emit('toggle', false)">暂时禁用</SButton>
         </div>
       </div>

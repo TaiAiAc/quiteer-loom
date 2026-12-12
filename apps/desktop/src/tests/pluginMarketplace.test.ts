@@ -209,3 +209,17 @@ test('plugin name or ID selects navigation before disable, while an explicit dis
     }
   }
 });
+
+test('manifest conflicts use both directions, exclude disabled peers and preserve IPC conflict reasons', async () => {
+  const { conflictNotice } = await import('../modules/pluginMarketplace');
+  const target = { id: 'target', enabled: false };
+  const peer = { id: 'peer', enabled: true, conflictsWith: ['target'] };
+  assert.match(conflictNotice(target, [target, peer])!, /target.*peer.*conflictsWith/);
+  assert.equal(conflictNotice(target, [target, { ...peer, enabled: false }]), undefined);
+  assert.match(conflictNotice({ ...target, conflictsWith: ['peer'] }, [{ ...peer, conflictsWith: [] }])!, /peer/);
+  const api = createPluginMarketplaceApi(async () => ({
+    ok: false, code: 'PLUGIN_CONFLICT', message: 'Conflict', incomplete: true,
+    conflicts: [{ target: 'target', enabled: 'peer', reason: 'conflictsWith' }],
+  }));
+  await assert.rejects(api.request(root, { action: 'set-enabled', pluginId: 'target', enabled: true }), /PLUGIN_CONFLICT.*target.*peer.*conflictsWith/);
+});

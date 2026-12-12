@@ -14,6 +14,18 @@ export const runtimeStates = {
   'circuit_open': { label: '已熔断', color: 'destructive' },
 } as const satisfies Record<RuntimeStatus, { label: string; color: string }>;
 
+type ConflictPlugin = Pick<PluginEntry, 'id' | 'enabled' | 'conflictsWith'>;
+
+export function conflictingPlugins(target: ConflictPlugin, catalog: readonly ConflictPlugin[]) {
+  return catalog.filter(other => other.id !== target.id && other.enabled &&
+    (target.conflictsWith?.includes(other.id) || other.conflictsWith?.includes(target.id)));
+}
+
+export function conflictNotice(target: ConflictPlugin, catalog: readonly ConflictPlugin[]): string | undefined {
+  const blockers = conflictingPlugins(target, catalog);
+  return blockers.length ? target.id + ' 与已启用的 ' + blockers.map(plugin => plugin.id).join('、') + ' 互斥（conflictsWith）。' : undefined;
+}
+
 export function pluginIssue(plugin: Pick<PluginEntry, 'status' | 'doctorStatus' | 'doctor' | 'lastError' | 'conflictNotice'>) {
   if (plugin.status === 'circuit_open') return { kind: 'isolated', label: '已隔离', color: 'destructive' } as const;
   if (plugin.conflictNotice?.trim()) return { kind: 'conflict', label: '插件冲突', color: 'warning' } as const;

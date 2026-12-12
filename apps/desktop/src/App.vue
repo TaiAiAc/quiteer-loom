@@ -1567,6 +1567,9 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         <SButton size="sm" variant="outline" @click="initWorkspaces">重新读取</SButton>
       </SAlert>
       <SAlert v-if="activePlugin?.status === 'circuit_open'" color="warning" title="此插件已隔离"><SButton size="sm" @click="showPlugin(activePlugin.id)">前往体检</SButton></SAlert>
+      <SAlert v-else-if="activePlugin?.conflictNotice" color="warning" title="插件冲突" :description="activePlugin.conflictNotice">
+        <SButton size="sm" @click="showPlugin(activePlugin.id)">查看详情</SButton>
+      </SAlert>
       <WorkspaceOverview v-else-if="activeTab === 'overview'"
         :project="folderBasename(projectRoot)" :workspace="activeWorkspace?.name"
         :snapshots="snapshots" :diagnostics="diagResult" :is-git="Boolean(currentWorktree)"

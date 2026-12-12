@@ -40,12 +40,13 @@ const status = computed(() => {
         </div>
       </div>
       <div class="marketplace-row marketplace-card-switch">
-        <STag :color="status.color" variant="soft" size="md" class="marketplace-status" :title="plugin.statusDetail"><i class="plugin-state-dot" />{{ status.label }}</STag>
+        <STag :color="status.color" variant="soft" size="md" class="marketplace-status" :title="plugin.conflictNotice || plugin.statusDetail"><i class="plugin-state-dot" />{{ status.label }}</STag>
         <SSwitch size="sm" :model-value="plugin.enabled" :disabled="busy" :aria-label="`启用 ${plugin.name}`"
           @update:model-value="value => emit('toggle', Boolean(value))" />
       </div>
     </div>
     <p>{{ plugin.description }}</p>
+    <p v-if="plugin.conflictNotice">{{ plugin.conflictNotice }}</p>
     <SButton v-if="surface.actions !== 'details'" size="sm" variant="ghost" @click="emit('open', 'doctor')">插件详情</SButton>
     <div v-if="surface.actions === 'inline' && missing.length" class="marketplace-install-list">
       <div v-for="check in missing" :key="check.id" class="marketplace-command">
