@@ -12,12 +12,16 @@ on:
       - modules/toolchain/src/tools/sources-registry.ts
       - modules/toolchain/test/ipc-e2e.test.ts
       - modules/toolchain/test/devops-plugins.test.ts
+      - modules/toolchain/src/tools/git-porcelain.ts
+      - modules/toolchain/test/git-scan-regressions.test.ts
       - plugins/git-safety/**
       - plugins/port-radar/**
       - modules/toolchain/test/frontend-diagnostics.test.ts
       - modules/plugins/frontend-diagnostics/**
       - modules/toolchain/src/tools/lanhu-reader.ts
       - modules/toolchain/src/tools/lanhu-policy.ts
+      - modules/toolchain/src/tools/lanhu-catalog.ts
+      - modules/toolchain/test/lanhu-design-plugin.test.ts
       - modules/toolchain/src/tools/document-session.ts
       - modules/toolchain/src/tools/source-awareness.ts
       - modules/toolchain/test/live-sources.test.ts
@@ -48,6 +52,8 @@ jobs:
           modules/toolchain/test/ipc-e2e.test.ts
           modules/toolchain/test/frontend-diagnostics.test.ts
           modules/toolchain/test/devops-plugins.test.ts
+          modules/toolchain/test/git-scan-regressions.test.ts
+          modules/toolchain/test/lanhu-design-plugin.test.ts
           modules/plugins/feishu-tables/src/materializer.test.mjs
       - name: Verify Sentry mock HTTP and MCP lifecycle
         run: npx --no-install tsx --test modules/toolchain/test/sentry-observability.test.ts

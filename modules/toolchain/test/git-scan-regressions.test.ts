@@ -58,6 +58,49 @@ test('committed renames on trunk-based branches overlap edits at the old path', 
   assert.equal((await scanBranchFileOverlaps(repo, parsePorcelainV1Z)).incomplete, true);
 });
 
+test('porcelain preserves whitespace and native path identity on both sides of renames and copies', () => {
+  const raw = 'R  new\\path.ts \0 old\\path.ts\0 C next\\copy.ts\0src\\original.ts\0';
+  assert.deepEqual(parsePorcelainV1Z(raw), process.platform === 'win32'
+    ? ['new/path.ts ', ' old/path.ts', 'next/copy.ts', 'src/original.ts']
+    : ['new\\path.ts ', ' old\\path.ts', 'next\\copy.ts', 'src\\original.ts']);
+});
+
+test('worktrees and release notes distinguish literal backslashes from POSIX directories', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { tmp, repo, git } = fixture(t);
+  const literal = 'src/name\\part.ts', nested = 'src/name/part.ts';
+  fs.mkdirSync(path.join(repo, 'src/name'), { recursive: true });
+  for (const file of [literal, nested]) fs.writeFileSync(path.join(repo, file), 'base');
+  git(repo, 'add', '.'); git(repo, 'commit', '-m', 'base');
+  git(repo, 'branch', '-m', 'main');
+  const a = path.join(tmp, 'a'), b = path.join(tmp, 'b');
+  git(repo, 'worktree', 'add', '-b', 'a', a); git(repo, 'worktree', 'add', '-b', 'b', b);
+  const overlaps = async () => {
+    const report = await scanBranchFileOverlaps(repo, parsePorcelainV1Z);
+    assert.equal(report.incomplete, false);
+    return report.overlappingFiles;
+  };
+
+  fs.writeFileSync(path.join(a, literal), 'a');
+  fs.writeFileSync(path.join(b, nested), 'b');
+  assert.deepEqual(await overlaps(), []);
+  fs.writeFileSync(path.join(b, nested), 'base');
+  fs.writeFileSync(path.join(b, literal), 'b');
+  const expected = [{ file: literal, branches: ['a', 'b'] }];
+  assert.deepEqual(await overlaps(), expected);
+  git(a, 'commit', '-am', 'edit literal');
+  assert.deepEqual(await overlaps(), expected);
+
+  fs.writeFileSync(path.join(b, nested), 'b');
+  const ws = new ShadowWorkspace(b, path.join(tmp, 'cache'));
+  const release = generateReleaseNotes(b, ws);
+  assert.deepEqual(release.changedFiles.toSorted(), [nested, literal]);
+  assert.match(release.markdown, /变更文件数：2/);
+  git(b, 'commit', '-am', 'edit both');
+  assert.deepEqual(generateReleaseNotes(b, ws, 'main').changedFiles.toSorted(), [nested, literal]);
+});
+
 test('release notes preserve an empty explicit range and reject an invalid base', t => {
   const { tmp, repo, git } = fixture(t);
   const ws = new ShadowWorkspace(repo, path.join(tmp, 'cache'));

@@ -48,11 +48,12 @@ function locksFilePath(workspace: LockWorkspace): string {
 }
 
 function normalizeRelFile(projectRoot: string, rawFile: string): string {
-  const trimmed = rawFile.trim();
-  if (!trimmed) return '';
-  const abs = path.isAbsolute(trimmed) ? trimmed : path.resolve(projectRoot, trimmed);
-  const rel = path.relative(projectRoot, abs).replace(/\\/g, '/');
-  return rel.startsWith('..') ? trimmed.replace(/\\/g, '/') : rel;
+  // POSIX filenames may contain literal backslashes and leading or trailing spaces.
+  const file = process.platform === 'win32' ? rawFile.trim() : rawFile;
+  if (!file) return '';
+  const rel = path.relative(projectRoot, path.resolve(projectRoot, file));
+  const key = rel === '..' || rel.startsWith('..' + path.sep) ? file : rel;
+  return process.platform === 'win32' ? key.replace(/\\/g, '/') : key;
 }
 
 function readRawLocks(workspace: LockWorkspace): FileLeaseLock[] {

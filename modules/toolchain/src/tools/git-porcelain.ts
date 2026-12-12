@@ -1,3 +1,8 @@
+// POSIX 上反斜杠属于文件名，必须与 git diff --name-only -z 的路径保持一致。
+function gitPath(file: string): string {
+  return process.platform === 'win32' ? file.replace(/\\/g, '/') : file;
+}
+
 /**
  * 使用 `git status --porcelain=v1 -z` 按 NUL 记录严格解析，保留首行状态空格（避免 ` M alpha.ts` 被 trim 截成 `lpha.ts`）
  */
@@ -9,7 +14,7 @@ export function parsePorcelainV1Z(rawOutput: string): string[] {
     if (!rec || rec.length < 4) continue;
     const x = rec[0];
     const y = rec[1];
-    const filePath = rec.slice(3).replace(/\\/g, '/');
+    const filePath = gitPath(rec.slice(3));
     if (filePath) {
       files.push(filePath);
     }
@@ -17,7 +22,7 @@ export function parsePorcelainV1Z(rawOutput: string): string[] {
     if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
       const origPath = records[i + 1];
       if (origPath) {
-        files.push(origPath.replace(/\\/g, '/'));
+        files.push(gitPath(origPath));
         i += 1;
       }
     }

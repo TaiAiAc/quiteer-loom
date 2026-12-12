@@ -134,6 +134,65 @@ test('retry-failed keeps its immediate queue response, protects screenshots and 
   assert.deepEqual(readLanhuCachedPage(projectDir, address, page.url), original);
 });
 
+test('retry-failed without URLs retries all persisted failures after a failed single-page retry', async t => {
+  const { market, project, projectDir } = fixture(t);
+  market.prepareLanhuCache();
+  const pages = [page, ...['B', 'C'].map(title => ({ title, url: `https://lanhuapp.com/${title}.html` }))];
+  const selected = pages.map(item => item.url);
+  const failed = selected.slice(1);
+  saveLanhuCatalog(projectDir, address, pages, selected);
+  const batches: string[][] = [];
+  let recovered = false;
+  let completion!: Promise<unknown>;
+  const host: Parameters<typeof manageCatalog>[3] = {
+    run: (name, task) => {
+      const pending = market.runLanhu(name, 'cli', task);
+      completion = pending;
+      return pending;
+    },
+    sync: async () => pages,
+    fetch: async (_ctx, targets, started) => {
+      started();
+      batches.push(targets.map(item => item.url));
+      return targets.map(item => ({
+        ...item,
+        body: item.url === page.url || recovered ? `正文 ${batches.length}` : '',
+      }));
+    },
+  };
+  const run = (action: 'enqueue' | 'retry-failed' | 'get', selectedUrls?: string[]) =>
+    manageCatalog(projectDir, address, { alias: 'proto', action, selectedUrls }, host);
+
+  await run('enqueue', selected);
+  await completion;
+  const original = readLanhuCachedPage(projectDir, address, page.url);
+  assert.equal(original?.body, '正文 1');
+  const before = getLanhuCatalogState(projectDir, address).catalog;
+  assert.deepEqual(before?.failedPages?.map(item => item.url), failed);
+
+  await run('retry-failed', [failed[0]]);
+  await assert.rejects(completion, /未提取到正文/);
+  const afterSingle = await run('get');
+  assert.ok('catalog' in afterSingle && 'queue' in afterSingle);
+  assert.equal(afterSingle.queue?.total, 1);
+  assert.deepEqual(afterSingle.queue?.failedPages?.map(item => item.url), [failed[0]]);
+  assert.deepEqual(afterSingle.catalog?.failedPages?.map(item => item.url), failed);
+  await run('retry-failed');
+  await assert.rejects(completion, /未提取到正文/);
+  recovered = true;
+  await run('retry-failed');
+  await completion;
+
+  assert.deepEqual(batches, [selected, [failed[0]], failed, failed]);
+  assert.match(afterSingle.compactText, /2 页待重试/);
+  const after = getLanhuCatalogState(projectDir, address).catalog;
+  assert.equal(after?.failedPages, undefined);
+  assert.deepEqual(after?.selectedUrls, selected);
+  assert.equal(after?.selectionRevision, before?.selectionRevision);
+  assert.deepEqual(readLanhuCachedPage(projectDir, address, page.url), original);
+  assert.deepEqual(fs.readdirSync(project), []);
+});
+
 test('catalog retries confirmed blank pages and protects valid text and screenshots on empty refresh', async t => {
   const { market, project, projectDir } = fixture(t);
   market.prepareLanhuCache();

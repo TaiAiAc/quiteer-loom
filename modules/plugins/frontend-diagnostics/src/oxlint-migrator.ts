@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { parseJsonc } from '../../../toolchain/runtime/host-tsconfig.mjs';
 import type { DiagnosticsWorkspace } from './host.js';
 
 const execFileAsync = promisify(execFile);
@@ -98,14 +99,34 @@ export function createDefaultOxlintConfig(): Record<string, unknown> {
   };
 }
 
-export function hostOxlintRevision(root: string): string {
+export function hostOxlintRevision(root: string, dependencies?: Set<string>): string {
   const config = detectHostLintConfig(root);
   if (config.kind !== 'oxlint' || !config.filePath) return '';
-  try {
-    return config.filePath + ':' + hashFileContent(config.filePath);
-  } catch {
-    return 'unreadable';
+  const hash = crypto.createHash('sha256');
+  // Set iteration visits newly added paths once, including shared bases and cycles.
+  const files = new Set([config.filePath]);
+  for (const file of files) {
+    if (file !== config.filePath) dependencies?.add(file);
+    hash.update(JSON.stringify(file));
+    try {
+      if (!fs.statSync(file).isFile()) {
+        hash.update('not-file');
+        continue;
+      }
+      const content = fs.readFileSync(file);
+      hash.update(`${content.length}:`).update(content);
+      const bases = parseJsonc(content.toString('utf8').replace(/^\uFEFF/, '')).extends;
+      if (!Array.isArray(bases)) continue;
+      for (const base of bases) {
+        if (typeof base === 'string') files.add(path.resolve(path.dirname(file), base));
+      }
+    } catch {
+      // Keep missing/invalid inputs in the revision so a repair also forces a scan.
+      // Oxlint itself reports the configuration error.
+      hash.update('unavailable');
+    }
   }
+  return hash.digest('hex');
 }
 
 function hashFileContent(filePath: string): string {
