@@ -38,13 +38,16 @@ function fixture(t: TestContext) {
   return { root, project, config, cache, cacheBase, storage, workspace };
 }
 
-test('the packaged catalog reports unique plugin IDs and the Sentry manifest category through IPC', async t => {
+test('plugin_list exposes all twelve bundled plugins with three dev-ops entries', async t => {
   const { workspace, config, project } = fixture(t);
   fs.writeFileSync(path.join(project, 'main.ts'), 'export {};');
   const response = await new PluginMarket(workspace, config).command({ command: 'plugin_list' });
   assert.ok(response.ok && Array.isArray(response.result));
   const ids = response.result.map(entry => entry.manifest.id);
   assert.equal(new Set(ids).size, ids.length);
+  assert.equal(ids.length, 12);
+  const devOps = response.result.filter(entry => entry.category === 'dev-ops');
+  assert.deepEqual(devOps.map(entry => entry.manifest.id).sort(), ['git-safety', 'port-radar', 'sentry-observability']);
   const sentry = response.result.find(entry => entry.manifest.id === 'sentry-observability');
   assert.equal(sentry?.category, 'dev-ops');
   assert.equal(sentry.manifest.category, sentry.category);

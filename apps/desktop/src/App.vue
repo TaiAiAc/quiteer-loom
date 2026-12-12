@@ -175,9 +175,9 @@ const frontendDiagnosticsEnabled = computed(() => enabled('frontend-diagnostics'
 const visibleSourcePages = computed(() => sourcePages.filter(page => !marketplacePages.has(page.id)
   || marketplace.workspaceTabs.value.some(tab => tab.id === page.id)));
 const activePlugin = computed(() => marketplace.plugins.value.find(p => (metaFor(p.id)?.page ?? (p.navSlot && 'plugin/' + p.navSlot.route)) === activeTab.value));
-const gitSafetyEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'git-safety' && plugin.enabled && plugin.status !== 'circuit-open'));
+const gitSafetyEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'git-safety' && plugin.enabled && plugin.status !== 'circuit_open' && !plugin.conflictNotice));
 const portRadarEnabled = computed(() => !projectRoot.value.trim() ||
-  marketplace.plugins.value.some(plugin => plugin.id === 'port-radar' && plugin.enabled && plugin.status !== 'circuit-open'));
+  marketplace.plugins.value.some(plugin => plugin.id === 'port-radar' && plugin.enabled && plugin.status !== 'circuit_open' && !plugin.conflictNotice));
 const snapshotReady = computed(() => canCreateGitSnapshot(
   projectRoot.value, health.value?.projectRoot, gitSafetyEnabled.value, loading.value,
 ));
@@ -1233,6 +1233,9 @@ const paletteCommands = computed<PaletteCommand[]>(() => [
   { id: 'doctor', group: '快捷操作', label: '一键体检全部插件', icon: 'lucide:shield-check' },
   { id: 'theme', group: '快捷操作', label: '切换主题', icon: 'lucide:sun' },
   { id: 'presets', group: '快捷操作', label: '切换岗位预设', icon: 'lucide:layers' },
+  ...(snapshotReady.value ? [{
+    id: 'snapshot', group: '快捷操作' as const, label: '创建 Git 快照', icon: 'lucide:git-branch', keywords: '创建快照',
+  }] : []),
   ...pluginPaletteCommands(marketplace.plugins.value),
 ]);
 

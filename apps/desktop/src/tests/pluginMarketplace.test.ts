@@ -217,9 +217,17 @@ test('manifest conflicts use both directions, exclude disabled peers and preserv
   assert.match(conflictNotice(target, [target, peer])!, /target.*peer.*conflictsWith/);
   assert.equal(conflictNotice(target, [target, { ...peer, enabled: false }]), undefined);
   assert.match(conflictNotice({ ...target, conflictsWith: ['peer'] }, [{ ...peer, conflictsWith: [] }])!, /peer/);
-  const api = createPluginMarketplaceApi(async () => ({
-    ok: false, code: 'PLUGIN_CONFLICT', message: 'Conflict', incomplete: true,
-    conflicts: [{ target: 'target', enabled: 'peer', reason: 'conflictsWith' }],
-  }));
-  await assert.rejects(api.request(root, { action: 'set-enabled', pluginId: 'target', enabled: true }), /PLUGIN_CONFLICT.*target.*peer.*conflictsWith/);
+  const attempts: object[] = [];
+  const api = createPluginMarketplaceApi(async (name, args) => {
+    assert.equal(name, 'plugin_enable');
+    attempts.push(args);
+    return {
+      ok: false, code: 'PLUGIN_CONFLICT', message: 'Conflict', incomplete: true,
+      conflicts: [{ target: 'target', enabled: 'peer', reason: 'conflictsWith' }],
+    };
+  });
+  const enable = { action: 'set-enabled', pluginId: 'target', enabled: true } as const;
+  await assert.rejects(api.request(root, enable), /PLUGIN_CONFLICT.*target.*peer.*conflictsWith/);
+  await assert.rejects(api.request(root, { ...enable, switchConflicts: true }), /PLUGIN_CONFLICT/);
+  assert.deepEqual(attempts, [{ projectRoot: root, id: 'target' }, { projectRoot: root, id: 'target', switchConflicts: true }]);
 });
