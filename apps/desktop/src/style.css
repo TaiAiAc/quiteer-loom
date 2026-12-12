@@ -895,10 +895,41 @@ body {
   from { transform: translateX(-100%); }
   to { transform: translateX(100%); }
 }
-/* Desktop navigation and core views */
-html[data-loom-desktop] {
+/* Keep desktop surfaces and accents in sync with Vean's active palette. */
+html:root[data-loom-desktop] {
+  --loom-paper: hsl(var(--background));
+  --loom-surface: hsl(var(--card));
+  --loom-raised: hsl(var(--muted));
+  --loom-chrome: color-mix(in srgb, var(--loom-paper) 55%, var(--loom-raised));
+  --loom-line: hsl(var(--border) / var(--border-alpha, 1));
+  --loom-ink: hsl(var(--foreground));
+  --loom-detail: color-mix(in srgb, var(--loom-ink) 76%, var(--loom-surface));
+  --loom-muted: color-mix(in srgb, var(--loom-ink) 65%, var(--loom-surface));
+  --loom-accent: color-mix(in oklab, hsl(var(--primary)) 76%, var(--loom-ink));
+  --loom-accent-soft: color-mix(in srgb, var(--loom-accent) 12%, var(--loom-surface));
+  --loom-leaf: color-mix(in oklab, hsl(var(--primary)) 51%, var(--loom-ink));
+  --loom-action: var(--loom-leaf);
+  --loom-action-hover: color-mix(in srgb, var(--loom-action) 84%, var(--loom-ink));
+  --loom-on-action: var(--loom-surface);
+  --loom-success: #227750;
+  --loom-inset: var(--loom-paper);
+  --loom-edge: color-mix(in srgb, var(--loom-ink) 20%, var(--loom-surface));
   background: var(--loom-paper);
   color: var(--loom-ink);
+}
+
+html[data-loom-desktop]:is(.dark, [data-theme="dark"]) {
+  --loom-chrome: color-mix(in srgb, var(--loom-paper) 40%, var(--loom-surface));
+  --loom-paper: color-mix(in srgb, hsl(var(--background)) 78%, hsl(var(--card)));
+  --loom-accent: color-mix(in oklab, hsl(var(--primary)) 80%, var(--loom-ink));
+  --loom-leaf: color-mix(in oklab, hsl(var(--primary)) 62%, var(--loom-ink));
+  --loom-action: var(--loom-accent);
+  --loom-success: #78d9a9;
+}
+
+html[data-loom-desktop][data-loom-flat] {
+  --loom-paper: var(--loom-surface);
+  --loom-chrome: var(--loom-surface);
 }
 
 .desktop-shell {
@@ -912,7 +943,7 @@ html[data-loom-desktop] {
 }
 
 .loom-header, .loom-status {
-  background: var(--loom-panel);
+  background: var(--loom-chrome);
 }
 
 .loom-header { border-block-end: 1px solid var(--loom-line); }
@@ -926,6 +957,7 @@ html[data-loom-desktop] {
 .loom-topbar { block-size: 52px; }
 .desktop-shell .loom-brand { flex: none; gap: .55rem; font-weight: 650; color: var(--loom-ink); }
 .loom-brand-mark {
+  color: var(--loom-leaf);
   inline-size: 28px;
   block-size: 28px;
   flex: none;
@@ -961,12 +993,12 @@ html[data-loom-desktop] {
   background: transparent;
 }
 
-.loom-nav .loom-nav-item[aria-current="page"] { color: var(--loom-ink); font-weight: 650; }
+.loom-nav .loom-nav-item[aria-current="page"] { color: var(--loom-leaf); font-weight: 650; }
 .loom-nav-item[aria-current="page"]::after {
   position: absolute;
   inset: auto 0 0;
   block-size: 2px;
-  background: var(--loom-ink);
+  background: var(--loom-accent);
   content: '';
 }
 
@@ -984,7 +1016,7 @@ html[data-loom-desktop] {
   margin-inline: auto;
   padding: 1.1rem var(--desktop-content-inset) 0;
 }
-.loom-section-nav button[aria-current="page"] { color: var(--loom-ink); background: var(--loom-panel); box-shadow: inset 0 0 0 1px var(--loom-line); }
+.loom-section-nav button[aria-current="page"] { color: var(--loom-leaf); background: var(--loom-accent-soft); }
 
 .loom-status {
   min-inline-size: 0;
@@ -999,7 +1031,8 @@ html[data-loom-desktop] {
 .loom-status .loom-status-summary { display: block; overflow: hidden; text-overflow: ellipsis; }
 .loom-status-spacer { flex: 1; }
 .loom-status-dot { display: inline-block; inline-size: .45rem; block-size: .45rem; flex: none; border-radius: 50%; background: var(--loom-muted); }
-.loom-status-dot[data-active="true"] { background: var(--loom-leaf); }
+.loom-status-dot[data-active="true"] { background: var(--loom-success); }
+.loom-top-actions .loom-sync:has(.loom-status-dot[data-active="true"]) { color: var(--loom-success); }
 
 .loom-command-list, .loom-command-results { display: grid; gap: .5rem; }
 .loom-command-results { max-block-size: 48vh; overflow: auto; }
@@ -1007,14 +1040,15 @@ html[data-loom-desktop] {
 
 .desktop-shell [data-vean-card-root] {
   color: var(--loom-ink);
-  background: var(--loom-panel);
+  background: var(--loom-surface);
   border: 1px solid var(--loom-line);
   box-shadow: none;
 }
 .desktop-shell button[class~="bg-primary"]:not(:disabled) { color: var(--loom-on-action); background: var(--loom-action); box-shadow: none; }
 .desktop-shell button[class~="bg-primary"]:not(:disabled):hover { background: var(--loom-action-hover); }
+.desktop-shell [role="switch"][aria-checked="true"] { background: var(--loom-accent); }
 .desktop-shell button[class~="border-border"], .desktop-shell [role="combobox"] { border-color: var(--loom-line); }
-.desktop-shell button[class~="bg-card"]:not(:hover) { background: var(--loom-panel); color: var(--loom-ink); }
+.desktop-shell button[class~="bg-card"]:not(:hover) { background: var(--loom-surface); color: var(--loom-ink); }
 
 .loom-page-heading { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .loom-page-heading h1, .marketplace-detail h1 { margin: 0; font-size: clamp(1.45rem, 2.5vw, 2rem); line-height: 1.2; font-weight: 660; letter-spacing: -.035em; }
@@ -1029,7 +1063,7 @@ html[data-loom-desktop] {
   gap: 0;
   margin: 0;
   padding: 0;
-  background: var(--loom-panel);
+  background: var(--loom-surface);
   border: 1px solid var(--loom-line);
   border-radius: 8px;
   overflow: hidden;

@@ -143,10 +143,9 @@
   font-size: 1.15rem;
 }
 
-.marketplace-icon[data-tone="success"],
-.marketplace-recommendation .marketplace-icon {
-  background: hsl(var(--primary) / 0.17);
-  color: hsl(var(--foreground));
+.marketplace-icon[data-tone="success"] {
+  background: color-mix(in srgb, var(--loom-success) 12%, var(--loom-surface));
+  color: var(--loom-success);
 }
 
 .marketplace-icon[data-tone="warning"] {
@@ -163,9 +162,23 @@
   background: currentColor;
 }
 
-.marketplace-recommendation {
-  background: var(--loom-panel);
+.marketplace-page .inline-group button[aria-pressed] {
   border-color: var(--loom-line);
+  color: var(--loom-detail);
+}
+.marketplace-page .inline-group button[aria-pressed="true"] {
+  color: var(--loom-leaf);
+  background: var(--loom-accent-soft);
+  border-color: color-mix(in srgb, var(--loom-accent) 36%, var(--loom-line));
+}
+
+.desktop-shell .marketplace-recommendation {
+  background: color-mix(in srgb, var(--loom-accent) 6%, var(--loom-paper));
+  border-color: color-mix(in srgb, var(--loom-accent) 22%, transparent);
+}
+
+.marketplace-page .marketplace-card:is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--loom-accent) 36%, var(--loom-line));
 }
 
 .marketplace-recommend-heading {
@@ -199,7 +212,7 @@
   align-items: center;
   gap: 0.6rem;
   padding: 0.3rem 0.55rem;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid var(--loom-line);
   border-radius: 0.5rem;
   background: hsl(var(--card));
 }
@@ -209,7 +222,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.55rem;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid var(--loom-line);
   background: hsl(var(--muted) / 0.46);
   border-radius: 0.45rem;
   padding: 0.4rem 0.55rem;
@@ -345,8 +358,8 @@
 }
 
 .marketplace-isolation[data-protected="true"] {
-  border-color: hsl(var(--primary) / 0.35);
-  background: color-mix(in srgb, hsl(var(--primary)) 12%, hsl(var(--card)));
+  border-color: color-mix(in srgb, var(--loom-success) 35%, transparent);
+  background: color-mix(in srgb, var(--loom-success) 12%, var(--loom-surface));
 }
 
 .marketplace-detail-body {
@@ -359,7 +372,7 @@
 .marketplace-detail-section {
   border: 1px solid var(--loom-line);
   border-radius: 8px;
-  background: var(--loom-panel);
+  background: var(--loom-surface);
   padding: 1rem 1.15rem;
 }
 
@@ -447,7 +460,7 @@
   justify-items: start;
   align-items: baseline;
   gap: 0.5rem;
-  border-block-end: 1px solid hsl(var(--border));
+  border-block-end: 1px solid var(--loom-line);
   padding-block: 0.6rem;
   overflow-wrap: anywhere;
 }
@@ -473,10 +486,17 @@
 .marketplace-quick-list { margin-block-start: 0; }
 .marketplace-card-heading { align-items: center; flex-wrap: wrap; }
 .marketplace-card-switch { margin-inline-start: auto; }
-.marketplace-card .marketplace-icon, .marketplace-detail .marketplace-icon {
-  background: var(--loom-panel);
+.marketplace-card .marketplace-icon {
+  background: var(--loom-paper);
   border: 1px solid var(--loom-line);
-  color: var(--loom-ink);
+  color: var(--loom-muted);
+}
+.marketplace-card:has([role="switch"][aria-checked="true"]) .marketplace-icon,
+.marketplace-recommendation .marketplace-icon,
+.marketplace-detail .marketplace-icon {
+  background: var(--loom-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--loom-accent) 15%, transparent);
+  color: var(--loom-leaf);
 }
 .marketplace-card [data-vean-card-content] { display: flex; flex-direction: column; }
 .marketplace-card [data-vean-card-content] > p { flex: 1; min-block-size: 2.5rem; }
@@ -496,7 +516,7 @@
 .marketplace-runtime th code { color: var(--loom-muted); font-size: .72rem; }
 .marketplace-spark, .marketplace-spark-empty { display: block; inline-size: 100%; block-size: 26px; margin-block-start: .65rem; }
 .marketplace-spark { color: var(--loom-muted); }
-.marketplace-spark[data-tone="success"] { color: var(--loom-leaf); }
+.marketplace-spark[data-tone="success"] { color: var(--loom-success); }
 .marketplace-spark[data-tone="cache"] { color: #6397d7; }
 .marketplace-calls { font-family: var(--loom-mono); }
 .marketplace-call-scroll { max-block-size: 16rem; }
