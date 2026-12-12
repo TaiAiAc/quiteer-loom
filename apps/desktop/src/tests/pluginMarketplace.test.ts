@@ -191,3 +191,21 @@ test('presets include only registered IDs and adopt newly available plugins', as
   const expanded = [...catalog, { id: 'git-safety' }, { id: 'port-radar' }];
   assert.deepEqual(registeredPresetIds(frontend, expanded), ['port-radar', 'git-safety', 'ai-harness', 'sentry-observability']);
 });
+
+test('plugin name or ID selects navigation before disable, while an explicit disable remains available (#216)', async () => {
+  const { pluginPaletteCommands } = await import('../modules/pluginPaletteCommands');
+  const { snapshot } = await previewApi().request(root, { action: 'snapshot' });
+  for (const [id, query, destination] of [
+    ['sentry-observability', 'Sentry', 'detail:sentry-observability'],
+    ['lanhu-design', '蓝湖原型', 'page:sources-lanhu'],
+  ]) {
+    const plugin = snapshot.plugins.find(item => item.id === id)!;
+    const commands = pluginPaletteCommands([{ ...plugin, enabled: true, status: 'idle' }]);
+    const firstMatch = (term: string) => commands.find(command =>
+      (command.label + ' ' + command.keywords).toLowerCase().includes(term.toLowerCase()))?.id;
+    for (const term of [query, id]) {
+      assert.equal(firstMatch(term), destination);
+      assert.equal(firstMatch('禁用 ' + term), 'disable:' + id);
+    }
+  }
+});

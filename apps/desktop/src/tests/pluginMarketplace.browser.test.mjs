@@ -74,6 +74,20 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     await page.getByRole('region', { name: '插件详情' }).getByRole('heading', { name: 'Sentry Observability' }).waitFor();
     await page.getByRole('button', { name: /返回插件列表/ }).click();
     await all.click();
+    const sentryCard = card('Sentry Observability');
+    await sentryCard.getByRole('switch').click();
+    for (const term of ['Sentry', 'sentry-observability']) {
+      await page.keyboard.press('Control+k');
+      await sentrySearch.fill(term);
+      await sentrySearch.press('Enter');
+      await page.getByRole('region', { name: '插件详情' }).getByRole('heading', { name: 'Sentry Observability' }).waitFor();
+      await page.getByRole('button', { name: /返回插件列表/ }).click();
+      assert.equal(await sentryCard.getByRole('switch').getAttribute('aria-checked'), 'true');
+    }
+    await page.keyboard.press('Control+k');
+    await sentrySearch.fill('禁用 Sentry');
+    await sentrySearch.press('Enter');
+    await sentryCard.locator('[role="switch"][aria-checked="false"]').waitFor();
     await runtime.click();
     await operations.getByRole('row', { name: /Graphify/ }).first().getByText('已熔断', { exact: true }).waitFor();
     await capture('operations');

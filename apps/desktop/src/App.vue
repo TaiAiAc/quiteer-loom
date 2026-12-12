@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pluginPaletteCommands } from './modules/pluginPaletteCommands';
 import type { DaemonHealthResult, GetDiagnosticsResult, TelemetrySnapshot } from '@shadow/protocol';
 import { usePluginMarketplace } from './composables/usePluginMarketplace';
 import { watchDisabledPlugin } from './composables/useShadowBridge';
@@ -1232,13 +1233,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => [
   { id: 'doctor', group: '快捷操作', label: '一键体检全部插件', icon: 'lucide:shield-check' },
   { id: 'theme', group: '快捷操作', label: '切换主题', icon: 'lucide:sun' },
   { id: 'presets', group: '快捷操作', label: '切换岗位预设', icon: 'lucide:layers' },
-  ...marketplace.plugins.value.map((p): PaletteCommand => {
-    const meta = metaFor(p.id);
-    const isolated = p.status === 'circuit_open';
-    return { id: p.enabled && !isolated && meta?.page ? 'page:' + meta.page : 'detail:' + p.id,
-      group: p.enabled ? '插件' : '未启用插件（回车前往开启）',
-      label: (meta?.primaryAction ?? p.name) + (isolated ? ' · 已隔离' : ''), icon: p.icon, keywords: [p.name, p.id, meta?.keywords].join(' ') };
-  }),
+  ...pluginPaletteCommands(marketplace.plugins.value),
 ]);
 
 function showPlugin(id: string) {
@@ -1247,6 +1242,11 @@ function showPlugin(id: string) {
 }
 
 async function executePaletteCommand(id: string) {
+  if (id.startsWith('disable:')) {
+    const result = await marketplace.run({ action: 'set-enabled', pluginId: id.slice(8), enabled: false });
+    if (!result || result.warning) showToast(marketplace.error.value || '插件状态更新失败');
+    return;
+  }
   if (id.startsWith('detail:')) return showPlugin(id.slice(7));
   switch (id) {
     case 'presets': return switchTab('plugins-hub');
