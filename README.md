@@ -1,49 +1,45 @@
 # Quiteer Loom
 
-Quiteer Loom 是零侵入、百分百确定性的 AI 编程外挂工具链，不挑模型，也不挑 Harness。你在桌面端选项目、登记资料源、看运行状态，编程助手通过 CLI、MCP 或 Hooks 读取同一份工程事实，并在多个会话同时改文件时检查冲突。
+Quiteer Loom 是按项目启用插件的本地工作台。团队在桌面整理任务和资料，Agent 通过 CLI、MCP 或 Hooks 读取同一工作区的任务、诊断与排障证据。工作树零侵入，接入时无需改业务仓库的依赖或规则。不同机器上的工作区不会自动同步。
 
-例如，把一条带截图的 Bug 放进工作区待办，再对助手说「用 Loom 看看这个项目还有什么待办」。它可以读到任务和附件。改完 Vue 或 TypeScript 文件后，还能单独查询这次改动的诊断结果。
+[下载桌面版](https://github.com/TaiAiAc/quiteer-loom/releases/latest) · [使用文档](https://taiaiac.github.io/quiteer-loom/) · [按岗位上手](./apps/docs/guide/roles.md) · [反馈问题](https://github.com/TaiAiAc/quiteer-loom/issues)
 
-[下载桌面版](https://github.com/TaiAiAc/quiteer-loom/releases/latest) · [使用文档](https://taiaiac.github.io/quiteer-loom/) · [反馈问题](https://github.com/TaiAiAc/quiteer-loom/issues)
+本文面向 **v0.4.0**，正式安装包以 Releases 标签为准。使用 v0.3.9 时先看[迁移指南](./apps/docs/guide/migrate-040.md)。
 
 ## 第一次使用
 
-1. **安装桌面版。** 在 Releases 选择与你系统和架构匹配的安装包。macOS 选 Apple 芯片的 `aarch64.dmg` 或 Intel 的 `x64.dmg`，Windows x64 选安装程序 `.exe` 或 `.msi`，Linux x64 可选 `.AppImage`、`.deb` 或 `.rpm`。[macOS 首次打开说明](./apps/docs/guide/getting-started.md#macos-未签名应用首次打开)
-2. **连接本地项目。** 在桌面选择项目根目录并连接，等工作台显示守护进程已连接。新增一条容易辨认的待办，例如「核对退款按钮文案」。
-3. **接入助手并验证。** 在「接入 → 接入 AI 工具」选择你的客户端，按页面指引应用配置并重新加载客户端。在同一项目问「用 Loom 列出待办」。看到刚才的标题，就验证了从助手到该工作区的完整读取路径。[各客户端的接入方式](./apps/docs/guide/ai-agents.md)
+1. **安装并选项目。** 在 Releases 选择匹配本机架构的安装包。macOS 用 DMG，Windows 用 EXE 或 MSI，Linux 用 AppImage、DEB 或 RPM。[macOS 首次打开说明](./apps/docs/guide/getting-started.md#macos-首次允许打开)
+2. **连接并写入。** 顶栏选择工作区，选岗位预设或最小工作台，点「连接」。核对目录和已连接状态，在「概览 → 工作区待办」添加「核对退款按钮文案」，记下返回的编号。
+3. **验明项目。** 在插件中心确认 AI 接入（`ai-harness`）已启用，按[接入管理](./apps/docs/guide/harness-startup.md)配置并重载客户端。先调用 `get_daemon_status` 确认 daemon 在线且 `projectRoot` 指向刚才的项目，再调用 `list_todos` 读回编号和标题。离线也可能读到缓存。
+4. **交叉核验。** 在同一项目根目录用下方 CLI 核对 `ok: true`、`result.projectRoot` 及相同编号和标题。若只有列表可读，请按[离线或错项目](./apps/docs/guide/troubleshooting.md)排查。
 
 ## 日常怎么用
 
-| 想做的事 | 从哪里开始 |
-| --- | --- |
-| 了解陌生仓库，评估修改范围 | 在项目根目录运行 `shadow-check context`。用 `shadow-check map --focus src` 找模块，用 `shadow-check impact <文件>` 查反向引用。 |
-| 验证刚改的文件 | 运行 `shadow-check <文件> --fresh --strict`。桌面的诊断页可以查看引擎状态、文件和行号。 |
-| 把飞书表格交给助手 | 在「资料源 → 飞书」绑定飞书并登记表格链接。用 `shadow-check sources` 查看别名，`shadow-check pull <别名>` 拉取记录，桌面可查看本次归档。[飞书与任务包工作流](./apps/docs/guide/harness-workflow.md) |
-| 多个会话同时改一个仓库 | 接入文件锁 Hook，或用 `shadow-check overlaps` 查看 worktree 中重叠的改动。大改前可运行 `shadow-check snapshot before-refactor` 创建恢复点。 |
+7 类岗位用法对应 5 组预设。首次引导提供前 4 组，「跨端客户端」可在插件中心选择。打开[插件目录](./apps/docs/plugins/index.md)核对以下 12 个官方插件的依赖、权限与验证步骤。
 
-工作区按本地项目路径隔离。派生配置和任务包保存在项目源码树之外。Git 快照使用仓库的独立引用 `refs/quiteer-snapshots/*`。AI 客户端的接入配置位于用户目录。[工作区与存储说明](./apps/docs/guide/architecture.md)
+| 分类 | 插件与 ID | 可以核对的结果 |
+| --- | --- | --- |
+| 协作与资料源 | 飞书表格 `quiteer-plugin-feishu-tables`、蓝湖原型 `lanhu-design` | 表格记录、任务包历史、原型页面与失败队列 |
+| AI 接入与知识 | AI 接入 `ai-harness`、Context7 `context7`、Graphify `graphify` | 客户端配置、库文档、项目知识图谱 |
+| 研发诊断与工具 | 前端项目诊断 `frontend-diagnostics`、Flutter / Dart `flutter-dart`、DBHub `dbhub`、Web / Electron 验证 `web-electron-verify` | 本轮错误与覆盖范围、分析结果、数据库结构、页面验证结果 |
+| 研发运维与安全 | Sentry `sentry-observability`、端口雷达 `port-radar`、Git 安全 `git-safety` | 只读事件证据、端口占用者、文件租约和 worktree 重叠 |
+
+`plugins/antigravity` 是客户端接入包，单独维护。工作区按本地路径区分，插件设置、缓存和客户端配置在工作树外。Git 快照使用独立引用 `refs/quiteer-snapshots/*`。[存储位置](./apps/docs/guide/architecture.md) · [命令与 MCP 对照](./apps/docs/reference/capabilities.md)
 
 ## 在终端使用
 
-桌面安装包随附守护进程和 MCP 运行时。需要在任意终端运行 `shadow-check` 时，可使用下列脚本安装原生 CLI。
-
-**macOS / Linux**
+桌面包自带运行时。若终端 PATH 找不到 `shadow-check`，请按[独立 CLI 指南](./apps/docs/guide/getting-started.md)安装匹配版本，解压时保留旁边的 `quiteer-loom-runtime/`。首次使用 CLI 可先运行 `shadow-check bootstrap --project . --strict`。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.sh | bash
+shadow-check --version
+shadow-check status --project . --json
+shadow-check todo --project . --strict
+shadow-check plugin list --project . --json
 ```
-
-**Windows PowerShell**
-
-```powershell
-irm https://raw.githubusercontent.com/TaiAiAc/quiteer-loom/main/scripts/install-cli.ps1 | iex
-```
-
-重新打开终端，在已连接的项目根目录运行 `shadow-check status --strict` 查看守护进程与诊断引擎状态，运行 `shadow-check --help` 查看命令。
 
 ## 参与开发
 
-准备 Node.js 22、Rust stable，以及当前系统的 [Tauri 2 构建依赖](https://v2.tauri.app/start/prerequisites/)。在仓库根目录运行：
+准备 Node.js 22、Rust stable，以及当前系统的 [Tauri 2 构建依赖](https://v2.tauri.app/start/prerequisites/)。在仓库根目录运行以下命令。
 
 ```sh
 npm ci

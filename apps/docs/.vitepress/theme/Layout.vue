@@ -18,13 +18,13 @@ const { frontmatter } = useData()
     </template>
     <template #home-hero-image>
       <figure class="request-figure">
-        <figcaption>一次项目待办查询</figcaption>
+        <figcaption>首次连接 · 核对同一条任务</figcaption>
         <ol>
-          <li><span>编码助手</span><strong>查看项目待办</strong></li>
-          <li><span>MCP 工具</span><code>list_todos</code></li>
-          <li><span>本地守护进程</span><strong>读取当前项目的待办</strong></li>
+          <li><span>确认在线，核对项目绝对路径</span><code>get_daemon_status</code></li>
+          <li><span>在 Agent 中读回待办编号和标题</span><code>list_todos</code></li>
+          <li><span>在项目根目录交叉验证</span><code>shadow-check todo --strict</code></li>
         </ol>
-        <a :href="withBase('/guide/architecture')">了解请求路径 <span aria-hidden="true">→</span></a>
+        <a :href="withBase('/guide/ai-agents.html')">验证 Agent 接入 <span aria-hidden="true">→</span></a>
       </figure>
     </template>
   </DefaultTheme.Layout>
@@ -32,6 +32,9 @@ const { frontmatter } = useData()
 
 <style scoped>
 .home-guides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; max-width: 1152px; margin: auto; padding: 0 24px; }
+@media (min-width: 960px) {
+  .home-guides { width: calc(100% - 128px); padding: 0; }
+}
 .guide { display: grid; align-content: start; gap: .6rem; padding: 24px; border: 1px solid var(--loom-line); border-radius: 12px; background: var(--loom-panel); }
 .guide h2 { color: var(--vp-c-text-1); font-weight: 600; font-size: 1rem; }
 .guide p { color: var(--vp-c-text-2); font-weight: 400; }
@@ -57,8 +60,7 @@ li::before {
   border-radius: 100%; background: var(--loom-panel);
 }
 li span { color: var(--loom-muted); font-size: .75rem; line-height: 1rem; }
-li strong, li code { font-size: .95rem; font-weight: 550; line-height: 1.45; }
-code { font-family: var(--loom-mono); }
+li code { font-family: var(--loom-mono); font-size: .95rem; font-weight: 550; line-height: 1.45; overflow-wrap: anywhere; }
 a { color: var(--loom-leaf); font-size: .875rem; font-weight: 600; }
 a:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: no-preference) {

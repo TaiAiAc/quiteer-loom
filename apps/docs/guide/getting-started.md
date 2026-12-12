@@ -1,10 +1,13 @@
 # 安装并连接第一个项目
 
-在桌面新建一条待办，再从终端读到相同的标题和编号，就完成了第一次连接验收。这个练习在一个空 Git 仓就能做，运行类型检查时再换到已经安装依赖的 Vue 或 TypeScript 项目。
+首次验收只需要一个本地目录。选好工作区后，先确认守护进程在线且路径正确，再创建一条待办并读回编号和标题。前端诊断、飞书授权和 AI 客户端接入可以稍后单独验证。
 
 ## 选择安装包
 
-使用桌面工作台时，下载下表中的安装包，其中带有 `shadow-check` 和它需要的守护进程、Node 运行时及工具资源。只用终端时，可直接下载本机的独立 CLI 归档。v0.3.6 起的独立包也随附运行时。手动解压时，请将 `quiteer-loom-runtime/` 与可执行文件放在同一目录。旧归档如果只有一个可执行文件，可安装同版桌面资源。 [官方发行页](https://github.com/TaiAiAc/quiteer-loom/releases/latest)
+本页按 v0.4.0 的界面和命令编写。先在[官方发行页](https://github.com/TaiAiAc/quiteer-loom/releases/latest)核对标签。若安装的是 v0.3.9，请参照[新旧入口对照](./migrate-040)。
+
+- **使用桌面工作台**　桌面包带有 `shadow-check`、Node、daemon 和 MCP 所需资源，直接打开应用。终端能否找到 `shadow-check` 取决于 PATH。
+- **只用终端**　跳到[安装独立 CLI](#install-cli)。无需先装桌面版。
 
 | 系统 | 在发布页选择 | 第一次打开 |
 | --- | --- | --- |
@@ -12,13 +15,22 @@
 | Windows x64 | `x64-setup.exe` 或 `x64_en-US.msi` | 安装完成后从开始菜单打开 Quiteer Loom |
 | Linux x64 | Debian/Ubuntu 选 `amd64.deb`，RPM 系选 `.x86_64.rpm`，单文件运行可选 `.AppImage` | 新版 AppImage 以 Ubuntu 24.04（glibc 2.39）为构建基线，需有执行权限 |
 
+<span id="macos-未签名应用首次打开"></span>
+
 ### macOS 首次允许打开
 
 若系统因开发者未签名拦住来自官方发行页的应用，先尝试打开一次，再到「系统设置 → 隐私与安全性」，找到本次拦截并点「仍要打开」。如果系统提示文件损坏，重新核对下载来源和芯片架构。
 
+## 桌面版先选工作区
+
+1. 在顶栏「选择工作区」选中项目根目录。初次试用可以在一个空目录运行 `git init`，记录绝对路径和 `git status --short` 的初始输出。
+2. 选择[岗位预设](./roles)，或点「先以最小工作台进入」只验证待办。若先看到引导再选目录，预设会在选择工作区后按追加方式应用。已有工作区请先看清将停用的插件。
+3. 点「连接」，确认顶栏已连接，核对当前目录。在「概览 → 工作区待办 → 添加待办」输入「核对退款按钮文案」，保存后记下实际编号。
+4. 在同一工作区重新打开待办核对内容。要让终端或 Agent 使用这个项目，请继续做[跨入口验证](#verify)。
+
 ## 准备终端命令 {#install-cli}
 
-先运行 `shadow-check --help`。如果系统找不到命令，可以从同一发行页解压本机的 `shadow-check-*` 压缩包，将可执行文件所在目录加入 PATH。也可以使用仓库提供的安装脚本。
+先运行 `shadow-check --help`。如果系统找不到命令，可以从同一发行页解压本机的 `shadow-check-*` 压缩包，将 `quiteer-loom-runtime/` 放在可执行文件旁边，把所在目录加入 PATH。也可以先审阅仓库的安装脚本再执行。
 
 ::: code-group
 ```sh [macOS / Linux]
@@ -37,26 +49,33 @@ shadow-check --help
 ```
 :::
 
+### 独立 CLI 完成首次连接
+
+在项目根目录执行。`bootstrap` 会尝试启动或复用当前项目的 daemon。确认 `status` 的 `ok` 为 `true` 且 `result.projectRoot` 与项目真实路径相符后，再执行添加命令。
+
+```sh
+shadow-check --version
+shadow-check doctor --project . --json
+shadow-check bootstrap --project . --strict
+shadow-check status --project . --json
+```
+
 ## 在临时项目里完成一次往返
 
-1. 新建空文件夹 `loom-first-run`，在其中运行 `git init`。记住完整路径。
-2. 打开桌面工作台，在顶栏选择该目录并点「连接」。切到「待办」，点「+ 新增待办」，输入标题「验收登录页」，保存后记下界面显示的编号。
-3. 在同一目录执行以下命令。在刚创建、没有旧待办的项目中，列表应包含 `T-01` 和「验收登录页」。最后一行检查工作树是否仍然干净。
+已在桌面保存的待办可直接读回。仅使用 CLI 时先创建一条，记下响应中的 `result.id`，无需假设编号从几开始。
 
 ```sh
-shadow-check status --project .
+shadow-check todo add "核对退款按钮文案" --project . --strict
+```
+
+### 跨入口验证 {#verify}
+
+```sh
+shadow-check status --project . --json
 shadow-check todo --project . --strict
 git status --short
 ```
 
-只有终端也可以走通这条路径。换一个全新的临时目录，执行下列命令。已有项目请使用实际返回的编号。
+检查响应成功、`result.projectRoot` 正确、待办编号和标题一致。Git 仓库中再对比操作前后的工作树。待办存放在工作树外。若需接入 Agent，先调 `get_daemon_status` 核对在线状态和项目路径，再调 `list_todos`。离线时仍可能读到旧待办，单看列表无法证明连接成功。
 
-```sh
-git init
-shadow-check bootstrap --project . --strict
-shadow-check todo add "验收登录页" --project . --strict
-shadow-check todo --project . --strict
-git status --short
-```
-
-`bootstrap` 会确认当前项目的 IPC 端点能应答；空项目里的类型引擎可能暂时不可用，仍然可以保存和读取待办。记下返回的待办编号，保持这个项目的 daemon 运行，接着用 Agent 读回同一条待办。[接入并验证 Agent](./ai-agents)
+[验证 Agent 接入](./ai-agents) · [按症状排错](./troubleshooting) · [判断诊断是否完成](./state-machines)

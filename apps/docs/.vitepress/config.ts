@@ -1,51 +1,72 @@
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitepress';
 
 const repo = 'https://github.com/TaiAiAc/quiteer-loom';
-
-// Each feature PR ships its detailed instructions alongside its implementation.
-const featureGuides = [
-  ['接口与场景文档', 'source-setup'],
-  ['每次查询登记链接', 'live-reads'],
-  ['DeepSeek Harness', 'deepseek'],
-  ['启动时自动接入', 'harness-startup'],
-  ['更新设置与发布签名', 'desktop-updates'],
-].filter(([, slug]) => existsSync(fileURLToPath(new URL(`../guide/${slug}.md`, import.meta.url))))
-  .map(([text, slug]) => ({ text, link: '/guide/' + slug }));
+const base = process.env.VITEPRESS_BASE || '/';
 
 export default defineConfig({
   lang: 'zh-CN',
   markdown: { codeCopyButtonTitle: '复制代码' },
   title: 'Quiteer Loom',
-  description: '从连接第一个项目到读懂每一次诊断。Quiteer Loom 桌面工作台、CLI 与 MCP 中文手册。',
-  base: process.env.VITEPRESS_BASE || '/',
+  description: '按项目启用插件，让团队与 Agent 共享任务、诊断和排障证据。v0.4.0 桌面工作台、CLI 与 MCP 使用指南。',
+  base,
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: base + 'logo.svg' }]],
+  ignoreDeadLinks: false,
+  sitemap: {
+    hostname: 'https://taiaiac.github.io/quiteer-loom/',
+    transformItems: items => items.filter(({ url }) => url !== 'guide/live-reads.html'),
+  },
   themeConfig: {
     logo: '/logo.svg',
     siteTitle: 'Quiteer Loom',
     nav: [
-      { text: '上手', link: '/guide/getting-started' },
-      { text: '工作原理', link: '/guide/architecture' },
-      { text: '命令速查', link: '/reference/capabilities' },
-      { text: '下载安装包', link: repo + '/releases/latest' },
+      { text: '快速上手', link: '/guide/getting-started' },
+      { text: '按岗位使用', link: '/guide/roles' },
+      { text: '插件目录', link: '/plugins/' },
+      { text: '命令与排错', link: '/reference/capabilities' },
+      { text: '下载', link: repo + '/releases/latest' },
     ],
     sidebar: [
       { text: '开始使用', items: [
-        { text: '安装与第一次连接', link: '/guide/getting-started' },
-        { text: '让 Agent 读到待办', link: '/guide/ai-agents' },
-        { text: '从飞书链接到任务包', link: '/guide/harness-workflow' },
+        { text: '快速上手', link: '/guide/getting-started' },
+        { text: '按岗位使用', link: '/guide/roles' },
+        { text: '接入并验证 Agent', link: '/guide/ai-agents' },
+        { text: '迁移到 v0.4.0', link: '/guide/migrate-040' },
       ] },
-      { text: '理解运行结果', items: [
+      { text: '插件目录', link: '/plugins/', items: [
+        { text: '协作与资料源', items: [
+          { text: '飞书表格', link: '/guide/harness-workflow' },
+          { text: '蓝湖原型', link: '/plugins/lanhu' },
+        ] },
+        { text: 'AI 接入与知识', items: [
+          { text: 'AI 接入管理', link: '/guide/harness-startup' },
+          { text: 'Context7', link: '/plugins/context7' },
+          { text: 'Graphify', link: '/plugins/graphify' },
+        ] },
+        { text: '研发诊断与工具', items: [
+          { text: '前端项目诊断', link: '/guide/state-machines' },
+          { text: 'Flutter / Dart', link: '/plugins/flutter-dart' },
+          { text: 'DBHub', link: '/plugins/dbhub' },
+          { text: 'Web / Electron 验证', link: '/plugins/web-electron-verify' },
+        ] },
+        { text: '研发运维与安全', items: [
+          { text: 'Sentry', link: '/plugins/sentry' },
+          { text: '端口雷达', link: '/plugins/port-radar' },
+          { text: 'Git 安全', link: '/guide/modules' },
+        ] },
+      ] },
+      { text: '工作原理', items: [
         { text: '请求路径与文件位置', link: '/guide/architecture' },
-        { text: '诊断状态', link: '/guide/state-machines' },
-        { text: '文件锁、快照与恢复', link: '/guide/modules' },
+        { text: '接口与自定义来源', link: '/guide/source-setup' },
+        { text: 'DeepSeek 项目配置', link: '/guide/deepseek' },
       ] },
-      { text: '查询与排错', items: [
+      { text: '命令与排错', items: [
         { text: 'CLI 与 MCP 对照', link: '/reference/capabilities' },
         { text: '按症状排错', link: '/guide/troubleshooting' },
-        { text: '版本与升级', link: '/reference/preview' },
+        { text: '插件诊断与恢复', link: '/guide/plugin-recovery' },
+        { text: '桌面更新', link: '/guide/desktop-updates' },
+        { text: '版本记录', link: '/reference/preview' },
       ] },
-    ].concat(featureGuides.length ? [{ text: '集成操作指南', items: featureGuides }] : []),
+    ],
     search: {
       provider: 'local',
       options: {

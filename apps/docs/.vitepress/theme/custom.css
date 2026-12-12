@@ -18,8 +18,8 @@
   --vp-c-brand-soft: var(--loom-wash);
 }
 .vp-doc :is(h1, h2, h3) { text-wrap: balance; }
-.vp-doc :is(th, td) { line-height: 1.65; }
-.vp-doc :is(th, td) code { white-space: nowrap; }
+.vp-doc :is(th, td) { min-width: 7em; line-height: 1.65; overflow-wrap: anywhere; vertical-align: top; }
+.vp-doc :is(th, td) code { white-space: normal; overflow-wrap: anywhere; }
 .vp-doc table { max-width: 100%; overflow-x: auto; }
 .vp-doc img[src*=".svg"], .vp-doc img[src^="data:image/svg"] {
   max-width: 100%;
@@ -40,6 +40,7 @@
   mask-image: radial-gradient(ellipse, black 32%, transparent 72%);
 }
 .VPHome .VPHero .heading .text { text-wrap: balance; }
+.VPHome .VPHero .tagline { text-wrap: balance; }
 .VPHome .VPHero .image-container {
   display: grid;
   place-items: center;
