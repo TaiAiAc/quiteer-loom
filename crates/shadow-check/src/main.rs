@@ -329,6 +329,9 @@ fn parse_cli_args() -> CliOptions {
 
     while i < args.len() {
         match args[i].as_str() {
+            arg if arg.starts_with("--project=") => {
+                project_root = arg["--project=".len()..].to_owned();
+            }
             "--project" if i + 1 < args.len() => {
                 i += 1;
                 project_root = args[i].clone();
@@ -862,7 +865,7 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
     let Ok(hook) = parse_json(&input) else { return ExitCode::SUCCESS };
     let Some(prompt) = hook.get("prompt").and_then(JsonValue::as_str) else { return ExitCode::SUCCESS };
     if prompt.trim().is_empty() { return ExitCode::SUCCESS; }
-    let cwd = if env::args().any(|arg| arg == "--project" || arg == "--loom-managed") { &opts.project_root } else {
+    let cwd = if env::args().any(|arg| arg == "--project" || arg.starts_with("--project=") || arg == "--loom-managed") { &opts.project_root } else {
         hook.get("cwd").and_then(JsonValue::as_str).unwrap_or(&opts.project_root)
     };
     let cache = opts.cache_dir.as_deref();
@@ -957,12 +960,24 @@ fn main() -> ExitCode {
     let Some(opts) = managed_hook_options(opts) else { return ExitCode::SUCCESS };
     if opts.subcommand == Subcommand::SourcePrompt { return run_source_prompt(&opts); }
     if opts.subcommand == Subcommand::Map {
-        let out = repo_map::generate_repo_map(
+        let out = match repo_map::generate_repo_map(
             &opts.project_root,
             &opts.focus,
             opts.budget,
             opts.max_depth,
-        );
+        ) {
+            Ok(map) => map,
+            Err(message) => {
+                if opts.json_output {
+                    println!("{}", serde_json::json!({
+                        "ok": false, "incomplete": true, "code": "INVALID_PROJECT_ROOT", "error": message
+                    }));
+                } else {
+                    eprintln!("{message}");
+                }
+                return ExitCode::FAILURE;
+            }
+        };
         if opts.json_output {
             println!(r#"{{"ok":true,"compactText":{}}}"#, escape_json_string(&out));
         } else {
@@ -1163,7 +1178,7 @@ fn main() -> ExitCode {
         };
     }
     if opts.subcommand == Subcommand::Ui {
-        return match admin_ops::run_ui(env::args().any(|arg| arg == "--project").then_some(opts.project_root.as_str()), &opts.files) {
+        return match admin_ops::run_ui(env::args().any(|arg| arg == "--project" || arg.starts_with("--project=")).then_some(opts.project_root.as_str()), &opts.files) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[shadow-check ui] {}", e);

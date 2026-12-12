@@ -345,14 +345,18 @@ export class ShadowToolchainDaemon {
         status: 'checker_unavailable' as const,
         detail: engines.typecheck.detail ?? 'TypeScript checking is not enabled',
       };
+      const checksLint = (!params.files?.length || params.files.some(file => /\.(?:[cm]?[jt]s|[jt]sx|vue)$/i.test(file)))
+        && (!params.sources?.length || params.sources.includes('oxlint'));
+      let remaining = params.freshTimeoutMs;
+      if (params.fresh && checksLint && !params.files?.length && !params.lintFailure && this.options.enableLint !== false) {
+        remaining = await this.frontendDiagnostics?.waitForInitialLint(remaining);
+      }
       const checked: TypecheckFreshness | undefined = params.fresh
-        ? await this.frontendDiagnostics?.getFreshness(params.files, params.freshTimeoutMs) ?? unavailableTypecheck
+        ? await this.frontendDiagnostics?.getFreshness(params.files, remaining) ?? unavailableTypecheck
         : requestedTypecheck && this.options.enableTypecheck !== false &&
             (!this.frontendDiagnostics || ['disabled', 'error'].includes(engines.typecheck.status))
           ? unavailableTypecheck
           : undefined;
-      const checksLint = (!params.files?.length || params.files.some(file => /\.(?:[cm]?[jt]s|[jt]sx|vue)$/i.test(file)))
-        && (!params.sources?.length || params.sources.includes('oxlint'));
       let lintFailure = params.lintFailure;
       if (lintFailure == null && checksLint && this.options.enableLint !== false) {
         if (this.frontendDiagnostics && (params.fresh || ['disabled', 'error'].includes(engines.lint.status))) {
@@ -933,9 +937,15 @@ export class ShadowToolchainDaemon {
       return deleteWorkspaceTodo(this.workspace, params.id);
     });
 
-    this.ipcServer.register('get_telemetry', () => {
-      const summary = this.store.summarize();
-      return this.telemetry.getSnapshot(summary.errorCount);
+    this.ipcServer.register('get_telemetry', async () => {
+      const frontend = this.frontendDiagnostics;
+      const freshness = await frontend?.getFreshness(undefined, 0);
+      const { typecheck, lint } = this.diagnosticStates();
+      const complete = frontend != null && frontend === this.frontendDiagnostics &&
+        freshness?.status === 'complete' && typecheck.hasVerifiedResult === true &&
+        (typecheck.status === 'ready' || typecheck.status === 'fallback') &&
+        (lint.status === 'disabled' || (lint.status === 'ready' && !frontend.getLintFailure()));
+      return this.telemetry.getSnapshot(this.store.summarize().errorCount, complete);
     });
 
     this.ipcServer.register('shutdown', async () => {

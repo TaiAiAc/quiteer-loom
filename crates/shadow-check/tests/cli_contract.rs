@@ -188,3 +188,35 @@ process.exitCode = 1;
     assert_eq!(error.get("code").and_then(|value| value.as_str()), Some("FEISHU_TASK_SCOPE_REQUIRED"));
     assert_eq!(error.get("apiCode").and_then(|value| value.as_u64()), Some(99991672));
 }
+
+#[test]
+fn map_respects_both_project_forms_and_rejects_invalid_roots() {
+    let root = std::env::temp_dir().join(format!("loom-map-cli-{}", std::process::id()));
+    let other = root.join("other = project");
+    fs::create_dir_all(&other).unwrap();
+    let file = root.join("alpha.ts");
+    fs::write(&file, "export const alpha = 1").unwrap();
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_shadow-check"))
+        .current_dir(&root).arg("map").args(args).output().unwrap();
+    let empty = run(&["--project=other = project", "--json"]);
+    assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("0/0 files"));
+    fs::write(other.join("beta.ts"), "export const beta = 1").unwrap();
+    let split = run(&["--project", "other = project", "--json"]);
+    let joined = run(&["--project=other = project", "--json"]);
+    assert!(split.status.success() && joined.status.success());
+    assert_eq!(split.stdout, joined.stdout);
+    let text = String::from_utf8(joined.stdout).unwrap();
+    assert!(text.contains("beta.ts") && !text.contains("alpha.ts"));
+    for invalid in ["missing", "alpha.ts", ""] {
+        let output = run(&[&format!("--project={invalid}"), "--json"]);
+        assert!(!output.status.success());
+        let json = parse_json(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+        assert_eq!(json.get("ok").unwrap().as_bool(), Some(false));
+        assert_eq!(json.get("incomplete").unwrap().as_bool(), Some(true));
+        assert_eq!(json.get("code").unwrap().as_str(), Some("INVALID_PROJECT_ROOT"));
+        let plain = run(&["--project", invalid]);
+        assert!(!plain.status.success() && !plain.stderr.is_empty());
+    }
+    fs::remove_dir_all(root).unwrap();
+}

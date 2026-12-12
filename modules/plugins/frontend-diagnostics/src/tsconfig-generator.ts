@@ -353,3 +353,46 @@ export function generateShadowTsconfig(
     vueMapperInjected,
   };
 }
+
+// A project can own sources AND reference other projects. Only omit pure solution nodes.
+export function projectConfigs(root: string): string[] {
+  const configs = new Set<string>();
+  const canonicalRoot = fs.realpathSync(root);
+  const visited = new Set<string>();
+  const stack = new Set<string>();
+  function visit(config: string) {
+    const canonical = fs.realpathSync(config);
+    const relative = path.relative(canonicalRoot, canonical);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+      throw new Error('TypeScript reference outside workspace: ' + config);
+    }
+    if (stack.has(canonical)) throw new Error('Circular TypeScript reference: ' + config);
+    if (visited.has(canonical)) return;
+    visited.add(canonical);
+    stack.add(canonical);
+    const raw = parseJsonc<RawTsConfig>(fs.readFileSync(config, 'utf8'));
+    if (!raw.references?.length || raw.files?.length !== 0 || raw.include?.length || raw.extends) {
+      configs.add(config);
+    }
+    for (const ref of raw.references ?? []) {
+      const target = path.resolve(path.dirname(config), ref.path);
+      visit(fs.statSync(target).isDirectory() ? path.join(target, 'tsconfig.json') : target);
+    }
+    stack.delete(canonical);
+  }
+  const primary = detectHostTsconfig(root);
+  if (primary) visit(primary);
+  const solution = path.join(root, 'tsconfig.json');
+  if (primary !== solution && fs.existsSync(solution) &&
+      parseJsonc<RawTsConfig>(fs.readFileSync(solution, 'utf8')).references?.length) visit(solution);
+  const node = path.join(root, 'tsconfig.node.json');
+  if (fs.existsSync(node)) visit(node);
+  return [...configs];
+}
+
+export function projectInputs(config: string): string[] {
+  const loaded = typescript.readConfigFile(config, typescript.sys.readFile);
+  if (loaded.error) return [];
+  return typescript.parseJsonConfigFileContent(loaded.config, typescript.sys, path.dirname(config),
+    undefined, config, undefined, [{ extension: '.vue', isMixedContent: true, scriptKind: typescript.ScriptKind.Deferred }]).fileNames;
+}

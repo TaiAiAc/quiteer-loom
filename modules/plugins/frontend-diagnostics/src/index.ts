@@ -2,9 +2,9 @@ import path from 'node:path';
 import type { EngineState, PluginDoctorCheck, TriggerLintResult, TypecheckFreshness } from '@shadow/protocol';
 import type { DiagnosticSink, DiagnosticsWorkspace } from './host.js';
 import { ensureShadowOxlintConfig } from './oxlint-migrator.js';
-import { generateShadowTsconfig } from './tsconfig-generator.js';
+import { DEFAULT_FRESH_WAIT_TIMEOUT_MS } from './fresh-cycle-gate.js';
 import { OxlintEngine, isLintableFile } from './oxlint-engine.js';
-import { TypecheckEngine } from './typecheck-engine.js';
+import { TypecheckProjects } from './typecheck-projects.js';
 
 export { isLintableFile };
 
@@ -18,7 +18,8 @@ export interface DiagnosticsOptions {
 
 export class FrontendDiagnostics {
   private readonly lint: OxlintEngine;
-  private typecheck?: TypecheckEngine;
+  private typecheck?: TypecheckProjects;
+  private initialLint?: Promise<TriggerLintResult>;
   private lintConfigError?: string;
   private typecheckConfigError?: string;
   private stopped = false;
@@ -41,6 +42,7 @@ export class FrontendDiagnostics {
 
   stop(): void {
     this.stopped = true;
+    this.initialLint = undefined;
     this.lint.stop();
     this.typecheck?.stop();
     for (const source of ['oxlint', 'ts7', 'vue-tsc'] as const) this.store.clearSource(source);
@@ -69,6 +71,18 @@ export class FrontendDiagnostics {
   lintFiles(files?: string[]): Promise<TriggerLintResult> {
     if (this.options.enableLint && !this.lintConfigError) return this.lint.lintFiles(files);
     return Promise.resolve({ scannedFiles: [], durationMs: 0, lintFailure: this.lintConfigError ?? 'Oxlint is disabled' });
+  }
+
+  async waitForInitialLint(timeout = DEFAULT_FRESH_WAIT_TIMEOUT_MS): Promise<number> {
+    if (!this.initialLint || timeout <= 0) return timeout;
+    const start = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([this.initialLint, new Promise<void>(resolve => { timer = setTimeout(resolve, timeout); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+    return Math.max(0, timeout - (Date.now() - start));
   }
 
   getLintFailure(files?: string[]): string | undefined {
@@ -105,6 +119,7 @@ export class FrontendDiagnostics {
   }
 
   private async reloadLintConfig(): Promise<void> {
+    this.initialLint = undefined;
     this.lint.stop();
     this.store.clearSource('oxlint');
     try {
@@ -114,7 +129,11 @@ export class FrontendDiagnostics {
       this.lintConfigError = result.warning && result.sourceConfig ? result.warning : undefined;
       if (!this.stopped && !this.lintConfigError) {
         this.lint.start();
-        void this.lint.lintFiles();
+        const scan = this.lint.lintFiles();
+        this.initialLint = scan;
+        void scan.then(() => {
+          if (this.initialLint === scan) this.initialLint = undefined;
+        });
       }
     } catch (error) {
       this.lintConfigError = error instanceof Error ? error.message : String(error);
@@ -128,11 +147,9 @@ export class FrontendDiagnostics {
     this.store.clearSource('vue-tsc');
     this.typecheckConfigError = undefined;
     try {
-      const { sourceConfigPath } = generateShadowTsconfig(this.workspace);
-      this.typecheck = new TypecheckEngine(this.workspace, this.store, {
+      this.typecheck = new TypecheckProjects(this.workspace, this.store, {
         ts7Binary: this.options.ts7Binary,
         vueTscBinary: this.options.vueTscBinary,
-        fallbackTsconfigPath: sourceConfigPath,
       });
       this.typecheck.start();
     } catch (error) {

@@ -258,10 +258,10 @@ pub fn generate_repo_map(
     focus_paths: &[String],
     token_budget: usize,
     max_depth: usize,
-) -> String {
+) -> Result<String, String> {
     let root = Path::new(project_root);
-    if !root.exists() {
-        return format!("[Repo Map Error] Project root not found: {}", project_root);
+    if !root.is_dir() {
+        return Err(format!("[Repo Map Error] Invalid project directory: {project_root}"));
     }
     let focus: Vec<PathBuf> = focus_paths.iter()
         .map(|p| PathBuf::from(p.trim().trim_start_matches("./").replace('\\', "/"))).collect();
@@ -326,11 +326,11 @@ pub fn generate_repo_map(
             "\n(Truncated to budget; pass --focus <dir> or --budget <n> to drill down)"
         ));
     }
-    if lines.is_empty() {
+    Ok(if lines.is_empty() {
         format!("{}\n(No source files matched)", header)
     } else {
         format!("{}\n{}", header, lines.join("\n"))
-    }
+    })
 }
 
 /// 剥离函数实现体、仅保留导入/类型/签名/Vue 骨架（吸收 rskim 的极简读代码思想）
@@ -464,7 +464,7 @@ mod tests {
         fs::write(root.join("target/target.ts"), "export const target = 1;").unwrap();
 
         let check = || {
-            let map = generate_repo_map(root.to_str().unwrap(), &["target".into()], 200, 6);
+            let map = generate_repo_map(root.to_str().unwrap(), &["target".into()], 200, 6).unwrap();
             assert!(map.lines().any(|line| line.starts_with("target/target.ts (")), "{map}");
             assert!(map.contains("/1200 files,"));
         };
@@ -485,7 +485,7 @@ mod tests {
         fs::write(dir.join("api.generated.ts"), "export const generated = 1;").unwrap();
         fs::write(dir.join("api.ts"), "export const keep = 1;").unwrap();
 
-        let map = generate_repo_map(dir.to_str().unwrap(), &[], 1000, 5);
+        let map = generate_repo_map(dir.to_str().unwrap(), &[], 1000, 5).unwrap();
         assert!(map.contains("api.ts"), "{map}");
         assert!(!map.contains("api.generated.ts"), "{map}");
     }
