@@ -6,7 +6,7 @@ import type { DiagnosticSink } from './host.js';
 import type { DiagnosticSeverity, DiagnosticSource, UnifiedDiagnostic } from '@shadow/protocol';
 import type { EngineState, TypecheckFreshness } from '@shadow/protocol';
 import type { DiagnosticsWorkspace } from './host.js';
-import { createVueFallbackConfig, resolveSolutionTypecheckConfig } from './tsconfig-generator.js';
+import { projectInputs, createVueFallbackConfig, resolveSolutionTypecheckConfig } from './tsconfig-generator.js';
 import { collectTypecheckFreshCutoffMs, safeMtimeMs, DEFAULT_FRESH_WAIT_TIMEOUT_MS, FRESH_FILE_CLOCK_MARGIN_MS, FreshCycleGate, TYPECHECK_FRESH_EXTS } from './fresh-cycle-gate.js';
 
 /**
@@ -216,6 +216,7 @@ export interface TypecheckEngineOptions {
   fallbackTsconfigPath?: string | null;
   /** 是否允许在 TS 7.1 失败时自动降级到 vue-tsc --watch（默认 true） */
   allowFallback?: boolean;
+  multiple?: boolean;
 }
 
 /**
@@ -225,7 +226,7 @@ export interface TypecheckEngineOptions {
  */
 export class TypecheckEngine {
   private readonly workspace: DiagnosticsWorkspace;
-  private readonly store: DiagnosticSink;
+  private readonly store: Pick<DiagnosticSink, 'clearSource' | 'replaceSourceDiagnostics'>;
   private readonly options: TypecheckEngineOptions;
 
   private child: ChildProcess | null = null;
@@ -244,7 +245,7 @@ export class TypecheckEngine {
 
   constructor(
     workspace: DiagnosticsWorkspace,
-    store: DiagnosticSink,
+    store: Pick<DiagnosticSink, 'clearSource' | 'replaceSourceDiagnostics'>,
     options: TypecheckEngineOptions = {},
     cycleGate?: FreshCycleGate,
   ) {
@@ -289,10 +290,21 @@ export class TypecheckEngine {
     });
     const cutoffFiles = relevant.length && this.checkingConfig
       ? [...relevant, this.checkingConfig] : relevant;
-    const readCutoff = () => collectTypecheckFreshCutoffMs(root, cutoffFiles, this.lastBatch?.programFiles, this.generatedInputs) + FRESH_FILE_CLOCK_MARGIN_MS;
+    // A save in one program won't trigger an unrelated watcher.
+    let expected: string[] = [];
+    const readCutoff = () => {
+      let inputs = cutoffFiles;
+      if (this.options.multiple && this.checkingConfig) {
+        expected = projectInputs(this.checkingConfig);
+        inputs = [this.checkingConfig, ...expected];
+      }
+      return collectTypecheckFreshCutoffMs(root, inputs, this.lastBatch?.programFiles, this.generatedInputs) + FRESH_FILE_CLOCK_MARGIN_MS;
+    };
     // Re-evaluate inputs at completion: a dependency may be saved while waiting,
     // or a compiler-generated declaration may now belong to the completed batch.
-    const bound = await this.cycleGate.waitForCutoff(readCutoff, timeoutMs);
+    const bound = timeoutMs <= 0
+      ? this.cycleGate.isBoundTo(readCutoff())
+      : await this.cycleGate.waitForCutoff(readCutoff, timeoutMs);
     if (this.failure) return this.failure;
     if (!this.lastBatch) {
       return { status: 'timeout', detail: 'Timed out waiting for a completed TypeScript watch cycle' };
@@ -304,8 +316,15 @@ export class TypecheckEngine {
       return { status: 'unverified', detail: 'The TypeScript watch cycle reported errors that were not parsed' };
     }
     const uncovered = missing();
-    const current = bound && this.cycleGate.isBoundTo(readCutoff());
-    if (uncovered.length || this.lastBatch.programFiles.size === 0) return notCovered(uncovered, current);
+    const current = bound && this.state.status !== 'running' && this.cycleGate.isBoundTo(readCutoff());
+    if (!this.lastBatch.programFiles.size) return notCovered([], current);
+    if (!files?.length && expected.length) {
+      const program = this.lastBatch.programFiles;
+      const absent = expected.filter(file => TYPECHECK_FRESH_EXTS.has(path.extname(file).toLowerCase()) &&
+        !program.has(pathKey(file)) && !program.has(programPath(root, file)));
+      if (absent.length) return notCovered(absent, false);
+    }
+    if (uncovered.length) return notCovered(uncovered, current);
     if (!current) {
       return { status: 'timeout', detail: 'Timed out waiting for a TypeScript watch cycle covering the save' };
     }

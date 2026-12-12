@@ -126,7 +126,7 @@ export class TelemetryTracker {
     return event;
   }
 
-  public getSnapshot(currentErrorCount: number): TelemetrySnapshot {
+  public getSnapshot(currentErrorCount: number, diagnosticsComplete = false): TelemetrySnapshot {
     const groupedAlerts = new Map<string, LoopAlert>();
     for (const entry of this.streakMap.values()) {
       if (entry.repeatCount < LOOP_THRESHOLD) continue;
@@ -155,7 +155,7 @@ export class TelemetryTracker {
       convergenceHistory: [...this.convergence],
       loopAlerts,
       recentEvents: this.events.slice(0, 40),
-      acceptanceReady: this.totalCalls > 0 && currentErrorCount === 0,
+      acceptanceReady: diagnosticsComplete && currentErrorCount === 0,
     };
   }
 }
