@@ -3,8 +3,8 @@ import { computed, ref } from 'vue';
 import { SButton, useTheme } from '@vean/ui';
 import ModalLayer from './ModalLayer.vue';
 import { ROLE_PRESETS, metaFor, registeredPresetIds, type RolePreset } from '../modules/pluginCatalogMeta';
-const props = defineProps<{ catalog: readonly { id: string }[] }>();
-const emit = defineEmits<{ enter: [preset?: RolePreset] }>();
+const props = defineProps<{ catalog: readonly { id: string }[]; minimalDisabled: boolean }>();
+const emit = defineEmits<{ enter: [preset: RolePreset]; dismiss: []; minimal: [] }>();
 const { effectiveMode, setMode } = useTheme('OnboardingModal');
 const selected = ref(ROLE_PRESETS[0]);
 const preview = computed(() => registeredPresetIds(selected.value, props.catalog).flatMap(id => {
@@ -13,7 +13,7 @@ const preview = computed(() => registeredPresetIds(selected.value, props.catalog
 }));
 </script>
 <template>
-  <ModalLayer class="role-onboarding" aria-label="选择岗位预设" @dismiss="emit('enter')">
+  <ModalLayer class="role-onboarding" aria-label="选择岗位预设" @dismiss="emit('dismiss')">
     <header><span class="loom-brand-mark" aria-hidden="true" /><strong>Quiteer Loom</strong>
       <SButton size="sm" variant="ghost" @click="setMode(effectiveMode === 'dark' ? 'light' : 'dark')">切换主题</SButton>
     </header>
@@ -23,7 +23,7 @@ const preview = computed(() => registeredPresetIds(selected.value, props.catalog
         :aria-pressed="selected.id === preset.id" @click="selected = preset">{{ preset.label }}</SButton>
     </div>
     <footer><small>将为你挂载顶栏：{{ preview.join(' · ') || '暂无' }}</small>
-      <SButton variant="ghost" @click="emit('enter')">先以最小工作台进入</SButton>
+      <SButton variant="ghost" :disabled="minimalDisabled" @click="emit('minimal')">先以最小工作台进入</SButton>
       <SButton color="primary" @click="emit('enter', selected)">进入工作区</SButton>
     </footer>
   </ModalLayer>

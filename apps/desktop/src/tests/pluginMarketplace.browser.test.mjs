@@ -201,6 +201,24 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     assert.equal(await card('Sentry Observability').getByRole('switch').getAttribute('aria-checked'), 'true');
     await navigation.getByRole('button', { name:'概览', exact:true }).click();
     await page.getByRole('heading', { name:'代码诊断', exact:true }).waitFor();
+    const settings = navigation.getByRole('button', { name: '设置', exact: true });
+    await settings.click();
+    const guide = page.getByRole('dialog', { name: '选择岗位预设' });
+    for (const close of ['escape', 'backdrop', 'cancel-minimal']) {
+      await page.getByRole('button', { name: '重新引导' }).click();
+      await guide.waitFor();
+      if (close === 'escape') await page.keyboard.press('Escape');
+      if (close === 'backdrop') await page.mouse.click(2, 2);
+      if (close === 'cancel-minimal') {
+        await guide.getByRole('button', { name: '先以最小工作台进入' }).click();
+        await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
+      }
+      await guide.waitFor({ state: 'hidden' });
+      await diagnosticsTab.waitFor();
+      await plugins.click();
+      assert.equal(await sentryCard.getByRole('switch').getAttribute('aria-checked'), 'true');
+      await settings.click();
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

@@ -3,7 +3,8 @@ import { pluginPaletteCommands } from './modules/pluginPaletteCommands';
 import type { DaemonHealthResult, GetDiagnosticsResult, TelemetrySnapshot } from '@shadow/protocol';
 import { usePluginMarketplace } from './composables/usePluginMarketplace';
 import { watchDisabledPlugin } from './composables/useShadowBridge';
-import { ROLE_PRESETS, type RolePreset, baseTabs, metaFor } from './modules/pluginCatalogMeta';
+import { useRoleOnboarding } from './composables/useRoleOnboarding';
+import { type RolePreset, baseTabs, metaFor } from './modules/pluginCatalogMeta';
 import SourceLibraryPage from './components/SourceLibraryPage.vue';
 import { sourcePages } from './modules/source-pages';
 import { SAlert, SIcon, SPopover, SButton, SCard, SClipboard, SConfigProvider, SDialog, SEmpty, SInput, SLabel, SList, SListItem, SScrollArea, SSegment, SSelect, SSeparator, SSwitch, STable, STag, toast, type TableColumn } from '@vean/ui';
@@ -1345,37 +1346,39 @@ let marketPoll: number;
 onMounted(() => { marketPoll = window.setInterval(() => { if (!document.hidden) void marketplace.poll(); }, 5000); });
 onUnmounted(() => window.clearInterval(marketPoll));
 
-const onboardingOpen = ref(false);
-const onboardingCompleted = ref(false);
-const pendingPreset = ref('');
 const startupReady = ref(false);
-let applying = false;
-const minimal = { id: 'minimal', label: '最小工作台', plugins: [] };
-function enterWorkspace(preset: RolePreset = minimal) {
-  onboardingOpen.value = false;
-  onboardingCompleted.value = true;
-  pendingPreset.value = preset.id;
-  if (!projectRoot.value && preset.plugins.length) showToast('已保存岗位预设，选择工作区后将自动应用');
+const presetReady = () => startupReady.value && Boolean(marketplace.result.value) && !marketplace.busy.value;
+async function applyRolePreset(preset: RolePreset) {
+  const root = projectRoot.value;
+  const ok = await marketplace.applyPreset(preset, false);
+  if (!ok && root === projectRoot.value) showToast(marketplace.error.value || '部分插件未能启用，可在插件中心重试');
+}
+const { open: onboardingOpen, completed: onboardingCompleted, pendingPreset, dismiss: dismissOnboarding, select: selectPreset } =
+  useRoleOnboarding(() => projectRoot.value, presetReady, applyRolePreset);
+
+function enterWorkspace(preset: RolePreset) {
+  selectPreset(preset);
+  if (!projectRoot.value) showToast('已保存岗位预设，选择工作区后将自动应用');
   switchTab('overview');
 }
-watch([startupReady, marketplace.result, marketplace.busy, pendingPreset], async () => {
-  if (!startupReady.value || marketplace.busy.value) return;
-  if (!onboardingCompleted.value && !onboardingOpen.value) {
-    if (startup.hadPreferences || workspaces.value.length || enabledPlugins.value.length) onboardingCompleted.value = true;
-    else if (marketplace.result.value || marketplace.needsProject.value) onboardingOpen.value = true;
-  }
-  if (applying || !pendingPreset.value || !marketplace.result.value || !projectRoot.value) return;
-  const preset = [minimal, ...ROLE_PRESETS].find(p => p.id === pendingPreset.value);
-  if (!preset) return;
+function enterMinimalWorkspace() {
   const root = projectRoot.value;
-  applying = true;
-  try {
-    const ok = await marketplace.applyPreset(preset, false);
-    if (root === projectRoot.value) {
-      pendingPreset.value = '';
-      if (!ok) showToast(marketplace.error.value || '部分插件未能启用，可在插件中心重试');
-    }
-  } finally { applying = false; }
+  dismissOnboarding();
+  if (root && enabledPlugins.value.length) {
+    requestConfirm({
+      title: '切换到最小工作台？', message: '将禁用当前工作区已启用的插件。', confirmLabel: '禁用并进入', danger: true,
+      onConfirm: async () => {
+        if (projectRoot.value !== root || !presetReady()) return;
+        await applyRolePreset({ id: 'minimal', label: '最小工作台', plugins: [] });
+        if (projectRoot.value === root) switchTab('overview');
+      },
+    });
+  } else switchTab('overview');
+}
+watch([startupReady, marketplace.result, marketplace.busy], () => {
+  if (!startupReady.value || marketplace.busy.value || onboardingCompleted.value || onboardingOpen.value) return;
+  if (startup.hadPreferences || workspaces.value.length || enabledPlugins.value.length) onboardingCompleted.value = true;
+  else if (marketplace.result.value || marketplace.needsProject.value) onboardingOpen.value = true;
 });
 let preferencesReady = false;
 const loadPreference: Array<(saved: Record<string, string>) => void> = [];
@@ -2203,7 +2206,8 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         </SCard>
       </section>
   </DesktopShell>
-  <OnboardingModal v-if="onboardingOpen" :catalog="marketplace.plugins.value" @enter="enterWorkspace" />
+  <OnboardingModal v-if="onboardingOpen" :catalog="marketplace.plugins.value" :minimal-disabled="Boolean(projectRoot) && !presetReady()"
+    @dismiss="dismissOnboarding" @minimal="enterMinimalWorkspace" @enter="enterWorkspace" />
 
         <TodoComposerModal
           v-if="todoModalOpen || activeTab === 'todos'"
