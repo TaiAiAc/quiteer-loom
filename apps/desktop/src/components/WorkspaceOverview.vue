@@ -163,7 +163,7 @@ function snapshotDate(label: string) {
         </SCard>
         <template v-for="card in cards" :key="card.id">
           <div v-if="card.issue" class="panel-heading">
-            <span>{{ card.meta.label }} · {{ card.issue.label }}</span><SButton size="sm" variant="ghost" @click="emit('detail', card.plugin.id)">前往体检</SButton>
+            <span>{{ card.meta.label }} · {{ card.issue.label }} {{ card.plugin.conflictNotice }}</span><SButton size="sm" variant="ghost" @click="emit('detail', card.plugin.id)">{{ card.issue.kind === 'conflict' ? '查看详情' : '前往体检' }}</SButton>
           </div>
           <SCard v-else :scrollable="false" class="loom-overview-card">
             <div class="panel-heading"><h2>{{ card.meta.label }}</h2><SButton size="sm" variant="ghost" @click="emit('navigate', card.meta.page!)">打开工作区</SButton></div>
