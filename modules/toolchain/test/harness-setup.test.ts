@@ -168,9 +168,24 @@ test('enabled contributions reconcile across five hosts and a live skill session
   t.after(() => proxy.close());
   assert.deepEqual((await proxy.listTools()).tools.map(tool => tool.name), ['alpha_echo']);
   assert.equal((await proxy.callTool({ name: 'alpha_echo', arguments: {} })).content[0].text, 'ok');
-  await run('plugin', 'disable', 'alpha');
+  const disabled = JSON.parse((await run('plugin', 'disable', 'alpha')).stdout);
+  assert.deepEqual(disabled.toggle, { workspaceUpdated: true, enabled: false, harnessSync: 'completed' });
   await assert.rejects(proxy.callTool({ name: 'alpha_echo', arguments: {} }), /PLUGIN_DISABLED/);
   assert.ok(files.map(read).every(text => !text.includes('loom-alpha') && text.includes('loom-beta')));
   assert.ok(!(await client.listPrompts()).prompts.some(entry => entry.name === 'alpha_read'));
   assert.equal((await client.getPrompt({ name: 'beta_read' })).messages[0].content.text, 'beta instructions');
+  const cursor = JSON.parse(read('.cursor/mcp.json'));
+  cursor.mcpServers['loom-beta'].command = 'my-custom-launcher';
+  fs.writeFileSync(path.join(home, '.cursor/mcp.json'), JSON.stringify(cursor));
+  await assert.rejects(run('plugin', 'disable', 'beta'), (error: any) => {
+    const reply = JSON.parse(error.stdout);
+    assert.equal(error.code, 1);
+    assert.ok(!reply.ok && reply.incomplete && reply.code === 'PLUGIN_CONFIG_INVALID');
+    assert.deepEqual(reply.toggle, { workspaceUpdated: true, enabled: false, harnessSync: 'failed' });
+    assert.match(reply.message, /已停用.*Harness/);
+    return true;
+  });
+  const list = JSON.parse((await run('plugin', 'list')).stdout);
+  assert.equal(list.result.find((item: any) => item.manifest.id === 'beta').enabled, false);
+  assert.deepEqual(JSON.parse(read('.cursor/mcp.json')).mcpServers['loom-beta'], cursor.mcpServers['loom-beta']);
 });

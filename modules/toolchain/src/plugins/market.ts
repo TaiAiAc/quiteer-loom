@@ -338,8 +338,28 @@ export class PluginMarket {
     }
   }
 
-  private async setEnabled(id: string, enabled: boolean, switchConflicts = false) {
-    const result = this.runtime.enable(id, enabled, switchConflicts);
+  private async setEnabled(id: string, enabled: boolean, switchConflicts = false):
+    Promise<PluginCommandResult<'plugin_enable' | 'plugin_disable'>> {
+    let result;
+    try {
+      result = this.runtime.enable(id, enabled, switchConflicts);
+    } catch (error) {
+      let current: boolean | null = null;
+      try { current = this.runtime.enabled(id); } catch { /* Unknown when settings are unreadable. */ }
+      return { ...pluginFailure(error), toggle: { workspaceUpdated: false, enabled: current, harnessSync: 'not_started' } };
+    }
+    const applied = { workspaceUpdated: true, enabled };
+    try {
+      const harnessSync = await this.syncHarness();
+      return { ok: true, result, toggle: { ...applied, harnessSync } };
+    } catch (error) {
+      const failure = pluginFailure(error);
+      return { ...failure, toggle: { ...applied, harnessSync: 'failed' },
+        message: `工作区已${enabled ? '启用' : '停用'}插件 ${id}，Harness 同步失败：${failure.message}` };
+    }
+  }
+
+  private async syncHarness(): Promise<'completed' | 'not_required'> {
     if (this.runtime.has(AI_HARNESS_ID) && this.configRoot === path.join(os.homedir(), '.config', 'quiteer-loom') &&
         fs.existsSync(path.join(this.configRoot, 'harness', 'managed-files.json'))) {
       const output = await runPluginProcess(fileURLToPath(new URL('../../dist/cli/daemon-cli.js', import.meta.url)),
@@ -349,8 +369,9 @@ export class PluginMarket {
         });
       const report = JSON.parse(output);
       if (report.errors.length) throw new PluginError('PLUGIN_CONFIG_INVALID', report.errors.join('\n'));
+      return 'completed';
     }
-    return result;
+    return 'not_required';
   }
 
   gitSafetyEnabled(): boolean {
@@ -496,8 +517,8 @@ export class PluginMarket {
         case 'plugin_enable':
           if ('switchConflicts' in raw && typeof raw.switchConflicts !== 'boolean') badRequest();
           if (this.descriptorsOnly.has(id)) throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Plugin runtime adapter is unavailable.');
-          return { ok: true, result: await this.setEnabled(id, true, (raw as Record<string, unknown>).switchConflicts === true) };
-        case 'plugin_disable': return { ok: true, result: await this.setEnabled(id, false) };
+          return this.setEnabled(id, true, (raw as Record<string, unknown>).switchConflicts === true);
+        case 'plugin_disable': return this.setEnabled(id, false);
         case 'plugin_config_get': return { ok: true, result: this.runtime.configGet(id) };
         case 'plugin_config_set': {
           if (typeof key !== 'string') badRequest();
@@ -525,10 +546,6 @@ export class PluginMarket {
         default: badRequest();
       }
     } catch (error) {
-      const request = raw as { id?: string; command?: string } | null;
-      if (request?.id && this.runtime.has(request.id) && ['plugin_enable', 'plugin_disable'].includes(request.command ?? '')) {
-        this.runtime.recordLifecycleFailure(request.id, error);
-      }
       return pluginFailure(error);
     }
   }

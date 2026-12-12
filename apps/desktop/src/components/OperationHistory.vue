@@ -4,6 +4,7 @@ import { SAlert, SButton, SCard, SEmpty, SInput, SSelect, STag } from '@vean/ui'
 import { operationHistory, revealHistoryExport, type OperationEntry } from '../composables/useShadowBridge';
 import type { ConfirmationRequest } from './ConfirmActionDialog.vue';
 
+import { historyPluginDisabled } from '../modules/pluginMarketplace';
 import type { PluginEntry } from '../services/pluginMarketplaceApi';
 
 const pluginFilter = ref('all');
@@ -101,7 +102,7 @@ function exportRows() {
         <li v-for="row in rows" :key="row.id">
           <div class="record-row">
             <div class="section-stack history-details">
-              <h2><time :datetime="new Date(row.at).toISOString()" :title="new Date(row.at).toLocaleString()">{{ timeOfDay.format(row.at) }}</time> · {{ row.action }} <STag v-if="row.pluginId && pluginState.get(row.pluginId)?.enabled === false" size="sm" color="secondary">已禁用</STag></h2>
+              <h2><time :datetime="new Date(row.at).toISOString()" :title="new Date(row.at).toLocaleString()">{{ timeOfDay.format(row.at) }}</time> · {{ row.action }} <STag v-if="historyPluginDisabled(row, projectRoot, pluginState)" size="sm" color="secondary">已禁用</STag></h2>
               <div class="inline-group">
                 <STag size="sm" variant="soft" :color="statusColors[row.status as keyof typeof statusColors] || 'accent'">
                   <span class="history-status-dot" />{{ statusLabels[row.status] || row.status }}

@@ -215,6 +215,10 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null, p
 
   async function call<K extends DesktopPluginCommand>(projectRoot: string, name: K, args: PluginCommands[K]['args']) {
     const reply = await command(projectRoot, name, args);
+    return unwrap<K>(reply);
+  }
+
+  function unwrap<K extends DesktopPluginCommand>(reply: PluginCommandResult<K>) {
     if (!reply.ok) {
       const conflicts = reply.code === 'PLUGIN_CONFLICT' ? reply.conflicts : undefined;
       const details = conflicts?.map(item => item.target + ' ↔ ' + item.enabled + '（' + item.reason + '）').join('、');
@@ -256,7 +260,9 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null, p
       warning = failures.length ? failures.join('\n') : undefined;
     } else if (action === 'set-enabled') {
       const name = operation.enabled ? 'plugin_enable' : 'plugin_disable';
-      readRuntime(await call(projectRoot, name, { id: operation.pluginId, ...(operation.switchConflicts && { switchConflicts: true }) }), name);
+      const reply = await command(projectRoot, name, { id: operation.pluginId, ...(operation.switchConflicts && { switchConflicts: true }) });
+      if (!reply.ok && reply.toggle?.workspaceUpdated) warning = reply.code + '：' + reply.message;
+      else readRuntime(unwrap<typeof name>(reply), name);
     } else if (action === 'details') {
       config = await call(projectRoot, 'plugin_config_get', { id: operation.pluginId });
     } else if (action === 'save-config') {
@@ -301,7 +307,7 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null, p
       if (!item.doctor) checks.delete(manifest.id);
       const plugin: MarketplacePlugin = {
         id: manifest.id, name: manifest.name, description: manifest.description, version: manifest.version,
-        category: item.category, icon: categoryIcons[manifest.category], enabled: state.status !== 'disabled',
+        category: item.category, icon: categoryIcons[manifest.category], enabled: item.enabled,
         recommended: item.recommended, recommendation: item.matchedStacks.join(' · '), mode: state.runtimeMode,
         status: state.status, lastError: state.lastError,
         statusDetail: state.lastError?.message, navSlot: manifest.navSlot ?? (manifest.workspaceRoute &&
@@ -351,12 +357,9 @@ export function createPluginMarketplaceApi(transport?: PluginTransport | null, p
   }
 
   async function routePluginStates(projectRoot: string) {
-    const status = await call(projectRoot, 'plugin_status', {});
-    if (!Array.isArray(status?.plugins)) invalid('plugin_status');
-    return ['ai-harness', 'frontend-diagnostics', 'git-safety', 'port-radar'].map(id => {
-      const entry = status.plugins.find(plugin => plugin?.id === id);
-      return [id, !!entry && readRuntime(entry, 'plugin_status').status !== 'disabled'] as const;
-    });
+    const list = readList(await call(projectRoot, 'plugin_list', {}));
+    return ['ai-harness', 'frontend-diagnostics', 'git-safety', 'port-radar'].map(id =>
+      [id, list.some(item => item.manifest.id === id && item.enabled)] as const);
   }
 
   const sentry = (root: string, action: string, input?: Record<string, string>) =>

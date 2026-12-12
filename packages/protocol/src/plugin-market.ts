@@ -98,6 +98,8 @@ export interface PluginFailure {
 }
 
 export interface PluginRuntimeState {
+  /** Persisted setting, independent of runtime health. Absent if settings could not be read. */
+  enabled?: boolean;
   id: string;
   status: PluginRuntimeStatus;
   runtimeMode: LoomPluginRuntimeMode;
@@ -172,6 +174,13 @@ export interface PluginCommands {
 }
 
 export type PluginCommandName = keyof PluginCommands;
-export type PluginCommandResult<K extends PluginCommandName> =
+export interface PluginToggleOutcome {
+  workspaceUpdated: boolean;
+  enabled: boolean | null;
+  harnessSync: 'not_started' | 'not_required' | 'completed' | 'failed';
+}
+
+export type PluginCommandResult<K extends PluginCommandName> = (
   | { ok: true; result: PluginCommands[K]['result'] }
-  | ({ ok: false; doctor?: PluginDoctorResult } & PluginFailure);
+  | ({ ok: false; doctor?: PluginDoctorResult } & PluginFailure)
+) & { toggle?: PluginToggleOutcome };
