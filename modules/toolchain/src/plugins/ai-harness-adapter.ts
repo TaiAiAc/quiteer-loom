@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PluginError } from '@shadow/protocol';
+import { PluginError, type PluginListItem } from '@shadow/protocol';
 import { atomicJson } from '../../runtime/operation-history.mjs';
 import { externalMcpServers } from '../cli/external-mcp.js';
 import { computeProjectHash, ShadowWorkspace } from '../workspace/shadow-workspace.js';
@@ -43,9 +43,15 @@ export async function configureHarness(action: Parameters<Awaited<ReturnType<typ
     const target = project ?? adapter.activeHarnessProject();
     if (target) requireHarnessPlugin(target);
   }
-  return adapter.configureHarness({
+  return adapter.configureHarness(await harnessHost(), action, project, binary, disabled);
+}
+
+export async function harnessHost() {
+  const { PluginMarket } = await import('./market.js');
+  return {
+    catalog: (root: string) => harnessCatalog(root, new PluginMarket(new ShadowWorkspace(root)).runtime.list(new Set())),
     managedEntry: fileURLToPath(new URL('../mcp/managed.js', import.meta.url)), atomicJson,
-  }, action, project, binary, disabled);
+  };
 }
 
 export async function configureDeepSeek(projectRoot: string, disableFlag?: string, cacheDir?: string, externalMcp?: string[]) {
@@ -58,4 +64,20 @@ export async function configureDeepSeek(projectRoot: string, disableFlag?: strin
     workspace: (project, cacheBase) => new ShadowWorkspace(project, cacheBase).paths,
     atomicJson, externalMcpServers,
   }, projectRoot, disableFlag, cacheDir, externalMcp);
+}
+
+export function harnessCatalog(project: string, items: PluginListItem[]) {
+  return {
+    enabled: items.some(item => item.enabled && item.manifest.id === AI_HARNESS_ID),
+    contributions: Object.fromEntries(items.filter(item => item.enabled).map(({ manifest }) => [
+      manifest.id, {
+        tools: (manifest.capabilities ?? []).flatMap(cap => typeof cap !== 'string' && cap.kind === 'mcp' ? [cap.name] : []),
+        skills: manifest.skills ?? [],
+        server: manifest.mcpServer && {
+          command: process.execPath,
+          args: [fileURLToPath(new URL('../mcp/plugin-bridge.js', import.meta.url)), manifest.id, project],
+        },
+      },
+    ])),
+  };
 }

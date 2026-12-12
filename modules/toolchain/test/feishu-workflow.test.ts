@@ -203,7 +203,7 @@ test('pruning a flat legacy revision and retrying a busy archive preserve the ne
   const pull = () => materializeTableArchive({ projectRoot: project, cacheBaseDir: cache,
     taskId: 'OLD', sourceUrl: baseUrl, rows: [], kind: 'bitable', maxVersions: 2 });
   assert.equal(pull().version, 2);
-  const task = path.join(workspace.paths.rootDir, 'plugins/feishu-tables/tasks/OLD');
+  const task = path.join(workspace.paths.rootDir, 'plugins/quiteer-plugin-feishu-tables/tasks/OLD');
   const index = path.join(task, 'index.json');
   const before = fs.readFileSync(index, 'utf8');
   fs.mkdirSync(task + '.lock');

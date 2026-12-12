@@ -41,7 +41,12 @@ interface LoomPluginMetadata {
   tags: readonly string[];
   recommendedForStacks: readonly string[];
   runtimeMode: LoomPluginRuntimeMode;
-  capabilities: readonly PluginCapability[];
+  capabilities?: readonly (PluginCapability | string)[];
+  conflictsWith?: readonly string[];
+  readonly?: boolean;
+  navSlot?: { title: string; route: string };
+  mcpServer?: { command: string; args: string[] };
+  skills?: readonly { name: string; description: string; instructions: string }[];
 }
 
 export type LoomPluginManifest = LoomPluginMetadata & (
@@ -73,6 +78,7 @@ export type PluginErrorCode =
   | 'INVALID_PLUGIN_MANIFEST'
   | 'PLUGIN_NOT_FOUND'
   | 'PLUGIN_DISABLED'
+  | 'PLUGIN_CONFLICT'
   | 'PLUGIN_BUSY'
   | 'PLUGIN_CIRCUIT_OPEN'
   | 'PLUGIN_TIMEOUT'
@@ -85,6 +91,7 @@ export type PluginErrorCode =
   | 'PLUGIN_RUNTIME_UNAVAILABLE';
 
 export interface PluginFailure {
+  conflicts?: { target: string; enabled: string; reason: string }[];
   code: PluginErrorCode;
   message: string;
   incomplete: true;
@@ -146,12 +153,14 @@ type ById = { id: string };
 /** Pass projectRoot alongside args to the Tauri command named by each key. */
 export interface PluginCommands {
   plugin_list: PluginCommand<Record<never, never>, readonly PluginListItem[]>;
+  plugin_cli: PluginCommand<ById & { args: string[] }, Record<string, unknown>>;
+  plugin_mcp: PluginCommand<ById & { request: object }, Record<string, unknown>>;
   plugin_sentry: PluginCommand<ById & { action: string; input?: Record<string, string> }, {
     issues?: { id: string; project: string; title: string }[]; packet?: object; markdown?: string;
   }>;
   plugin_schema: PluginCommand<ById & { objectType?: string; pattern?: string }, { results: Record<string, string>[]; truncated: boolean }>;
   plugin_doctor: PluginCommand<ById, PluginDoctorResult>;
-  plugin_enable: PluginCommand<ById, PluginRuntimeState>;
+  plugin_enable: PluginCommand<ById & { switchConflicts?: boolean }, PluginRuntimeState>;
   plugin_disable: PluginCommand<ById, PluginRuntimeState>;
   plugin_config_get: PluginCommand<ById, PluginConfigResult>;
   plugin_config_set: PluginCommand<ById & { key: string; value: PluginConfigValue }, PluginConfigResult>;

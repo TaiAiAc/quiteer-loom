@@ -136,17 +136,11 @@ pub fn write_agent_config_with_backup(
         let host = fs::canonicalize(project_root).map_err(|e| e.to_string())?;
         if dest.starts_with(host) || full_path.is_symlink() { return Err("Claude 配置目标必须位于宿主项目外且不是符号链接。".into()); }
     }
-    if let Some(parent) = full_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
-    }
-
-    let before = if claude {
-        match fs::read_to_string(&full_path) {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        }
-    } else { None };
+    let before = match fs::read_to_string(&full_path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
     let merged;
     let content = if claude {
         let original = before.as_deref().unwrap_or("");
@@ -154,35 +148,10 @@ pub fn write_agent_config_with_backup(
             else { harness_json::claude_profile(original, content)? };
         &merged
     } else { content };
-    let backup_path = shadow_core::backup::backup_existing(&full_path)
-        .map_err(|e| format!("创建备份失败: {e}"))?
-        .map(|bak| bak.to_string_lossy().into_owned());
-
-    if claude {
-        let mut pending = tempfile::NamedTempFile::new_in(full_path.parent().ok_or("Claude 配置目录无效")?)
-            .map_err(|e| e.to_string())?;
-        pending.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
-        if before.is_none() {
-            pending.persist_noclobber(&full_path).map_err(|e| e.to_string())?;
-        } else {
-            if fs::read_to_string(&full_path).map_err(|e| e.to_string())?.as_str() != before.as_deref().unwrap_or("") {
-                return Err("Claude 配置刚被更新，请重试。".into());
-            }
-            pending.persist(&full_path).map_err(|e| e.to_string())?;
-        }
-    } else {
-        fs::write(&full_path, content).map_err(|e| format!("写入配置文件失败: {}", e))?;
-    }
-
-    let backup_json = match backup_path {
-        Some(p) => escape_json_string(&p),
-        None => "null".to_string(),
-    };
-    Ok(format!(
-        r#"{{"writtenPath":{},"backupPath":{}}}"#,
-        escape_json_string(&full_path.to_string_lossy()),
-        backup_json
-    ))
+    let payload = serde_json::json!([{ "file": full_path, "before": before, "after": content }]).to_string();
+    let response = run_toolchain_args("harness-publish", &[&canonical_root], Some(&payload), None)?;
+    let receipts: Vec<serde_json::Value> = serde_json::from_str(&response).map_err(|e| e.to_string())?;
+    receipts.first().map(ToString::to_string).ok_or("AI 接入未返回写入回执".into())
 }
 
 /// 宿主项目环境体检（Preflight）：检测框架栈、ESLint 版本与 TS 7.1 / vue-tsc 就绪情况

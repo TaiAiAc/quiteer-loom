@@ -74,4 +74,4 @@ loom plugin cache clear quiteer-plugin-feishu-tables --json
 
 授权模式默认是 `auto`，继续复用现有飞书授权。工作区可通过 `loom plugin config set` 设置 `AUTH_MODE` 为 `lark-cli`、`self-built` 或 `oauth`。配置 `FEISHU_USER_TOKEN` 可直接使用个人凭据。自建应用使用 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。插件市场的配置响应会遮蔽这些凭据。Task v2 需要个人授权。
 
-新拉取的任务包、附件池和版本恢复副本保存在 `~/.cache/shadow-toolchain/<project-hash>/plugins/feishu-tables/`。已有任务包可继续查看，再次拉取时连同版本记录一起迁入。清缓存会移除插件目录内的任务包、附件和版本恢复副本，工作区凭据仍可用于再次拉取。
+新拉取的任务包、附件池和版本恢复副本保存在 `~/.cache/shadow-toolchain/<project-hash>/plugins/quiteer-plugin-feishu-tables/`。已有任务包可继续查看，再次拉取时连同版本记录一起迁入。清缓存会移除插件目录内的任务包、附件和版本恢复副本，工作区凭据仍可用于再次拉取。

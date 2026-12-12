@@ -13,9 +13,6 @@
     { "key": "lintEnabled", "label": "启用 Oxlint", "type": "boolean", "default": true },
     { "key": "typecheckEnabled", "label": "启用 TypeScript / Vue 类型检查", "type": "boolean", "default": true }
   ],
-  "capabilities": [
-    { "kind": "cli", "name": "loom --fresh" },
-    { "kind": "mcp", "name": "get_diagnostics" },
-    { "kind": "mcp", "name": "trigger_lint" }
-  ]
+  "readonly": true,
+  "capabilities": ["lint", "typecheck", "fresh-diagnostics"]
 }

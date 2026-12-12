@@ -9,13 +9,14 @@
   "recommendedForStacks": ["node", "vue", "electron", "tauri", "dart", "flutter", "rust"],
   "uiSurface": "toggle",
   "runtimeMode": "mcp-bridge",
+  "mcpServer": { "command": "node", "args": ["governed-mcp"] },
   "configSchema": [
     { "key": "CONTEXT7_API_KEY", "label": "Context7 API Key", "type": "string", "secret": true, "required": false }
   ],
   "capabilities": [
-    { "kind": "cli", "name": "scan" },
+    { "kind": "cli", "name": "context7 scan" },
     { "kind": "mcp", "name": "context7_scan_dependencies" },
-    { "kind": "mcp", "name": "resolve-library-id" },
-    { "kind": "mcp", "name": "query-docs" }
+    { "kind": "mcp", "name": "context7_resolve_library_id" },
+    { "kind": "mcp", "name": "context7_query_docs" }
   ]
 }

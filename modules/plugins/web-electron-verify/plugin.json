@@ -48,23 +48,23 @@
   "capabilities": [
     {
       "kind": "cli",
-      "name": "doctor"
+      "name": "web-electron-verify doctor"
     },
     {
       "kind": "cli",
-      "name": "attach-check"
+      "name": "web-electron-verify attach-check"
     },
     {
       "kind": "cli",
-      "name": "capture-bundle"
+      "name": "web-electron-verify capture-bundle"
     },
     {
       "kind": "cli",
-      "name": "console-errors"
+      "name": "web-electron-verify console-errors"
     },
     {
       "kind": "cli",
-      "name": "cache-clear"
+      "name": "web-electron-verify cache clear"
     }
   ]
 }

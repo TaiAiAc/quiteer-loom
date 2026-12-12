@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { feishuTaskMethods } from '@shadow/protocol';
+import { feishuTaskMethods, feishuTaskTool } from '@shadow/protocol';
 import path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -57,14 +57,24 @@ function session() {
   connection ??= connect().catch(error => { connection = undefined; throw error; });
   return connection;
 }
+const skills = () => Object.values(readHarnessState().contributions ?? {}).flatMap(item => item.skills);
 const groups: Record<string, string[]> = {
   diagnostics: ['get_diagnostics', 'get_telemetry'], 'repo-map': ['get_repo_map', 'read_code_skeleton'],
   'ipc-impact': ['get_file_impact', 'check_ipc_bridge'], snapshots: ['create_snapshot'],
   todos: ['list_todos', 'add_todo', 'update_todo', 'delete_todo', 'update_todo_status'],
-  plugins: ['sentry_list_issues','sentry_get_crash_packet','sentry_release_regressions','dbhub_schema', 'list_sources', 'pull_source', 'report_back_source', 'get_task_packet', 'manage_task_version', 'summarize_feishu_table', ...Object.values(feishuTaskMethods)],
+  plugins: ['sentry-observability_list_issues','sentry-observability_get_crash_packet','sentry-observability_release_regressions','dbhub_schema', 'list_sources', 'pull_source', 'report_back_source', 'get_task_packet', 'manage_task_version', 'summarize_feishu_table', ...Object.values(feishuTaskMethods).map(feishuTaskTool)],
 };
 function disabledNames() {
-  return new Set((readHarnessState().disabled || []).flatMap(group => groups[group] || []));
+  const state = readHarnessState();
+  const excluded = new Set((state.disabled || []).flatMap(group => groups[group] || []));
+  if (state.contributions) {
+    const enabled = new Set(Object.values(state.contributions).flatMap(item => item.tools));
+    for (const tool of groups.plugins) {
+      if ((tool.startsWith('sentry-observability_') || tool.startsWith('quiteer-plugin-feishu-tables_') ||
+        tool === 'dbhub_schema') && !enabled.has(tool)) excluded.add(tool);
+    }
+  }
+  return excluded;
 }
 server.setRequestHandler(ListToolsRequestSchema, async req => {
   if (!active()) return { tools: [] };
@@ -72,7 +82,11 @@ server.setRequestHandler(ListToolsRequestSchema, async req => {
   const excluded = disabledNames();
   return { ...result, tools: result.tools.filter(t => !excluded.has(t.name)) };
 });
-server.setRequestHandler(ListPromptsRequestSchema, async req => active() && !disabledNames().has('summarize_feishu_table') ? (await session()).listPrompts(req.params) : { prompts: [] });
+server.setRequestHandler(ListPromptsRequestSchema, async req => {
+  if (!active() || disabledNames().has('summarize_feishu_table')) return { prompts: [] };
+  const result = await (await session()).listPrompts(req.params);
+  return { ...result, prompts: [...result.prompts, ...skills().map(({ name, description }) => ({ name, description }))] };
+});
 server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   const client = await session();
   if (disabledNames().has(req.params.name)) throw new Error('这项 Loom 能力已关闭。');
@@ -83,11 +97,13 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
 server.setRequestHandler(GetPromptRequestSchema, async (req, extra) => {
   const client = await session();
   if (disabledNames().has(req.params.name)) throw new Error('这项 Loom 能力已关闭。');
+  const skill = !disabledNames().has('summarize_feishu_table') && skills().find(item => item.name === req.params.name);
+  if (skill) return { messages: [{ role: 'user', content: { type: 'text', text: skill.instructions } }] };
   const result = await client.getPrompt(req.params, { timeout: 310_000, signal: extra.signal });
   if (!active()) throw new Error('Loom 已断开本次会话。');
   return result;
 });
-const advertisedState = () => active() ? 'on:' + [...disabledNames()].sort().join(',') : 'off';
+const advertisedState = () => active() ? JSON.stringify([[...disabledNames()].sort(), skills()]) : 'off';
 let advertised = advertisedState();
 const changed = () => {
   const next = advertisedState();

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-import { feishuCacheDir, plainDirectory } from '../../../toolchain/runtime/task-archive-paths.mjs';
+import { feishuCacheDir, migrateFeishuCache, plainDirectory } from '../../../toolchain/runtime/task-archive-paths.mjs';
 
 export { feishuCacheDir, feishuTasksDir, plainDirectory } from '../../../toolchain/runtime/task-archive-paths.mjs';
 
@@ -17,6 +17,7 @@ export function ensureFeishuCache(project, root) {
     plainDirectory(dir);
     if (dir === path.dirname(dir)) break;
   }
+  migrateFeishuCache(root);
   fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
   return cache;
 }

@@ -1,7 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const feishuCacheName = 'feishu-tables';
+export const feishuCacheName = 'quiteer-plugin-feishu-tables';
+
+export function migrateFeishuCache(root) {
+  const parent = path.join(root, 'plugins');
+  if (!plainDirectory(parent)) return;
+  const old = path.join(parent, 'feishu-tables');
+  const next = path.join(parent, feishuCacheName);
+  if (!plainDirectory(old)) return;
+  if (plainDirectory(next)) throw new Error('Both legacy and current Feishu cache directories exist.');
+  try {
+    fs.renameSync(old, next);
+  } catch (error) {
+    if (error.code !== 'ENOENT' || !plainDirectory(next)) throw error;
+  }
+}
 export const feishuCacheDir = root => path.join(root, 'plugins', feishuCacheName);
 export const feishuTasksDir = root => path.join(feishuCacheDir(root), 'tasks');
 

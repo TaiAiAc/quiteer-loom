@@ -5,6 +5,8 @@ export const feishuTaskMethods = {
   report: 'report_feishu_task',
 } as const;
 
+export const feishuTaskTool = (method: string) => 'quiteer-plugin-feishu-tables_' + method;
+
 export type FeishuTaskOperation = keyof typeof feishuTaskMethods;
 export type FeishuTaskMethod = typeof feishuTaskMethods[FeishuTaskOperation];
 export type FeishuTaskStatus = 'open' | 'completed';

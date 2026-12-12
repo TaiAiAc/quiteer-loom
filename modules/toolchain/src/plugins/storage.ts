@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { setImmediate as yieldIO } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { isPluginId, PluginError } from '@shadow/protocol';
 import type { PluginSettings, PluginStorage } from '@shadow/protocol';
@@ -32,7 +33,6 @@ export class LocalPluginStorage implements PluginStorage {
     private readonly cacheRoot: string,
     private readonly settingsRoot: string,
     private readonly privateSettings: ReadonlyMap<string, string> = new Map(),
-    private readonly cacheNames: ReadonlyMap<string, string> = new Map(),
   ) {}
 
   private directory(dir: string, create = false): string {
@@ -73,7 +73,7 @@ export class LocalPluginStorage implements PluginStorage {
         throw error;
       }
       const data = JSON.parse(raw) as PluginSettings;
-      if (typeof data?.enabled !== 'boolean' || !data.values || typeof data.values !== 'object' || Array.isArray(data.values)) {
+      if (typeof data?.enabled !== 'boolean' || (data.failures !== undefined && (!Number.isSafeInteger(data.failures) || data.failures < 0)) || !data.values || typeof data.values !== 'object' || Array.isArray(data.values)) {
         throw new Error('Malformed settings.');
       }
       return data;
@@ -94,9 +94,15 @@ export class LocalPluginStorage implements PluginStorage {
   }
 
   cachePath(id: string): string {
-    const name = this.cacheNames.get(id) ?? id;
-    if (!isPluginId(id) || !isPluginId(name)) unsafe();
-    return path.join(this.cacheRoot, name);
+    if (!isPluginId(id)) unsafe();
+    return path.join(this.cacheRoot, id);
+  }
+
+  resolveCachePath(id: string, relative: string): string {
+    if (!relative || relative.includes('\0') || path.win32.isAbsolute(relative) || relative.includes(':') ||
+      relative.split(/[\\/]/).some(part => !part || part === '..' || part === '.')) unsafe();
+    const root = this.ensureCache(id);
+    return path.join(root, ...relative.split(/[\\/]/));
   }
 
   ensureCache(id: string): string {
@@ -106,22 +112,56 @@ export class LocalPluginStorage implements PluginStorage {
     });
   }
 
-  private cacheEntries(id: string): number {
+  private *scan(id: string): Generator<void, number> {
     const pending = [this.directory(this.cachePath(id))];
+    const deadline = performance.now() + 15_000;
+    const links = new Map<string, { found: number; expected: number }>();
     let bytes = 0;
+    let visited = 0;
     for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+      if (++visited % 64 === 0) yield;
+      if (performance.now() > deadline) throw new PluginError('PLUGIN_TIMEOUT', 'Plugin cache scan timed out.');
       const info = stat(file);
       if (!info) continue;
       if (info.isSymbolicLink()) unsafe();
       if (info.isDirectory()) {
         for (const entry of fs.readdirSync(file)) pending.push(path.join(file, entry));
       } else if (info.isFile()) {
+        if (info.nlink > 1) {
+          const key = info.dev + ':' + info.ino;
+          const link = links.get(key) ?? { found: 0, expected: info.nlink };
+          link.found++;
+          links.set(key, link);
+        }
         bytes += info.size;
       } else {
         unsafe();
       }
     }
+    for (const link of links.values()) if (link.found !== link.expected) unsafe();
     return bytes;
+  }
+
+  private cacheEntries(id: string): number {
+    const scan = this.scan(id);
+    let step = scan.next();
+    while (!step.done) step = scan.next();
+    return step.value;
+  }
+
+  async measureCacheAsync(id: string): Promise<number> {
+    const scan = this.scan(id);
+    let step = storageOperation(() => scan.next());
+    while (!step.done) {
+      await yieldIO();
+      step = storageOperation(() => scan.next());
+    }
+    return step.value;
+  }
+
+  async ensureCacheAsync(id: string): Promise<string> {
+    await this.measureCacheAsync(id);
+    return storageOperation(() => this.directory(this.cachePath(id), true));
   }
 
   measureCache(id: string): number {

@@ -11,7 +11,7 @@ import type { LoomPluginManifest } from '@shadow/protocol';
 import { runPluginProcess } from '../src/plugins/process.js';
 import { LocalPluginStorage } from '../src/plugins/storage.js';
 import { PluginMarket, FEISHU_PLUGIN_ID } from '../src/plugins/market.js';
-import { pluginCli } from '../src/cli/plugin-cli.js';
+import { pluginCli, parsePluginArgs } from '../src/cli/plugin-cli.js';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
 
@@ -44,7 +44,7 @@ test('manifest validates the three surfaces and doctor output', () => {
   assert.deepEqual(parseLoomPluginManifest(manifest), manifest);
   assert.equal(parseLoomPluginManifest({ ...manifest, uiSurface: 'toggle', configSchema: undefined }).uiSurface, 'toggle');
   assert.equal(parseLoomPluginManifest({
-    ...manifest, uiSurface: 'workspace-page', workspaceRoute: { routeId: 'settings', label: 'Settings', icon: 'gear' },
+    ...manifest, uiSurface: 'workspace-page', workspaceRoute: { routeId: 'fixture/settings', label: 'Settings', icon: 'gear' },
   }).uiSurface, 'workspace-page');
   for (const change of [
     { uiSurface: 'workspace-page' }, { configSchema: undefined }, { id: '../outside' },
@@ -101,7 +101,7 @@ test('three failures open one circuit, recover resets it and restart runs the ad
   const runtime = new PluginRuntimeManager(storage);
   let restarts = 0;
   runtime.register(manifest, { doctor: goodDoctor, restart: async () => { restarts++; } }, true);
-  runtime.register({ ...manifest, id: 'other' }, { doctor: goodDoctor }, true);
+  runtime.register({ ...manifest, id: 'other', capabilities: [] }, { doctor: goodDoctor }, true);
   const fail = async () => { throw new Error('private plugin error'); };
   const invoke = () => runtime.execute('fixture', 'fixture', 'codex', fail);
   for (const status of ['degraded', 'degraded', 'circuit_open']) {
@@ -111,7 +111,7 @@ test('three failures open one circuit, recover resets it and restart runs the ad
   assert.equal(runtime.state('fixture').consecutiveFailures, 3);
   await assert.rejects(invoke(), { code: 'PLUGIN_CIRCUIT_OPEN' });
   assert.equal(runtime.state('other').status, 'idle');
-  assert.equal(runtime.recover('fixture').consecutiveFailures, 0);
+  assert.equal((await runtime.recover('fixture')).consecutiveFailures, 0);
   await assert.rejects(invoke(), { code: 'PLUGIN_CALL_FAILED' });
   await runtime.restart('fixture');
   assert.equal(restarts, 1);
@@ -127,7 +127,7 @@ test('three failures open one circuit, recover resets it and restart runs the ad
   assert.equal(JSON.stringify(runtime.logs('fixture')).includes('private plugin error'), false);
 });
 
-test('real child exits and timeouts open the circuit while another plugin runs', async t => {
+test('real child exits and timeouts count as failures while another plugin runs', async t => {
   const { storage, root } = fixture(t);
   const script = path.join(root, 'worker.mjs');
   fs.writeFileSync(script, `
@@ -138,18 +138,18 @@ test('real child exits and timeouts open the circuit while another plugin runs',
   `);
   const runtime = new PluginRuntimeManager(storage, { timeoutMs: 1_200 });
   runtime.register(manifest, { doctor: goodDoctor }, true);
-  runtime.register({ ...manifest, id: 'other' }, { doctor: goodDoctor }, true);
+  runtime.register({ ...manifest, id: 'other', capabilities: [] }, { doctor: goodDoctor }, true);
   const runFixture = (id: string, mode: string) => runtime.execute(id, 'fixture', 'codex', ctx => runPluginProcess(script, [mode], ctx),
     { timeoutMs: mode === 'hang' ? 1_200 : 10_000 });
   await assert.rejects(runFixture('fixture', 'exit'), { code: 'PLUGIN_PROCESS_EXIT' });
-  assert.equal(runtime.state('fixture').status, 'circuit_open');
-  runtime.recover('fixture');
+  assert.equal(runtime.state('fixture').status, 'degraded');
+  await runtime.recover('fixture');
   const hanging = assert.rejects(runFixture('fixture', 'hang'), { code: 'PLUGIN_TIMEOUT' });
   assert.equal(runtime.state('fixture').status, 'running');
   assert.throws(() => runtime.clearCache('fixture'), { code: 'PLUGIN_BUSY' });
   await runFixture('other', 'ok');
   await hanging;
-  assert.equal(runtime.state('fixture').status, 'circuit_open');
+  assert.equal(runtime.state('fixture').status, 'degraded');
   assert.equal(fs.readFileSync(path.join(storage.cachePath('other'), 'output'), 'utf8'), 'sandbox');
   const deadline = Date.now() + 3_000;
   for (;;) {
@@ -242,4 +242,94 @@ test('CLI speaks the live daemon protocol and reports invalid requests as JSON',
     if (original === undefined) delete process.env.SHADOW_TOOLCHAIN_CACHE_DIR;
     else process.env.SHADOW_TOOLCHAIN_CACHE_DIR = original;
   }
+});
+
+test('invalid namespaces and duplicate registrations leave the accepted plugin available', t => {
+  const { storage } = fixture(t);
+  const runtime = new PluginRuntimeManager(storage);
+  runtime.register(manifest, { doctor: goodDoctor }, true);
+  for (const candidate of [
+    manifest,
+    { ...manifest, id: 'other' },
+    { ...manifest, id: 'other', capabilities: [{ kind: 'cli', name: 'fixture list' }] },
+    { ...manifest, id: 'other', capabilities: [], navSlot: { title: 'Other', route: 'other/../fixture' } },
+  ]) assert.throws(() => runtime.register(candidate, { doctor: goodDoctor }), { code: 'INVALID_PLUGIN_MANIFEST' });
+  assert.equal(runtime.state('fixture').status, 'idle');
+  assert.equal(runtime.has('other'), false);
+});
+
+test('one-sided conflicts block both directions; explicit switch requires all writers idle', async t => {
+  const { workspace, config } = fixture(t);
+  for (const [id, conflictsWith] of [['first', ['second']], ['second', []]] as const) {
+    const dir = path.join(config, 'plugins', id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({
+      ...manifest, id, capabilities: ['reader'], conflictsWith,
+      skills: [{ name: id + '_read', description: 'Read', instructions: 'Inspect the project.' }],
+    }));
+  }
+  const market = new PluginMarket(workspace, config);
+  const enable = (id: string, switchConflicts = false) => market.command({ command: 'plugin_enable', id, switchConflicts });
+  assert.ok((await enable('first')).ok);
+  const conflict = await enable('second');
+  assert.ok(!conflict.ok && conflict.code === 'PLUGIN_CONFLICT');
+  assert.deepEqual(conflict.conflicts, [{ target: 'second', enabled: 'first', reason: 'conflictsWith' }]);
+  let finish!: () => void;
+  const active = market.runtime.execute('first', 'task', 'test', () => new Promise<void>(resolve => { finish = resolve; }));
+  while (!finish) await delay(1);
+  const blocked = await enable('second', true);
+  assert.ok(!blocked.ok && blocked.code === 'PLUGIN_BUSY');
+  finish();
+  await active;
+  const switched = await market.command(parsePluginArgs(['enable', 'second', '--switch']).params);
+  assert.ok(switched.ok);
+  assert.equal(market.runtime.state('first').status, 'disabled');
+  assert.equal(market.runtime.state('second').status, 'idle');
+  assert.equal((await enable('first')).ok, false);
+});
+
+test('nested cache paths reject traversal and outside hard links', t => {
+  const { storage, project } = fixture(t);
+  for (const name of ['../other/file', '/tmp/file', 'C:\\absolute', 'nested/../../other', 'nested\\..\\other'])
+    assert.throws(() => storage.resolveCachePath('fixture', name), { code: 'PLUGIN_STORAGE_UNSAFE' });
+  assert.equal(storage.resolveCachePath('fixture', 'reports/status'), path.join(storage.cachePath('fixture'), 'reports/status'));
+  const outside = path.join(project, 'keep');
+  fs.writeFileSync(outside, 'keep');
+  fs.linkSync(outside, path.join(storage.cachePath('fixture'), 'link'));
+  assert.throws(() => storage.ensureCache('fixture'), { code: 'PLUGIN_STORAGE_UNSAFE' });
+});
+
+test('repeated status failures survive a daemon restart and recover reprobes the adapter', async t => {
+  const { storage, project } = fixture(t);
+  let probes = 0;
+  const make = () => {
+    const runtime = new PluginRuntimeManager(storage);
+    runtime.register(manifest, { doctor: async () => { probes++; return goodDoctor(); } }, true);
+    return runtime;
+  };
+  const first = make();
+  const file = path.join(storage.ensureCache('fixture'), 'outside');
+  fs.symlinkSync(project, file, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal((await first.statusAsync()).plugins[0].consecutiveFailures, 1);
+  if (process.platform === 'win32') fs.rmdirSync(file); else fs.unlinkSync(file);
+  assert.equal((await first.statusAsync()).plugins[0].consecutiveFailures, 0);
+  fs.symlinkSync(project, file, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const expected of ['degraded', 'degraded', 'circuit_open']) {
+    assert.equal((await first.statusAsync()).plugins[0].status, expected);
+  }
+  if (process.platform === 'win32') fs.rmdirSync(file); else fs.unlinkSync(file);
+  const next = make();
+  await assert.rejects(next.doctor('fixture'), { code: 'PLUGIN_CIRCUIT_OPEN' });
+  assert.equal((await next.recover('fixture')).status, 'idle');
+  assert.equal(probes, 1);
+  assert.equal(make().state('fixture').consecutiveFailures, 0);
+});
+
+test('a malformed duplicate descriptor cannot shadow a bundled plugin', async t => {
+  const { workspace, config } = fixture(t);
+  const folder = path.join(config, 'plugins', 'context7');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'plugin.json'), '{');
+  const market = new PluginMarket(workspace, config);
+  assert.ok((await market.command({ command: 'plugin_enable', id: 'context7' })).ok);
 });

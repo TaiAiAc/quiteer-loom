@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +11,7 @@ import { resolvePluginDir } from '../tools/sources-registry.js';
 import { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { currentHistoryCaller, projectContext, traceOperation } from '../../runtime/operation-history.mjs';
 import { PluginError } from '@shadow/protocol';
-import { configureDeepSeek, loadAiHarness, requireHarnessPlugin } from '../plugins/ai-harness-adapter.js';
+import { configureDeepSeek, harnessHost, loadAiHarness, requireHarnessPlugin } from '../plugins/ai-harness-adapter.js';
 import { parse as parseToml } from 'smol-toml';
 import { externalMcpServers } from './external-mcp.js';
 import { cliWorkspaces, runHistoryCli } from './history.js';
@@ -66,31 +65,12 @@ function parseArgs(argv: string[]): ParsedCliArgs {
   return { command: command as CliCommand, subArg, projectRoot, cacheDir, noLint, noTypecheck, disableFlag, externalMcp };
 }
 
-function writeWithBackup(filePath: string, content: string, expected?: string | null): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const temporary = filePath + '.loom-' + randomUUID();
-  try {
-    const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
-    fs.writeFileSync(temporary, content, { flag: 'wx', mode: mode === undefined ? 0o600 : mode & 0o777 });
-    if (expected !== undefined && expected !== (fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null)) {
-      throw new Error('配置刚被更新，请重试：' + filePath);
-    }
-    if (fs.existsSync(filePath)) {
-      const ts = Math.floor(Date.now() / 1000);
-      fs.copyFileSync(filePath, `${filePath}.bak.${ts}-${randomUUID()}`, fs.constants.COPYFILE_EXCL);
-    }
-    fs.renameSync(temporary, filePath);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
-}
-
 async function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag?: string, cacheDir?: string): Promise<void> {
   requireHarnessPlugin(projectRoot, cacheDir);
-  const { assertExternalConfig, editConfig } = await loadAiHarness();
-  const writeConfig = (...args: Parameters<typeof writeWithBackup>) => {
-    assertExternalConfig(projectRoot, args[0]);
-    writeWithBackup(...args);
+  const { editConfig, publishManual } = await loadAiHarness();
+  const plans: { file: string; before: string | null; after: string }[] = [];
+  const writeConfig = (file: string, after: string, before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null) => {
+    plans.push({ file, after, before });
   };
   const home = os.homedir();
   const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
@@ -241,14 +221,29 @@ async function runHeadlessSetup(projectRoot: string, target = 'all', disableFlag
       written.push(p1, p2);
     }
   }
+  await publishManual(await harnessHost(), projectRoot, plans);
   console.log(`[shadow-daemon setup] Configured ${effectiveAgents.join(', ')} for ${projectRoot}:`);
   for (const f of written) console.log(`  ✓ ${f}`);
 }
 
 async function main(): Promise<void> {
   if (process.argv[2] === 'plugin') {
+    const [id, group] = process.argv.slice(3);
+    if ((id === 'quiteer-plugin-feishu-tables' && ['feishu', 'feishu-tasks'].includes(group)) ||
+        (id === 'ai-harness' && ['harness', 'setup'].includes(group))) {
+      process.argv.splice(2, 2);
+      return main();
+    }
     const { pluginCli } = await import('./plugin-cli.js');
     process.exitCode = await pluginCli(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === 'harness-publish') {
+    const project = fs.realpathSync(process.argv[3]);
+    requireHarnessPlugin(project);
+    const plans = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const result = await (await loadAiHarness()).publishManual(await harnessHost(), project, plans);
+    console.log(JSON.stringify(result));
     return;
   }
   if (process.argv[2] === 'external-mcp') {

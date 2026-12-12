@@ -20,7 +20,7 @@ async function run() {
       : { ok: true, checks }));
     return failed ? 1 : 0;
   }
-  if (!['scan', 'mcp', 'bridge'].includes(action) ||
+  if (!['scan', 'mcp', 'governed-mcp', 'bridge'].includes(action) ||
     (args.length && (args.length !== 2 || args[0] !== '--project' || !args[1]))) {
     throw Object.assign(new Error('Usage: cli.mjs doctor | scan|mcp|bridge [--project directory]'), {
       code: 'INVALID_PLUGIN_REQUEST',
@@ -31,11 +31,11 @@ async function run() {
     console.log(JSON.stringify({ ok: true, result: scanDependencies(projectRoot) }));
     return 0;
   }
-  if (action === 'mcp') {
+  if (action === 'mcp' || action === 'governed-mcp') {
     const { McpServer } = requireToolchain('@modelcontextprotocol/sdk/server/mcp.js');
     const { StdioServerTransport } = requireToolchain('@modelcontextprotocol/sdk/server/stdio.js');
     const server = new McpServer({ name: 'context7-dependencies', version: '0.4.0' });
-    server.registerTool('context7_scan_dependencies', { description: 'Read declared dependency names and version ranges in the selected project.' },
+    server.registerTool(action === 'mcp' ? 'context7_scan_dependencies' : 'scan_dependencies', { description: 'Read declared dependency names and version ranges in the selected project.' },
       () => {
         try {
           const result = scanDependencies(projectRoot);
@@ -44,6 +44,25 @@ async function run() {
           return { isError: true, content: [{ type: 'text', text: JSON.stringify(failure(error)) }] };
         }
       });
+    if (action === 'governed-mcp') {
+      const { Client } = requireToolchain('@modelcontextprotocol/sdk/client/index.js');
+      const { StdioClientTransport } = requireToolchain('@modelcontextprotocol/sdk/client/stdio.js');
+      const { z } = requireToolchain('zod');
+      for (const [name, inputSchema] of [
+        ['resolve_library_id', { query: z.string(), libraryName: z.string() }],
+        ['query_docs', { query: z.string(), libraryId: z.string() }],
+      ]) {
+        server.registerTool(name, { inputSchema }, async (input, extra) => {
+          const client = new Client({ name: 'loom-context7', version: '1' });
+          const transport = new StdioClientTransport({ command: process.execPath,
+            args: [process.argv[1], 'bridge', '--project', projectRoot], stderr: 'ignore' });
+          try {
+            await client.connect(transport, { signal: extra.signal });
+            return await client.callTool({ name: name.replaceAll('_', '-'), arguments: input }, undefined, { signal: extra.signal });
+          } finally { await transport.close(); }
+        });
+      }
+    }
     await server.connect(new StdioServerTransport());
     return 0;
   }

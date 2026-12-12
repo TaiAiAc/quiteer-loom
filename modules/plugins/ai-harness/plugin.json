@@ -18,12 +18,12 @@
     }
   ],
   "capabilities": [
-    { "kind": "cli", "name": "loom harness status" },
-    { "kind": "cli", "name": "loom harness on" },
-    { "kind": "cli", "name": "loom harness off" },
-    { "kind": "cli", "name": "loom harness sync" },
-    { "kind": "cli", "name": "loom setup deepseek" },
-    { "kind": "mcp", "name": "Loom managed MCP" },
+    { "kind": "cli", "name": "ai-harness harness status" },
+    { "kind": "cli", "name": "ai-harness harness on" },
+    { "kind": "cli", "name": "ai-harness harness off" },
+    { "kind": "cli", "name": "ai-harness harness sync" },
+    { "kind": "cli", "name": "ai-harness setup deepseek" },
+    "managed-mcp",
     { "kind": "hook", "name": "Loom managed hooks" }
   ]
 }

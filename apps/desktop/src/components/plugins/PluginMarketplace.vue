@@ -51,6 +51,18 @@ async function runAndNotify(operation: MarketplaceOperation, message: string) {
 }
 
 function setEnabled(id: string, enabled: boolean) {
+  const target = plugins.value.find(plugin => plugin.id === id);
+  const blockers = plugins.value.filter(plugin => plugin.enabled &&
+    (target?.conflictsWith?.includes(plugin.id) || plugin.conflictsWith?.includes(id)));
+  if (enabled && blockers.length) {
+    emit('confirm', {
+      title: '切换互斥插件？',
+      message: '启用 ' + id + ' 将停用 ' + blockers.map(plugin => plugin.id).join('、'),
+      confirmLabel: '确认切换', danger: true,
+      onConfirm: async () => { await runAndNotify({ action: 'set-enabled', pluginId: id, enabled, switchConflicts: true }, '插件已切换'); },
+    });
+    return;
+  }
   return runAndNotify({ action: 'set-enabled', pluginId: id, enabled }, enabled ? '插件已启用' : '插件已停用');
 }
 
@@ -66,7 +78,7 @@ async function openDetails(id: string, initialView: 'doctor' | 'config') {
   details.value = undefined;
   detailsTarget.value = target;
   await loadDetails(target);
-  if (detailsTarget.value === target) await run({ action: 'doctor', pluginId: id });
+  if (detailsTarget.value === target && detailsPlugin.value?.status !== 'circuit-open') await run({ action: 'doctor', pluginId: id });
 }
 
 function closeDetails() {
@@ -160,6 +172,12 @@ watch(() => result.value?.source, (source, previous) => {
       </div>
     </header>
 
+    <div v-for="plugin in plugins.filter(p => !detailsPlugin && !runtime && p.status === 'circuit-open')" :key="plugin.id" role="alert">
+      <strong>{{ plugin.name }} · 已熔断</strong>
+      <SButton size="sm" :disabled="busy" @click="openLogs(plugin.id)">查看日志</SButton>
+      <SButton size="sm" :disabled="busy" @click="runAndNotify({ action: 'recover', pluginId: plugin.id }, '插件已重新探测')">一键恢复</SButton>
+      <SButton size="sm" :disabled="busy" @click="setEnabled(plugin.id, false)">禁用</SButton>
+    </div>
     <SAlert v-if="error && !detailsPlugin" title="插件中心操作失败" color="destructive" :description="error" role="alert" />
     <p v-if="busy && !result" role="status">正在读取插件目录…</p>
     <SEmpty v-else-if="needsProject" description="请先选择工作区，再管理插件。" />
@@ -184,7 +202,7 @@ watch(() => result.value?.source, (source, previous) => {
         @action="(pluginId, action) => runAndNotify({ action, pluginId }, action === 'recover' ? '插件熔断已解除' : '插件已重启')" />
     </template>
 
-    <PluginDetailPage v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :sentry="marketplace.sentry" :plugin="detailsPlugin" :details="details"
+    <PluginDetailPage @logs="id => openLogs(id)" @recover="pluginId => runAndNotify({ action: 'recover', pluginId }, '插件已重新探测')" v-if="detailsPlugin && detailsTarget" :key="detailsPlugin.id" :sentry="marketplace.sentry" :plugin="detailsPlugin" :details="details"
       :busy="busy" :error="error" @close="closeDetails"
       @toggle="enabled => setEnabled(detailsPlugin!.id, enabled)"
       @doctor="runAndNotify({ action: 'doctor', pluginId: detailsPlugin.id }, '环境体检完成')"

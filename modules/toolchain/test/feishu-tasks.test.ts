@@ -261,9 +261,9 @@ test('CLI and MCP both surface structured permissions failures over IPC', async 
   t.after(async () => { await client.close(); await server.close(); });
   const names = (await client.listTools()).tools.map(tool => tool.name);
   for (const name of ['list_feishu_tasks', 'get_feishu_task', 'claim_feishu_task', 'report_feishu_task']) {
-    assert.ok(names.includes(name));
+    assert.ok(names.includes('quiteer-plugin-feishu-tables_' + name));
   }
-  const failure = await client.callTool({ name: 'list_feishu_tasks', arguments: { status: 'open' } });
+  const failure = await client.callTool({ name: 'quiteer-plugin-feishu-tables_list_feishu_tasks', arguments: { status: 'open' } });
   assert.equal(failure.isError, true);
   assert.deepEqual(JSON.parse((failure.content as { text: string }[])[0].text) as FeishuTaskResult, denied);
   await assert.rejects(exec(process.execPath, ['--import', 'tsx', 'src/cli/daemon-cli.ts',

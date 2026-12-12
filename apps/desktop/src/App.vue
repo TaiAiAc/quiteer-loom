@@ -1195,14 +1195,24 @@ const navigationGroups = [
   settingsPages,
 ];
 const secondaryNavigation = computed(() => navigationGroups.find(group => group.some(item => item.id === activeTab.value)));
+const pluginNavigation = computed(() => [
+  ...visibleSourcePages.value.filter(page => marketplace.workspaceTabs.value.some(id => id === page.id)).map(page => ({
+    id: page.id, label: page.id === 'sources-feishu' ? '飞书表格' : '蓝湖原型',
+  })),
+  ...marketplace.plugins.value.flatMap(plugin => plugin.enabled && plugin.navSlot
+    ? [{ id: 'plugin/' + plugin.navSlot.route, label: plugin.navSlot.title }] : []),
+]);
+const activeSlot = computed(() => marketplace.plugins.value.find(plugin => plugin.enabled &&
+  plugin.navSlot && activeTab.value === 'plugin/' + plugin.navSlot.route));
+watch(activeSlot, plugin => {
+  if (activeTab.value.startsWith('plugin/') && !plugin) switchTab('plugins-hub');
+});
 const navigation = computed(() => [
   { id: 'overview', label: '概览' },
   ...(frontendDiagnosticsEnabled.value ? [{ id: 'toolchain', label: '项目诊断' }] : []),
   { id: 'plugins-hub', label: '插件' },
   { id: 'runtime', label: '运行态' },
-  ...visibleSourcePages.value.filter(page => marketplace.workspaceTabs.value.some(id => id === page.id)).map(page => ({
-    id: page.id, label: page.id === 'sources-feishu' ? '飞书表格' : '蓝湖原型',
-  })),
+  ...pluginNavigation.value.slice(0, 4),
   ...(aiHarnessEnabled.value ? [{ id: 'setup', label: 'AI 接入' }] : []),
   { id: 'settings', label: '设置' },
 ]);
@@ -1260,7 +1270,7 @@ async function executePaletteCommand(id: string) {
 }
 
 function switchTab(id: string): void {
-  if (id !== 'overview' && !Object.hasOwn(pageDetails, id)) return;
+  if (id !== 'overview' && !Object.hasOwn(pageDetails, id) && !pluginNavigation.value.some(page => page.id === id)) return;
   if (id === 'setup' && !aiHarnessEnabled.value) id = 'plugins-hub';
   if (id === 'toolchain' && !frontendDiagnosticsEnabled.value) id = 'overview';
   if (marketplacePages.has(id) && marketplace.result.value && !visibleSourcePages.value.some(page => page.id === id)) {
@@ -1490,6 +1500,11 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
   <SConfigProvider :key="themeRevision" persist-theme :toast="{ position: 'bottom-right' }">
   <DesktopShell :tabs="navigation" :active="activeNav" :destinations="destinations" :version="desktopVersion"
     :shortcuts-enabled="shortcutsEnabled" :commands="paletteCommands" @navigate="switchTab" @execute="executePaletteCommand">
+    <template #overflow>
+      <SSelect v-if="pluginNavigation.length > 4" :items="pluginNavigation.slice(4).map(item => ({ value: item.id, label: item.label }))"
+        :model-value="pluginNavigation.slice(4).some(item => item.id === activeTab) ? activeTab : undefined"
+        size="sm" placeholder="更多" :trigger-props="{ 'aria-label': '更多插件页签' }" @update:model-value="id => id && switchTab(String(id))" />
+    </template>
     <template #workspace>
       <SSelect v-if="workspaces.length" :key="activeWorkspace?.name" :model-value="activeWorkspace?.path ?? ''"
         :items="workspaceSelectItems" size="sm" placeholder="选择工作区" :trigger-props="{ 'aria-label': '选择工作区' }"
@@ -1735,6 +1750,11 @@ const portColumns: TableColumn<(typeof filteredPorts.value)[number]>[] = [
         <FeishuTasksCard v-if="sourcePage.id === 'sources-feishu' && feishuView === 'tasks'" :session="feishuSession" />
       </SourceLibraryPage>
 
+      <section v-else-if="activeSlot" class="page-content">
+        <DesktopPageHeader :title="activeSlot.navSlot!.title" :description="activeSlot.description" />
+        <STag>{{ activeSlot.status }}</STag>
+        <SButton size="sm" @click="switchTab('plugins-hub')">管理插件</SButton>
+      </section>
       <PluginMarketplace v-else-if="['plugins-hub', 'runtime'].includes(activeTab)" :key="projectRoot + ':' + activeTab" :marketplace="marketplace" :runtime="activeTab === 'runtime'"
         @workspace="switchTab" @confirm="requestConfirm" @notify="showToast"
         @copy="(value, label) => copyText('marketplace', value, label)" />

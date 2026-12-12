@@ -117,7 +117,7 @@ test('one MCP session follows project enable and disable changes', async t => {
     command: process.execPath, args: ['--import','tsx',fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url)),'--project',project],
     env: { HOME: root, USERPROFILE: root, SHADOW_TOOLCHAIN_CACHE_DIR: path.join(root,'cache') },
   }));
-  const names = async () => (await client.listTools()).tools.filter(tool => tool.name.startsWith('sentry_'));
+  const names = async () => (await client.listTools()).tools.filter(tool => tool.name.startsWith('sentry-observability_'));
   assert.equal((await names()).length, 0);
   for (const enabled of [true,false]) {
     assert.ok((await market.command({ command: enabled ? 'plugin_enable' : 'plugin_disable', id: 'sentry-observability' })).ok);

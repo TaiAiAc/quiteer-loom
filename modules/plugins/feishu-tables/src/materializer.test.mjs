@@ -52,7 +52,7 @@ test('collectAttachmentsWithCache skips already-cached fileTokens and downloads 
       attachments: firstAttachments,
     });
     assert.equal(rev1.pullRev, 1);
-    assert.match(rev1.versionDir.split(path.sep).join('/'), /\/plugins\/feishu-tables\/tasks\/FEISHU-TEST\/r1$/);
+    assert.match(rev1.versionDir.split(path.sep).join('/'), /\/plugins\/quiteer-plugin-feishu-tables\/tasks\/FEISHU-TEST\/r1$/);
     assert.ok(resolveCachedPoolAsset(projectRoot, 'tok_cached', cacheBaseDir));
 
     let active = 0;

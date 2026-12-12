@@ -866,6 +866,14 @@ fn run_source_prompt(opts: &CliOptions) -> ExitCode {
 
 fn main() -> ExitCode {
     if env::args().nth(1).as_deref() == Some("plugin") {
+        if env::args().skip(2).take(3).eq(["lanhu-design", "sources", "catalog"].map(String::from)) {
+            let result = env::current_exe().and_then(|exe| std::process::Command::new(exe)
+                .args(env::args().skip(3)).status());
+            return match result {
+                Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
+                Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+            };
+        }
         let args: Vec<String> = env::args().skip(2).collect();
         return match admin_ops::run_plugin(&args) {
             Ok(status) => ExitCode::from(status),

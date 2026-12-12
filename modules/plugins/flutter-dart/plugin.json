@@ -40,22 +40,23 @@
       "default": true
     }
   ],
+  "mcpServer": { "command": "dart", "args": ["mcp-server", "--disable", "hot_reload"] },
   "capabilities": [
     {
       "kind": "cli",
-      "name": "devices"
+      "name": "flutter-dart devices"
     },
     {
       "kind": "cli",
-      "name": "session-status"
+      "name": "flutter-dart session-status"
     },
     {
       "kind": "cli",
-      "name": "runtime-errors"
+      "name": "flutter-dart runtime-errors"
     },
     {
       "kind": "cli",
-      "name": "mcp-snippet"
+      "name": "flutter-dart mcp-snippet"
     }
   ]
 }

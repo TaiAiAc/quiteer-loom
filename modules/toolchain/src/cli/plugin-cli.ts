@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PluginError } from '@shadow/protocol';
 import type { PluginCommandName, PluginCommandResult } from '@shadow/protocol';
@@ -20,7 +21,24 @@ const aliases = new Map<string, PluginCommandName>([
 
 export function parsePluginArgs(argv: string[]) {
   const args = [...argv];
-  const action = args.shift();
+  let action = args.shift();
+  if (action && ['graphify', 'context7', 'flutter-dart', 'web-electron-verify'].includes(action)) {
+    const project = args.indexOf('--project');
+    const projectRoot = project < 0 ? process.cwd() : args.splice(project, 2)[1];
+    if (!projectRoot || projectRoot.startsWith('--') || args.includes('--project')) {
+      throw new PluginError('INVALID_PLUGIN_REQUEST', 'Invalid --project.');
+    }
+    return { projectRoot, fromStdin: false, params: { command: 'plugin_cli' as const, id: action,
+      args: args.filter(arg => arg !== '--json'), value: undefined as string | undefined } };
+  }
+  if (action === 'sentry-observability') {
+    const task = args.shift();
+    action = task && ['list_issues', 'get_crash_packet', 'release_regressions'].includes(task) ? 'sentry_' + task : undefined;
+  }
+  if (action === 'dbhub' && args[0] === 'schema') {
+    action = args.shift();
+    args.unshift('dbhub');
+  }
   const command = aliases.get(action === 'config' || action === 'cache' ? action + ' ' + args.shift() : action ?? '');
   const invalid = () => new PluginError('INVALID_PLUGIN_REQUEST',
     'Usage: loom plugin sentry_list_issues|sentry_get_crash_packet|sentry_release_regressions [filters] --json, or loom plugin list|schema|doctor|enable|disable|config get|config set|cache clear|status|logs|restart|recover [id] [--project dir] --json');
@@ -42,12 +60,13 @@ export function parsePluginArgs(argv: string[]) {
     allowed.add('--object-type');
     allowed.add('--pattern');
   }
+  if (command === 'plugin_enable') allowed.add('--switch');
   if (command === 'plugin_logs') allowed.add('--tail');
   while (args.length) {
     const flag = args.shift()!;
     if (!allowed.has(flag) || flags.has(flag)) throw invalid();
-    const value = (flag === '--json' || flag === '--stdin') ? '' : args.shift();
-    if (value === undefined || (flag !== '--value' && flag !== '--json' && flag !== '--stdin' && (!value || value.startsWith('--')))) throw invalid();
+    const value = ['--json', '--stdin', '--switch'].includes(flag) ? '' : args.shift();
+    if (value === undefined || (flag !== '--value' && flag !== '--json' && flag !== '--stdin' && flag !== '--switch' && (!value || value.startsWith('--')))) throw invalid();
     flags.set(flag, value);
   }
   const key = flags.get('--key');
@@ -61,7 +80,7 @@ export function parsePluginArgs(argv: string[]) {
   return {
     projectRoot: flags.get('--project') ?? process.cwd(),
     fromStdin,
-    params: { command, id, ...(command === 'plugin_sentry' && { action, input: Object.fromEntries(
+    params: { command, id, ...(flags.has('--switch') && { switchConflicts: true }), ...(command === 'plugin_sentry' && { action, input: Object.fromEntries(
       sentryFlags.filter(flag => flags.has('--' + flag)).map(flag => [flag === 'issue-id' ? 'issueId' : flag, flags.get('--' + flag)])) }), key, value, textValue: value !== undefined, tail: tail === undefined ? undefined : Number(tail),
       objectType: flags.get('--object-type'), pattern: flags.get('--pattern') },
   };
@@ -70,7 +89,7 @@ export function parsePluginArgs(argv: string[]) {
 export async function connectPluginDaemon(workspace: ShadowWorkspace): Promise<IpcClient> {
   const client = new IpcClient(workspace.paths.socketPath, { timeoutMs: 1_000 });
   if (await client.isDaemonRunning()) return client;
-  const child = spawn(process.execPath, [process.argv[1], 'start', '--project', workspace.paths.projectRoot], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../../dist/cli/daemon-cli.js', import.meta.url)), 'start', '--project', workspace.paths.projectRoot], {
     detached: true, stdio: 'ignore', windowsHide: true,
   });
   let failed = false;

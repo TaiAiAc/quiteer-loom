@@ -190,17 +190,6 @@ pub fn ensure_daemon_with_cache(project_root: &str, cache: Option<&str>) -> bool
     false
 }
 
-fn write_with_bak(path: &Path, content: &str) -> Result<Option<String>, String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed {}: {}", parent.display(), e))?;
-    }
-    let bak_path = shadow_core::backup::backup_existing(path)
-        .map_err(|e| format!("backup failed {}: {}", path.display(), e))?
-        .map(|bak| bak.to_string_lossy().into_owned());
-    fs::write(path, content).map_err(|e| format!("write failed {}: {}", path.display(), e))?;
-    Ok(bak_path)
-}
-
 const GOLDEN_RULES_MD: &str = "# Quiteer Loom 全局协作协议
 - 查询项目链接：每次相关提问或追问都调用 pull_source 或 shadow-check pull，引用当次结果。拉取失败时说明原因，历史包仅供人工查档。
 - 查栈：开局优先跑 `shadow-check context`（或 `get_project_context`），读目录用 `shadow-check map --focus <dir>`，读文件骨架用 `shadow-check skim <file>`。
@@ -366,7 +355,8 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
         }
     }
 
-    let mut plans = plan_rule_files(project_root, &rule_files)?;
+    let rules = plan_rule_files(project_root, &rule_files)?;
+    let mut plans = Vec::new();
     let mut dsh_launch = None;
     for agent in &agents {
         match *agent {
@@ -406,15 +396,10 @@ pub fn run_setup(project_root: &str, args: &[String], json_output: bool, cache_d
             "antigravity" => {
                 let mcp_p = home.join(".gemini/config/mcp_config.json");
                 let hooks_p = home.join(".gemini/config/hooks.json");
-                write_with_bak(
-                    &hooks_p,
-                    &build_hooks_json(
-                        "antigravity",
-                        "Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file",
-                        "Bash|run_command|Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file",
-                    ),
-                )?;
-                write_with_bak(&mcp_p, &build_mcp_json("antigravity"))?;
+                plans.push(crate::config_merge::plan(&hooks_p, |_| Ok(build_hooks_json("antigravity",
+                    "Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file",
+                    "Bash|run_command|Edit|Write|MultiEdit|edit_file|write_file|replace_file_content|write_to_file")))?);
+                plans.push(crate::config_merge::plan(&mcp_p, |_| Ok(build_mcp_json("antigravity")))?);
                 written_files.push(mcp_p.to_string_lossy().to_string());
                 written_files.push(hooks_p.to_string_lossy().to_string());
             }
@@ -447,8 +432,8 @@ args = [{}"--project", {}, "--agent", "codex"{}]
             "cursor" => {
                 let mcp_p = home.join(".cursor/mcp.json");
                 let hooks_p = home.join(".cursor/hooks.json");
-                write_with_bak(&mcp_p, &build_mcp_json("cursor"))?;
-                write_with_bak(&hooks_p, &build_hooks_json("cursor", "Edit|Write|MultiEdit", "Bash|Edit|Write|MultiEdit"))?;
+                plans.push(crate::config_merge::plan(&mcp_p, |_| Ok(build_mcp_json("cursor")))?);
+                plans.push(crate::config_merge::plan(&hooks_p, |_| Ok(build_hooks_json("cursor", "Edit|Write|MultiEdit", "Bash|Edit|Write|MultiEdit")))?);
                 written_files.push(mcp_p.to_string_lossy().to_string());
                 written_files.push(hooks_p.to_string_lossy().to_string());
             }
@@ -456,7 +441,17 @@ args = [{}"--project", {}, "--agent", "codex"{}]
         }
     }
 
-    crate::config_merge::publish(&plans)?;
+    if !plans.is_empty() {
+        let payload: Vec<_> = plans.iter().map(|plan| serde_json::json!({
+            "file": plan.file, "before": plan.before, "after": plan.after,
+        })).collect();
+        let mut child = toolchain_command("harness-publish")?.arg(project_root).stdin(Stdio::piped())
+            .stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        serde_json::to_writer(child.stdin.take().ok_or("missing stdin")?, &payload).map_err(|e| e.to_string())?;
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).into_owned()); }
+    }
+    crate::config_merge::publish(&rules)?;
 
     if json_output {
         let arr: Vec<String> = written_files.iter().map(|s| escape_json_string(s)).collect();
@@ -810,6 +805,11 @@ mod tests {
         let script = root.join("resources/toolchain/dist/mcp/server.js");
         fs::create_dir_all(script.parent().unwrap()).unwrap();
         fs::write(&script, "// bundled fixture").unwrap();
+        let cli = root.join("resources/toolchain/dist/cli/daemon-cli.js");
+        fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/toolchain/dist/cli/daemon-cli.js");
+        fs::write(&cli, format!("import(require('node:url').pathToFileURL({}).href);",
+            escape_json_string(&built.to_string_lossy()))).unwrap();
         let (cmd, args) = resolve_mcp_command().unwrap();
         assert_eq!(Path::new(&cmd).file_stem().unwrap(), "node");
         assert_eq!(args.len(), 1);

@@ -145,3 +145,24 @@ test('non-frontend repositories are not recommended and do not start diagnostic 
     await daemon.stop();
   }
 });
+
+test('failed foreground lint trips the diagnostics circuit while the daemon stays available', async t => {
+  const { project, cache } = fixture(t);
+  fs.writeFileSync(path.join(project, 'entry.ts'), 'export const x = 1;');
+  const daemon = new ShadowToolchainDaemon({
+    projectRoot: project, cacheBaseDir: cache, oxlintBinary: path.join(project, 'missing-oxlint'),
+    enableTypecheck: false, enableWatcher: false,
+  });
+  await daemon.start();
+  try {
+    const ipc = new IpcClient(daemon.workspace.paths.socketPath);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      assert.ok((await ipc.triggerLint({ files: ['entry.ts'] })).lintFailure);
+    }
+    const status = await ipc.call<{ result: PluginStatusResult }>('plugin_command', { command: 'plugin_status' });
+    assert.equal(status.result.plugins.find(plugin => plugin.id === 'frontend-diagnostics')?.status, 'circuit_open');
+    assert.match((await ipc.health()).engines.lint.detail ?? '', /circuit is open/i);
+  } finally {
+    await daemon.stop();
+  }
+});

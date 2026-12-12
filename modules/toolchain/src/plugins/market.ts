@@ -6,7 +6,7 @@ import {
   isPluginId, parseLoomPluginManifest, PluginDoctorError, PluginError, PluginRuntimeManager,
 } from '@shadow/protocol';
 import type { PluginCommandName, PluginCommandResult, PluginDoctorCheck, PluginRuntimeAdapter, PluginRuntimeContext } from '@shadow/protocol';
-import { feishuCacheName } from '../../runtime/task-archive-paths.mjs';
+import { migrateFeishuCache } from '../../runtime/task-archive-paths.mjs';
 import type { ShadowWorkspace } from '../workspace/shadow-workspace.js';
 import { doctorFeishu, FEISHU_MANIFEST, FEISHU_PLUGIN_ID, runFeishuCommand } from './feishu-adapter.js';
 import { runPluginProcess } from './process.js';
@@ -110,7 +110,7 @@ function marketStorage(workspace: ShadowWorkspace, configRoot: string): LocalPlu
     path.join(workspace.paths.rootDir, 'plugins'),
     path.join(configRoot, 'plugin-settings', workspace.paths.projectHash),
     new Map([[DBHUB_ID, path.join(configRoot, 'secrets', workspace.paths.projectHash)]]),
-    new Map([[FEISHU_PLUGIN_ID, feishuCacheName]]),
+
   );
 }
 
@@ -122,15 +122,23 @@ export function openFeishuWorkspaceConfig(workspace: ShadowWorkspace) {
 export class PluginMarket {
   readonly runtime: PluginRuntimeManager;
   private readonly storage: LocalPluginStorage;
-  private readonly invalid = new Set<string>();
+  private readonly invalid = new Map<string, string>();
+  private reject(id: string, error: unknown) {
+    const reason = error instanceof Error ? error.message : 'Invalid manifest';
+    this.invalid.set(id, reason);
+    console.error('Rejected plugin %s: %s', id, reason);
+  }
+  private readonly cli = new Map<string, { entry: string; commands: string[] }>();
+  private readonly servers = new Map<string, { command: string; args: string[] }>();
   private readonly descriptorsOnly = new Set<string>();
 
-  constructor(private readonly workspace: ShadowWorkspace, configRoot = path.join(os.homedir(), '.config', 'quiteer-loom'),
+  constructor(private readonly workspace: ShadowWorkspace, private readonly configRoot = path.join(os.homedir(), '.config', 'quiteer-loom'),
     frontend?: { forceDefault?: boolean; doctor: () => PluginDoctorCheck[] }) {
     this.storage = marketStorage(workspace, configRoot);
-    this.runtime = new PluginRuntimeManager(this.storage, { timeoutMs: 300_000 });
+    this.runtime = new PluginRuntimeManager(this.storage);
 
     try {
+      migrateFeishuCache(workspace.paths.rootDir);
       const legacy = readManifest(fileURLToPath(FEISHU_MANIFEST)) as Record<string, unknown>;
       const { id, name, version, description } = legacy;
       const manifest = parseLoomPluginManifest({
@@ -138,8 +146,8 @@ export class PluginMarket {
       });
       if (manifest.id !== FEISHU_PLUGIN_ID) throw new Error('Built-in plugin ID mismatch.');
       this.runtime.register(manifest, feishuAdapter, true);
-    } catch {
-      this.invalid.add(FEISHU_PLUGIN_ID);
+    } catch (error) {
+      this.reject(FEISHU_PLUGIN_ID, error);
     }
 
     try {
@@ -151,8 +159,11 @@ export class PluginMarket {
           env: { CONTEXT7_API_KEY: String(ctx.config.CONTEXT7_API_KEY || process.env.CONTEXT7_API_KEY || '') },
         })),
       });
-    } catch {
-      this.invalid.add('context7');
+      if (manifest.mcpServer) this.servers.set(manifest.id, {
+        command: process.execPath, args: [entry, ...manifest.mcpServer.args, '--project', workspace.paths.projectRoot],
+      });
+    } catch (error) {
+      this.reject('context7', error);
     }
 
     try {
@@ -163,8 +174,8 @@ export class PluginMarket {
       this.runtime.register(manifest, {
         doctor: async ctx => (await loadPluginModule<typeof import('../../../plugins/dbhub/src/bridge.mjs')>(DBHUB_BRIDGE)).doctor(ctx),
       });
-    } catch {
-      this.invalid.add(DBHUB_ID);
+    } catch (error) {
+      this.reject(DBHUB_ID, error);
     }
 
     try {
@@ -172,7 +183,7 @@ export class PluginMarket {
       if (manifest.id !== SENTRY_ID || !manifest.configSchema?.some(field => field.key === 'authToken' && field.secret))
         throw new Error('Invalid Sentry manifest');
       this.runtime.register(manifest, { doctor: async ctx => (await loadSentry()).doctor(ctx) });
-    } catch { this.invalid.add(SENTRY_ID); }
+    } catch (error) { this.reject(SENTRY_ID, error); }
 
     const flutterManifest = new URL('../../../plugins/flutter-dart/plugin.json', import.meta.url);
     try {
@@ -184,8 +195,9 @@ export class PluginMarket {
           input: JSON.stringify({ projectRoot: workspace.paths.projectRoot, config: ctx.config }),
         })),
       });
-    } catch {
-      this.invalid.add('flutter-dart');
+      if (manifest.mcpServer) this.servers.set(manifest.id, manifest.mcpServer);
+    } catch (error) {
+      this.reject('flutter-dart', error);
     }
 
     try {
@@ -196,8 +208,20 @@ export class PluginMarket {
           listConfiguredSources(workspace).filter(source => source.kind === 'lanhu').map(source => source.url),
           address => hasLanhuSession(workspace, address), lanhuCooldown),
       }, true);
-    } catch {
-      this.invalid.add(LANHU_PLUGIN_ID);
+    } catch (error) {
+      this.reject(LANHU_PLUGIN_ID, error);
+    }
+
+    try {
+      const file = new URL('../../../plugins/graphify/plugin.json', import.meta.url);
+      const manifest = parseLoomPluginManifest(readManifest(fileURLToPath(file)));
+      if (manifest.id !== 'graphify') throw new Error('Built-in plugin ID mismatch.');
+      this.runtime.register(manifest, {
+        doctor: async ctx => JSON.parse(await runPluginProcess(fileURLToPath(new URL('./src/cli.mjs', file)),
+          ['doctor', '--checks', '--project', workspace.paths.projectRoot], ctx)),
+      });
+    } catch (error) {
+      this.reject('graphify', error);
     }
 
     const verifyManifest = new URL('../../../plugins/web-electron-verify/plugin.json', import.meta.url);
@@ -213,8 +237,8 @@ export class PluginMarket {
           return doctor(ctx.config, { cwd: ctx.cachePath, signal: ctx.signal });
         },
       });
-    } catch {
-      this.invalid.add('web-electron-verify');
+    } catch (error) {
+      this.reject('web-electron-verify', error);
     }
 
     try {
@@ -223,8 +247,8 @@ export class PluginMarket {
       this.runtime.register(manifest, {
         doctor: async () => (await loadAiHarness()).doctor(workspace.paths.projectRoot, this.storage.read(AI_HARNESS_ID, true).enabled),
       }, true);
-    } catch {
-      this.invalid.add(AI_HARNESS_ID);
+    } catch (error) {
+      this.reject(AI_HARNESS_ID, error);
     }
 
     try {
@@ -236,42 +260,89 @@ export class PluginMarket {
           return frontend?.doctor() ?? [{ key: 'runtime', label: 'Frontend diagnostics', status: 'warn', detail: 'No diagnostic session is running.' }];
         },
       }, frontend?.forceDefault || hasFrontendConfig(workspace.paths.projectRoot));
-    } catch {
-      this.invalid.add(FRONTEND_DIAGNOSTICS_ID);
+    } catch (error) {
+      this.reject(FRONTEND_DIAGNOSTICS_ID, error);
     }
 
+    for (const { manifest } of this.runtime.list(new Set())) {
+      if (['graphify', 'context7', 'flutter-dart', 'web-electron-verify'].includes(manifest.id)) {
+        this.cli.set(manifest.id, {
+          entry: fileURLToPath(new URL('../../../plugins/' + manifest.id + '/src/cli.mjs', import.meta.url)),
+          commands: (manifest.capabilities ?? []).flatMap(cap => typeof cap !== 'string' && cap.kind === 'cli'
+            ? [cap.name.slice(manifest.id.length + 1)] : []),
+        });
+      }
+    }
     const catalog = path.join(configRoot, 'plugins');
     if (!fs.lstatSync(catalog, { throwIfNoEntry: false })?.isDirectory()) return;
-    for (const folder of fs.readdirSync(catalog, { withFileTypes: true })) {
+    for (const folder of fs.readdirSync(catalog, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const id = folder.name;
-      if (!folder.isDirectory() || !isPluginId(id) || [AI_HARNESS_ID, FRONTEND_DIAGNOSTICS_ID, SENTRY_ID, FEISHU_PLUGIN_ID,
-        DBHUB_ID, 'context7', 'graphify', 'flutter-dart', LANHU_PLUGIN_ID, 'web-electron-verify'].includes(id)) continue;
+      if (!folder.isDirectory()) continue;
+      if (!isPluginId(id)) { this.reject(id, new Error('Invalid plugin directory ID.')); continue; }
       const file = path.join(catalog, id, 'plugin.json');
       if (!fs.existsSync(file)) continue;
+      if (this.runtime.has(id) || this.invalid.has(id)) {
+        console.error('Rejected plugin %s: bundled ID already registered.', id);
+        continue;
+      }
       try {
         const raw = readManifest(file);
         // Legacy source manifests keep their existing discovery path.
         if (!raw || typeof raw !== 'object' || !Object.hasOwn(raw, 'manifestVersion')) continue;
         const manifest = parseLoomPluginManifest(raw);
         if (manifest.id !== id) throw new Error('Plugin ID and folder name differ.');
+        // User-installed descriptors may contribute a Node stdio module. Never execute
+        // a descriptor-supplied shell, runtime flag, or binary from PATH.
+        if (manifest.mcpServer) {
+          const { command, args } = manifest.mcpServer;
+          const bundle = fs.realpathSync(path.dirname(file));
+          const entry = args[0] && fs.realpathSync(path.resolve(bundle, args[0]));
+          if (command !== 'node' || !entry || !entry.startsWith(bundle + path.sep) ||
+            !/\.(?:mjs|cjs|js)$/.test(entry) || !fs.statSync(entry).isFile() ||
+            !process.allowedNodeEnvironmentFlags.has('--permission')) {
+            throw new Error('External MCP requires a bundled Node entry and filesystem permissions support.');
+          }
+          const cache = this.storage.cachePath(id);
+          this.servers.set(id, { command: process.execPath, args: [
+            '--permission', '--allow-fs-read=' + bundle, '--allow-fs-read=' + cache,
+            '--allow-fs-write=' + cache, '--', entry, ...args.slice(1),
+          ] });
+        }
         this.runtime.register(manifest, {
           doctor: async () => [{
-            key: 'adapter', label: 'Runtime adapter', status: 'fail',
-            detail: 'This Loom build does not include an adapter for this descriptor.',
+            key: 'adapter', label: 'Runtime adapter', status: manifest.skills?.length || manifest.mcpServer ? 'pass' : 'fail',
+            detail: manifest.skills?.length || manifest.mcpServer ? 'Declarative harness contributions.' : 'Runtime adapter unavailable.',
           }],
         });
-        this.descriptorsOnly.add(id);
-      } catch {
-        this.invalid.add(id);
+        if (!manifest.skills?.length && !manifest.mcpServer) this.descriptorsOnly.add(id);
+      } catch (error) {
+        this.servers.delete(id);
+        this.reject(id, error);
       }
     }
   }
 
+  private async setEnabled(id: string, enabled: boolean, switchConflicts = false) {
+    const result = this.runtime.enable(id, enabled, switchConflicts);
+    if (this.runtime.has(AI_HARNESS_ID) && this.configRoot === path.join(os.homedir(), '.config', 'quiteer-loom') &&
+        fs.existsSync(path.join(this.configRoot, 'harness', 'managed-files.json'))) {
+      const output = await runPluginProcess(fileURLToPath(new URL('../../dist/cli/daemon-cli.js', import.meta.url)),
+        ['harness', 'reconcile', '--project', this.workspace.paths.projectRoot], {
+          config: {}, cachePath: this.storage.ensureCache(AI_HARNESS_ID),
+          signal: AbortSignal.timeout(15_000),
+        });
+      const report = JSON.parse(output);
+      if (report.errors.length) throw new PluginError('PLUGIN_CONFIG_INVALID', report.errors.join('\n'));
+    }
+    return result;
+  }
+
   frontendSettings() {
-    if (!this.runtime.has(FRONTEND_DIAGNOSTICS_ID) || this.runtime.state(FRONTEND_DIAGNOSTICS_ID).status === 'disabled') return;
+    if (!this.runtime.has(FRONTEND_DIAGNOSTICS_ID)) return;
+    const { status } = this.runtime.state(FRONTEND_DIAGNOSTICS_ID, 0);
+    if (status === 'disabled' || status === 'circuit_open') return;
     return {
       config: this.runtime.configGet(FRONTEND_DIAGNOSTICS_ID).values,
-      cachePath: this.storage.ensureCache(FRONTEND_DIAGNOSTICS_ID),
     };
   }
 
@@ -293,7 +364,7 @@ export class PluginMarket {
       return task({
         cachePath: this.storage.ensureCache(LANHU_PLUGIN_ID),
         config: {},
-        signal: AbortSignal.timeout(300_000),
+        signal: AbortSignal.timeout(30_000),
       });
     }
     let original: unknown;
@@ -319,22 +390,49 @@ export class PluginMarket {
         ? (await loadPluginModule<typeof import('../../../plugins/dbhub/src/recommend.mjs')>(DBHUB_RECOMMEND)).detectDbhubStacks
         : undefined;
       const stacksFor = (root: string) => projectStacks(root, recommend);
-      const graphify = await import(new URL('../../../plugins/graphify/src/market.mjs', import.meta.url).href)
-        .then(module => module.connectGraphify(this.runtime, this.workspace.paths.projectRoot, command, id, stacksFor, runPluginProcess))
-        .catch(() => undefined);
-      if (command === 'plugin_list') return { ok: true, result: graphify ?? this.runtime.list(stacksFor(this.workspace.paths.projectRoot)) };
+      if (command === 'plugin_list') {
+        const list = this.runtime.list(stacksFor(this.workspace.paths.projectRoot));
+        const graph = list.find(item => item.manifest.id === 'graphify');
+        if (graph) {
+          const stacks: Set<string> | undefined = await import(new URL('../../../plugins/graphify/src/market.mjs', import.meta.url).href)
+            .then(module => module.graphifyStacks(this.workspace.paths.projectRoot)).catch(() => undefined);
+          graph.matchedStacks = graph.manifest.recommendedForStacks.filter(stack => graph.matchedStacks.includes(stack) || stacks?.has(stack));
+          graph.recommended = graph.matchedStacks.length > 0;
+        }
+        return { ok: true, result: list };
+      }
       if (command === 'plugin_status') {
         if (this.runtime.has(LANHU_PLUGIN_ID) && fs.existsSync(path.join(this.workspace.paths.rootDir, 'lanhu-snapshots'))) {
           this.prepareLanhuCache();
         }
-        return { ok: true, result: this.runtime.status() };
+        return { ok: true, result: await this.runtime.statusAsync() };
       }
       if (!isPluginId(id)) badRequest();
-      if (this.invalid.has(id)) throw new PluginError('INVALID_PLUGIN_MANIFEST', 'Plugin manifest could not be loaded.');
+      if (this.invalid.has(id)) throw new PluginError('INVALID_PLUGIN_MANIFEST', this.invalid.get(id)!);
       if (id === LANHU_PLUGIN_ID && (command === 'plugin_doctor' || command === 'plugin_cache_clear')) {
         this.prepareLanhuCache();
       }
       switch (command) {
+        case 'plugin_cli': {
+          const adapter = this.cli.get(id);
+          const args = (raw as Record<string, unknown>).args;
+          if (!adapter || !Array.isArray(args) || !args.every((arg): arg is string => typeof arg === 'string' &&
+            !/^--project(?:=|$)/.test(arg)) || !adapter.commands.some(cmd =>
+              cmd.split(' ').every((part, index) => args[index] === part))) badRequest();
+          const result = await this.runtime.execute(id, args[0], 'cli', ctx => runPluginProcess(adapter.entry,
+            [...args, '--project', this.workspace.paths.projectRoot], ctx, {
+              env: { SHADOW_TOOLCHAIN_CACHE_DIR: path.dirname(this.workspace.paths.rootDir) },
+            }));
+          return { ok: true, result: JSON.parse(result) };
+        }
+        case 'plugin_mcp': {
+          const server = this.servers.get(id);
+          if (!server) badRequest();
+          const request = (raw as Record<string, unknown>).request;
+          const { invokePluginMcp } = await import('./mcp-bridge.js');
+          return { ok: true, result: await this.runtime.execute(id, 'mcp', 'mcp',
+            ctx => invokePluginMcp(id, server, request, ctx)) };
+        }
         case 'plugin_sentry': {
           const { action, input = {} } = raw as Record<string, unknown>;
           if (id !== SENTRY_ID || typeof action !== 'string' ||
@@ -355,9 +453,10 @@ export class PluginMarket {
         }
         case 'plugin_doctor': return { ok: true, result: await this.runtime.doctor(id) };
         case 'plugin_enable':
+          if ('switchConflicts' in raw && typeof raw.switchConflicts !== 'boolean') badRequest();
           if (this.descriptorsOnly.has(id)) throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Plugin runtime adapter is unavailable.');
-          return { ok: true, result: this.runtime.enable(id, true) };
-        case 'plugin_disable': return { ok: true, result: this.runtime.enable(id, false) };
+          return { ok: true, result: await this.setEnabled(id, true, (raw as Record<string, unknown>).switchConflicts === true) };
+        case 'plugin_disable': return { ok: true, result: await this.setEnabled(id, false) };
         case 'plugin_config_get': return { ok: true, result: this.runtime.configGet(id) };
         case 'plugin_config_set': {
           if (typeof key !== 'string') badRequest();
@@ -381,10 +480,14 @@ export class PluginMarket {
           if (tail !== undefined && typeof tail !== 'number') badRequest();
           return { ok: true, result: this.runtime.logs(id, tail) };
         case 'plugin_restart': return { ok: true, result: await this.runtime.restart(id) };
-        case 'plugin_recover': return { ok: true, result: this.runtime.recover(id) };
+        case 'plugin_recover': return { ok: true, result: await this.runtime.recover(id) };
         default: badRequest();
       }
     } catch (error) {
+      const request = raw as { id?: string; command?: string } | null;
+      if (request?.id && this.runtime.has(request.id) && ['plugin_enable', 'plugin_disable'].includes(request.command ?? '')) {
+        this.runtime.recordLifecycleFailure(request.id, error);
+      }
       return pluginFailure(error);
     }
   }

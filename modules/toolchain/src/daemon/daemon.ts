@@ -117,7 +117,7 @@ export class ShadowToolchainDaemon {
       forceDefault: this.options.enableLint === true || this.options.enableTypecheck === true ||
         Boolean(this.options.oxlintBinary || this.options.ts7Binary || this.options.vueTscBinary),
       doctor: () => this.frontendDiagnostics?.doctor() ?? [{
-        key: 'runtime', label: 'Frontend diagnostics', status: this.frontendError ? 'fail' : 'warn',
+        key: 'runtime', label: 'Frontend diagnostics', status: this.frontendError && this.frontendError !== 'Frontend diagnostics circuit is open.' ? 'fail' : 'warn',
         detail: this.frontendError ?? 'Frontend diagnostics are disabled for this workspace.',
       }],
     });
@@ -206,19 +206,59 @@ export class ShadowToolchainDaemon {
     try {
       const settings = this.market.frontendSettings();
       if (!settings) return;
-      const { FrontendDiagnostics, createDiagnosticsWorkspace } = await loadFrontendDiagnostics();
-      const workspace = createDiagnosticsWorkspace(this.workspace.paths.projectRoot, settings.cachePath);
-      this.frontendDiagnostics = new FrontendDiagnostics(workspace, this.store, {
-        ...this.options,
-        enableLint: this.options.enableLint !== false && settings.config.lintEnabled !== false,
-        enableTypecheck: this.options.enableTypecheck !== false && settings.config.typecheckEnabled !== false,
+      await this.market.runtime.execute(FRONTEND_DIAGNOSTICS_ID, 'start', 'daemon', async ctx => {
+        const { FrontendDiagnostics, createDiagnosticsWorkspace } = await loadFrontendDiagnostics();
+        ctx.signal.throwIfAborted();
+        const workspace = createDiagnosticsWorkspace(this.workspace.paths.projectRoot, ctx.cachePath);
+        const engine = new FrontendDiagnostics(workspace, this.store, {
+          ...this.options,
+          enableLint: this.options.enableLint !== false && settings.config.lintEnabled !== false,
+          enableTypecheck: this.options.enableTypecheck !== false && settings.config.typecheckEnabled !== false,
+        });
+        this.frontendDiagnostics = engine;
+        ctx.signal.addEventListener('abort', () => engine.stop(), { once: true });
+        await engine.start();
       });
-      await this.frontendDiagnostics.start();
     } catch (error) {
       this.frontendDiagnostics?.stop();
       this.frontendDiagnostics = undefined;
       this.frontendError = error instanceof Error ? error.message : String(error);
     }
+  }
+
+  private async stopIneligibleFrontend(): Promise<void> {
+    if (!this.frontendDiagnostics) return;
+    const { status } = this.market.runtime.state(FRONTEND_DIAGNOSTICS_ID, 0);
+    if (status === 'disabled' || status === 'circuit_open') {
+      this.frontendDiagnostics.stop();
+      this.frontendDiagnostics = undefined;
+      if (status === 'circuit_open') this.frontendError = 'Frontend diagnostics circuit is open.';
+      await this.syncFrontendWatcher();
+    }
+  }
+
+  private async runFrontendLint(params: TriggerLintParams): Promise<TriggerLintResult> {
+    const engine = this.frontendDiagnostics;
+    let result: TriggerLintResult | undefined;
+    if (engine) {
+      try {
+        return await this.market.runtime.execute(FRONTEND_DIAGNOSTICS_ID, 'lint', params.caller ?? 'cli', async ctx => {
+          const abort = () => engine.stop();
+          ctx.signal.addEventListener('abort', abort, { once: true });
+          try {
+            result = await engine.lintFiles(params.files);
+            if (result.lintFailure) throw new PluginError('PLUGIN_CALL_FAILED', result.lintFailure);
+            return result;
+          } finally {
+            ctx.signal.removeEventListener('abort', abort);
+          }
+        });
+      } catch (error) {
+        await this.stopIneligibleFrontend();
+        return result ?? { scannedFiles: [], durationMs: 0, lintFailure: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    return { scannedFiles: [], durationMs: 0, lintFailure: this.diagnosticStates().lint.detail ?? 'Oxlint is unavailable' };
   }
 
   private queueFrontend<T>(operation: () => Promise<T>): Promise<T> {
@@ -257,7 +297,9 @@ export class ShadowToolchainDaemon {
       try {
         const { id, command } = (raw ?? {}) as { id?: string; command?: string };
         if (id !== FRONTEND_DIAGNOSTICS_ID || !DIAGNOSTICS_LIFECYCLE_COMMANDS.has(command ?? '')) {
-          return await this.market.command(raw);
+          const result = await this.market.command(raw);
+          await this.stopIneligibleFrontend();
+          return result;
         }
         return await this.queueFrontend(async () => {
           if (command === 'plugin_cache_clear') {
@@ -385,9 +427,7 @@ export class ShadowToolchainDaemon {
       const params = (rawParams ?? {}) as TriggerLintParams;
       const res: TriggerLintResult = this.options.enableLint === false
         ? { scannedFiles: [], durationMs: 0 }
-        : await this.frontendDiagnostics?.lintFiles(params.files) ?? {
-          scannedFiles: [], durationMs: 0, lintFailure: this.diagnosticStates().lint.detail ?? 'Oxlint is unavailable',
-        };
+        : await this.runFrontendLint(params);
       const summary = this.store.summarize();
       if (params.caller !== 'desktop') {
         if (params.sessionId && res.scannedFiles.length > 0) {
@@ -430,7 +470,7 @@ export class ShadowToolchainDaemon {
               throw new PluginError('PLUGIN_CALL_FAILED', 'Feishu task operation failed.');
             }
             return result;
-          }, { timeoutMs: 65_000 });
+          });
         } catch (error) {
           if (result && error instanceof PluginError && error.code === 'PLUGIN_CALL_FAILED') return result;
           return feishuTaskFailure(error, error instanceof PluginError ? error.code : undefined);

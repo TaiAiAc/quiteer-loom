@@ -37,7 +37,7 @@ pub fn rules(old: &str, desired: &str) -> Result<String, String> {
     }
 }
 
-pub struct Plan { file: PathBuf, before: Option<String>, after: String }
+pub struct Plan { pub file: PathBuf, pub before: Option<String>, pub after: String }
 
 fn read(file: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(file) {

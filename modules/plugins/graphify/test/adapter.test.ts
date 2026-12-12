@@ -103,6 +103,9 @@ test('market recommends Graphify and its circuit breaker isolates failures', asy
   assert.equal(list.result.find(item => item.manifest.id === 'graphify')?.recommended, true);
   const runtime = market.runtime;
   runtime.enable('graphify', true);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(runtime.execute('graphify', 'build', 'test', async () => { throw new Error('test'); }));
+  }
   let failedSignal: AbortSignal | undefined;
   await assert.rejects(runtime.execute('graphify', 'build', 'test', ctx => {
     failedSignal = ctx.signal;
@@ -111,7 +114,7 @@ test('market recommends Graphify and its circuit breaker isolates failures', asy
   assert.equal(failedSignal?.aborted, true);
   await assert.rejects(runtime.execute('graphify', 'build', 'test', async () => 1), { code: 'PLUGIN_CIRCUIT_OPEN' });
   assert.equal(await runtime.execute('quiteer-plugin-feishu-tables', 'test', 'test', async () => 'available'), 'available');
-  runtime.recover('graphify');
+  await runtime.recover('graphify').catch(error => assert.equal(error.code, 'PLUGIN_DOCTOR_FAILED'));
   assert.equal(await runtime.execute('graphify', 'build', 'test', async () => 1), 1);
 });
 

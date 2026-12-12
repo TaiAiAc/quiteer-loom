@@ -133,6 +133,9 @@ test('child exit opens the shared circuit and recovery admits another probe', as
   await command('plugin_enable');
   const failure = await command('plugin_schema');
   assert.ok(!failure.ok && failure.code === 'PLUGIN_PROCESS_EXIT' && failure.incomplete);
+  assert.equal(market.runtime.state('dbhub').status, 'degraded');
+  await command('plugin_schema');
+  await command('plugin_schema');
   assert.equal(market.runtime.state('dbhub').status, 'circuit_open');
   const blocked = await command('plugin_schema');
   assert.ok(!blocked.ok && blocked.code === 'PLUGIN_CIRCUIT_OPEN');
@@ -150,6 +153,9 @@ test('the configured timeout opens the circuit while connecting', async t => {
   await command('plugin_enable');
   const result = await command('plugin_schema');
   assert.ok(!result.ok && result.code === 'PLUGIN_TIMEOUT' && result.incomplete);
+  assert.equal(market.runtime.state('dbhub').status, 'degraded');
+  await command('plugin_schema');
+  await command('plugin_schema');
   assert.equal(market.runtime.state('dbhub').status, 'circuit_open');
 });
 
