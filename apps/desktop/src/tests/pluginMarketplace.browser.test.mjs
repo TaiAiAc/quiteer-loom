@@ -195,12 +195,15 @@ test('plugin center interactions in the built desktop frontend', { timeout: 60_0
     await presets.getByRole('button', { name:'前端开发' }).click();
     await presets.getByRole('button', { name:'覆盖' }).click();
     await page.waitForFunction(() => document.querySelector('[aria-label="岗位快捷预设"] [aria-pressed="true"]')?.textContent.trim() === '前端开发');
-    for (const name of ['代码诊断', 'AI 接入', '蓝湖原型']) {
+    for (const name of ['代码诊断', 'AI 接入', '蓝湖原型', '端口雷达']) {
       await navigation.getByRole('button', { name, exact: true }).waitFor();
     }
     assert.equal(await card('Sentry Observability').getByRole('switch').getAttribute('aria-checked'), 'true');
     await navigation.getByRole('button', { name:'概览', exact:true }).click();
     await page.getByRole('heading', { name:'代码诊断', exact:true }).waitFor();
+    await page.getByRole('heading', { name: 'Git 安全', exact: true }).waitFor();
+    await page.getByLabel('工作区指标').getByText('7 / ' + catalogSize, { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '创建快照', exact: true }).isDisabled(), true);
     const settings = navigation.getByRole('button', { name: '设置', exact: true });
     await settings.click();
     const guide = page.getByRole('dialog', { name: '选择岗位预设' });

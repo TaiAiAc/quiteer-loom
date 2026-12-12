@@ -599,9 +599,10 @@ async function refreshPorts(): Promise<void> {
   }
 }
 
-watch([projectRoot, () => enabled('port-radar')], ([root, on]) => {
+watch([projectRoot, portRadarEnabled], ([root, available]) => {
   portsRead.value = false;
-  if (root && on && isTauriRuntime()) void refreshPorts();
+  if (!available) ports.value = [];
+  else if (root && isTauriRuntime()) void refreshPorts();
 });
 watch(() => enabled('quiteer-plugin-feishu-tables'), async on => {
   if (on && isTauriRuntime()) feishuSession.value = await getFeishuSessionStatus();
@@ -1321,11 +1322,6 @@ watch(gitSafetyEnabled, enabled => {
   }
   if (activeTab.value === 'overview' || activeTab.value === 'git-safety') void refreshGitSafety();
   if (activeTab.value === 'cockpit') void refreshShieldState();
-});
-
-watch(portRadarEnabled, enabled => {
-  if (!enabled) ports.value = [];
-  else if (activeTab.value === 'port-radar') void refreshPorts();
 });
 
 function confirmKillPid(port: ListeningPortEntry) {
