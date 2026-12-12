@@ -161,7 +161,10 @@ export class OxlintEngine {
     return { ...this.state, status: this.scans.size || this.pendingFiles.size ? 'running' : this.state.status };
   }
 
-  public start(): void {
+  private configPath?: string;
+
+  public start(configPath?: string): void {
+    this.configPath = configPath;
     this.active = true;
     this.state = {
       name: 'oxlint',
@@ -247,8 +250,8 @@ export class OxlintEngine {
     }
 
     const args = ['--format', 'json'];
-    if (fs.existsSync(this.workspace.paths.oxlintConfigPath)) {
-      args.push('--config', this.workspace.paths.oxlintConfigPath);
+    if (this.configPath || fs.existsSync(this.workspace.paths.oxlintConfigPath)) {
+      args.push('--config', this.configPath ?? this.workspace.paths.oxlintConfigPath);
     }
     args.push(...normalizedTargets);
 

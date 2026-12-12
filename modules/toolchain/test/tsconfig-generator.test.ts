@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   generateShadowTsconfig,
+  projectInputs,
 } from '../../plugins/frontend-diagnostics/src/tsconfig-generator.js';
 import { parseJsonc } from '../runtime/host-tsconfig.mjs';
 import { ShadowWorkspace } from '../src/workspace/shadow-workspace.js';
@@ -120,4 +121,41 @@ test('inherited paths resolve against the declaring config with or without baseU
       assert.match(result.stdout, /main\.ts.*TS2322/);
     }
   }
+});
+
+test('#168 shadow inputs agree with host defaults, files-only and explicit empty lists', t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-inputs-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const root = path.join(temp, 'host');
+  for (const dir of ['src', 'tests', 'dist', 'generated']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+    fs.writeFileSync(path.join(root, dir, 'bad.ts'), 'const n: number = "bad";');
+  }
+  const ws = new ShadowWorkspace(root, path.join(temp, 'cache'));
+  const files = ['tests/bad.ts'];
+  for (const config of [{}, { files }, { files, include: [] }, { exclude: [] },
+    { exclude: ['tests'] }, { compilerOptions: { outDir: 'generated' } }]) {
+    fs.writeFileSync(path.join(root, 'tsconfig.json'), JSON.stringify(config));
+    const generated = generateShadowTsconfig(ws);
+    assert.deepEqual(projectInputs(generated.shadowConfigPath).sort(), projectInputs(generated.sourceConfigPath!).sort());
+  }
+});
+
+test('#169 trailing commas after comments leave escaped strings and paths intact', t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-jsonc-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const root = path.join(temp, 'host');
+  fs.mkdirSync(root);
+  const value = 'a",} // /*,]*/ \\,  ]';
+  const config = `{
+    "note": ${JSON.stringify(value)},
+    "compilerOptions": {"paths": {"actual": ["./src/actual,]/index.ts", /* tail */ ],}},
+    // trailing comment
+  }`;
+  assert.equal(parseJsonc<{ note: string }>(config).note, value);
+  fs.writeFileSync(path.join(root, 'tsconfig.json'), config);
+  const ws = new ShadowWorkspace(root, path.join(temp, 'cache'));
+  const shadow = JSON.parse(fs.readFileSync(generateShadowTsconfig(ws).shadowConfigPath, 'utf8'));
+  assert.equal(path.resolve(ws.paths.configDir, shadow.compilerOptions.paths.actual[0]),
+    path.join(root, 'src/actual,]/index.ts'));
 });

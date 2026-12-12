@@ -12,7 +12,7 @@ export function loadFrontendDiagnostics() {
 }
 
 export function isFrontendConfig(name: string): boolean {
-  return /^(?:package\.json|tsconfig(?:\..+)?\.json|\.oxlintrc\.json|\.eslintrc(?:\..*)?|eslint\.config\..+)$/.test(name);
+  return /^(?:package\.json|tsconfig(?:\..+)?\.json|\.oxlintrc\.jsonc?|\.eslintrc(?:\..*)?|eslint\.config\..+)$/.test(name);
 }
 
 export function hasFrontendConfig(root: string): boolean {

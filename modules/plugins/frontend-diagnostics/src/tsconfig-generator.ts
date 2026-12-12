@@ -35,6 +35,7 @@ export interface ShadowTsconfigOptions {
   injectVueContentMapper?: boolean;
   /** @vue/content-mapper 包名或解析路径 */
   vueContentMapperPackage?: string;
+  snapshots?: Map<string, string | undefined>;
 }
 
 export interface ShadowTsconfigResult {
@@ -155,15 +156,17 @@ function configPathValue(value: string, declaringDir: string, projectConfigDir: 
   return path.resolve(declaringDir, value);
 }
 
-function loadFlattenedLocalTsconfig(config: string, projectConfigDir = path.dirname(config), stack = new Set<string>()): RawTsConfig {
+function loadFlattenedLocalTsconfig(config: string, snapshots?: Map<string, string | undefined>, projectConfigDir = path.dirname(config), stack = new Set<string>()): RawTsConfig {
   const abs = fs.realpathSync(config);
   if (stack.has(abs)) throw new Error('tsconfig 循环继承：' + abs);
   const ancestors = new Set(stack).add(abs);
-  const raw = parseJsonc<RawTsConfig>(fs.readFileSync(abs, 'utf8'));
+  const content = fs.readFileSync(abs, 'utf8');
+  if (snapshots && !snapshots.has(abs)) snapshots.set(abs, content);
+  const raw = parseJsonc<RawTsConfig>(content);
   const dir = path.dirname(abs);
   let base: RawTsConfig = {};
   for (const preset of Array.isArray(raw.extends) ? raw.extends : raw.extends ? [raw.extends] : []) {
-    base = mergeTsconfigs(base, loadFlattenedLocalTsconfig(resolvePreset(abs, preset), projectConfigDir, ancestors));
+    base = mergeTsconfigs(base, loadFlattenedLocalTsconfig(resolvePreset(abs, preset), snapshots, projectConfigDir, ancestors));
   }
   delete raw.extends;
   for (const key of ['include', 'exclude', 'files'] as const) {
@@ -171,7 +174,7 @@ function loadFlattenedLocalTsconfig(config: string, projectConfigDir = path.dirn
   }
   const options = raw.compilerOptions;
   if (options) {
-    for (const key of ['baseUrl', 'rootDir']) {
+    for (const key of ['baseUrl', 'rootDir', 'outDir', 'declarationDir']) {
       const value = options[key];
       if (typeof value === 'string') options[key] = configPathValue(value, dir, projectConfigDir);
     }
@@ -239,7 +242,7 @@ export function generateShadowTsconfig(
   const hostBaseDir = sourceConfigPath ? path.dirname(sourceConfigPath) : workspace.paths.projectRoot;
 
   const merged: RawTsConfig = sourceConfigPath
-    ? loadFlattenedLocalTsconfig(sourceConfigPath)
+    ? loadFlattenedLocalTsconfig(sourceConfigPath, options.snapshots)
     : {};
 
   const rawCompilerOptions: Record<string, unknown> = { ...(merged.compilerOptions ?? {}) };
@@ -286,33 +289,18 @@ export function generateShadowTsconfig(
   delete rawCompilerOptions.declarationMap;
   delete rawCompilerOptions.emitDeclarationOnly;
 
-  const includeEntries =
-    Array.isArray(merged.include) && merged.include.length > 0
-      ? merged.include.map((p) => rewriteGlobOrPath(shadowDir, hostBaseDir, p))
-      : [
-          rewriteGlobOrPath(shadowDir, workspace.paths.projectRoot, 'src/**/*.ts'),
-          rewriteGlobOrPath(shadowDir, workspace.paths.projectRoot, 'src/**/*.tsx'),
-          rewriteGlobOrPath(shadowDir, workspace.paths.projectRoot, 'src/**/*.vue'),
-          rewriteGlobOrPath(shadowDir, workspace.paths.projectRoot, 'src/**/*.d.ts'),
-        ];
-
-  const excludeEntries =
-    Array.isArray(merged.exclude) && merged.exclude.length > 0
-      ? merged.exclude.map((p) => rewriteGlobOrPath(shadowDir, hostBaseDir, p))
-      : [
-          rewriteGlobOrPath(shadowDir, workspace.paths.projectRoot, 'node_modules'),
-          rewriteGlobOrPath(shadowDir, workspace.paths.projectRoot, 'dist'),
-          rewriteGlobOrPath(shadowDir, workspace.paths.projectRoot, 'dist-electron'),
-        ];
-
-  const shadowConfig: RawTsConfig = {
-    compilerOptions: rawCompilerOptions,
-    include: includeEntries,
-    exclude: excludeEntries,
-  };
-
-  if (Array.isArray(merged.files) && merged.files.length > 0) {
-    shadowConfig.files = merged.files.map((p) => rewriteGlobOrPath(shadowDir, hostBaseDir, p));
+  // TypeScript defaults to **/* only when neither files nor include is present.
+  // Anchor that default at the host, and preserve explicit empty lists.
+  const shadowConfig: RawTsConfig = { compilerOptions: rawCompilerOptions };
+  for (const key of ['files', 'include', 'exclude'] as const) {
+    if (merged[key]) shadowConfig[key] = merged[key].map(entry => rewriteGlobOrPath(shadowDir, hostBaseDir, entry));
+  }
+  if (!merged.files && !merged.include) shadowConfig.include = [rewriteGlobOrPath(shadowDir, hostBaseDir, '**/*')];
+  // outDir is stripped for noEmit, but its implicit exclusion still applies.
+  if (!merged.exclude) {
+    const outputs = [merged.compilerOptions?.outDir, merged.compilerOptions?.declarationDir]
+      .filter((dir): dir is string => typeof dir === 'string');
+    if (outputs.length) shadowConfig.exclude = outputs.map(dir => rewriteGlobOrPath(shadowDir, hostBaseDir, dir));
   }
 
   const shouldInjectVue =
@@ -355,7 +343,11 @@ export function generateShadowTsconfig(
 }
 
 // A project can own sources AND reference other projects. Only omit pure solution nodes.
-export function projectConfigs(root: string): string[] {
+export function projectConfigs(root: string, snapshots: Map<string, string | undefined>): string[] {
+  for (const name of ['tsconfig.app.json', 'tsconfig.web.json', 'tsconfig.json', 'tsconfig.node.json', 'package.json']) {
+    const file = path.join(root, name);
+    snapshots.set(file, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined);
+  }
   const configs = new Set<string>();
   const canonicalRoot = fs.realpathSync(root);
   const visited = new Set<string>();
@@ -370,7 +362,9 @@ export function projectConfigs(root: string): string[] {
     if (visited.has(canonical)) return;
     visited.add(canonical);
     stack.add(canonical);
-    const raw = parseJsonc<RawTsConfig>(fs.readFileSync(config, 'utf8'));
+    const content = fs.readFileSync(config, 'utf8');
+    snapshots.set(config, content);
+    const raw = parseJsonc<RawTsConfig>(content);
     if (!raw.references?.length || raw.files?.length !== 0 || raw.include?.length || raw.extends) {
       configs.add(config);
     }

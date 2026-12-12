@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { EngineState, PluginDoctorCheck, TriggerLintResult, TypecheckFreshness } from '@shadow/protocol';
 import type { DiagnosticSink, DiagnosticsWorkspace } from './host.js';
-import { ensureShadowOxlintConfig } from './oxlint-migrator.js';
+import { ensureShadowOxlintConfig, hostOxlintRevision } from './oxlint-migrator.js';
 import { DEFAULT_FRESH_WAIT_TIMEOUT_MS } from './fresh-cycle-gate.js';
 import { OxlintEngine, isLintableFile } from './oxlint-engine.js';
 import { TypecheckProjects } from './typecheck-projects.js';
@@ -20,6 +20,7 @@ export class FrontendDiagnostics {
   private readonly lint: OxlintEngine;
   private typecheck?: TypecheckProjects;
   private initialLint?: Promise<TriggerLintResult>;
+  private oxlintRevision = '';
   private lintConfigError?: string;
   private typecheckConfigError?: string;
   private stopped = false;
@@ -74,6 +75,9 @@ export class FrontendDiagnostics {
   }
 
   async waitForInitialLint(timeout = DEFAULT_FRESH_WAIT_TIMEOUT_MS): Promise<number> {
+    if (this.options.enableLint && this.oxlintRevision !== hostOxlintRevision(this.workspace.paths.projectRoot)) {
+      await this.reloadLintConfig();
+    }
     if (!this.initialLint || timeout <= 0) return timeout;
     const start = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -87,17 +91,30 @@ export class FrontendDiagnostics {
 
   getLintFailure(files?: string[]): string | undefined {
     if (this.lintConfigError || !this.options.enableLint) return this.lintConfigError ?? 'Oxlint is disabled';
+    if (this.oxlintRevision !== hostOxlintRevision(this.workspace.paths.projectRoot)) {
+      return 'Oxlint configuration changed since the last scan';
+    }
     return this.lint.getFreshFailure(files);
   }
 
-  getFreshness(files?: string[], timeout?: number): Promise<TypecheckFreshness> {
-    return this.typecheck?.getFreshness(files, timeout) ?? Promise.resolve({
-      status: 'checker_unavailable',
-      detail: this.typecheckConfigError ?? 'TypeScript checking is not enabled',
-    });
+  async getFreshness(files?: string[], timeout = DEFAULT_FRESH_WAIT_TIMEOUT_MS): Promise<TypecheckFreshness> {
+    const deadline = Date.now() + timeout;
+    // A read can beat chokidar, or an old set of watchers can finish during a reload.
+    do {
+      if (!this.stopped && this.typecheck?.inputsChanged()) this.restartTypecheck();
+      const projects = this.typecheck;
+      if (!projects || this.stopped) return {
+        status: 'checker_unavailable',
+        detail: this.typecheckConfigError ?? 'TypeScript checking is not enabled',
+      };
+      const result = await projects.getFreshness(files, Math.max(0, deadline - Date.now()));
+      if (projects === this.typecheck && !projects.inputsChanged()) return result;
+    } while (Date.now() < deadline);
+    return { status: 'timeout', detail: 'TypeScript configuration changed while checking' };
   }
 
-  scheduleLint(file: string): void {
+  handleFileChange(file: string): void {
+    if (/\.json$/i.test(file) && this.typecheck?.inputsChanged()) this.restartTypecheck();
     if (!this.lintConfigError) this.lint.scheduleIncrementalLint(file);
   }
 
@@ -107,12 +124,14 @@ export class FrontendDiagnostics {
 
   async reloadConfig(name: string): Promise<string[]> {
     const actions = [];
-    if (this.options.enableLint && /^(?:\.oxlintrc\.json|\.eslintrc(?:\..*)?|eslint\.config\..+)$/.test(name)) {
-      await this.reloadLintConfig();
+    if (this.options.enableLint && /^(?:\.oxlintrc\.jsonc?|\.eslintrc(?:\..*)?|eslint\.config\..+)$/.test(name)) {
+      if (!name.startsWith('.oxlintrc.') || this.oxlintRevision !== hostOxlintRevision(this.workspace.paths.projectRoot)) {
+        await this.reloadLintConfig();
+      }
       actions.push(this.lintConfigError ?? 'oxlintrc reloaded');
     }
-    if (!this.stopped && this.options.enableTypecheck && /^(?:tsconfig(?:\..+)?|package)\.json$/.test(name)) {
-      this.restartTypecheck();
+    if (!this.stopped && this.options.enableTypecheck && /^(?:tsconfig.*|package)\.json$/i.test(name)) {
+      if (!this.typecheck || this.typecheck.inputsChanged()) this.restartTypecheck();
       actions.push(this.typecheckConfigError ?? 'tsconfig.shadow reloaded');
     }
     return actions;
@@ -123,12 +142,13 @@ export class FrontendDiagnostics {
     this.lint.stop();
     this.store.clearSource('oxlint');
     try {
+      this.oxlintRevision = hostOxlintRevision(this.workspace.paths.projectRoot);
       const result = await ensureShadowOxlintConfig(this.workspace);
       this.configWarnings = result.warning ? [result.warning] : [];
       // A missing flat-config migration cannot certify a clean run under host lint rules.
       this.lintConfigError = result.warning && result.sourceConfig ? result.warning : undefined;
       if (!this.stopped && !this.lintConfigError) {
-        this.lint.start();
+        this.lint.start(result.configPath);
         const scan = this.lint.lintFiles();
         this.initialLint = scan;
         void scan.then(() => {
