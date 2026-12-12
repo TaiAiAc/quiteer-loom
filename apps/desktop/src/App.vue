@@ -166,9 +166,9 @@ function isInstallingSkill(id: string): boolean {
 }
 const marketplace = usePluginMarketplace(() => projectRoot.value);
 const frontendDiagnosticsEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'frontend-diagnostics' && plugin.enabled));
-const gitSafetyEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'git-safety' && plugin.enabled));
+const gitSafetyEnabled = computed(() => marketplace.plugins.value.some(plugin => plugin.id === 'git-safety' && plugin.enabled && plugin.status !== 'circuit-open'));
 const portRadarEnabled = computed(() => !projectRoot.value.trim() ||
-  marketplace.plugins.value.some(plugin => plugin.id === 'port-radar' && plugin.enabled));
+  marketplace.plugins.value.some(plugin => plugin.id === 'port-radar' && plugin.enabled && plugin.status !== 'circuit-open'));
 const snapshotReady = computed(() => canCreateGitSnapshot(
   projectRoot.value, health.value?.projectRoot, gitSafetyEnabled.value, loading.value,
 ));

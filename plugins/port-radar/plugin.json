@@ -9,8 +9,9 @@
   "runtimeMode": "in-process",
   "uiSurface": "toggle",
   "recommendedForStacks": [],
+  "readonly": false,
   "capabilities": [
-    { "kind": "cli", "name": "port-radar ports list" },
-    { "kind": "cli", "name": "port-radar ports kill" }
+    {"kind": "cli", "name": "port-radar list"},
+    {"kind": "cli", "name": "port-radar kill"}
   ]
 }

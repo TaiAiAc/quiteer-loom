@@ -357,12 +357,17 @@ export class PluginMarket {
     return this.runtime.has(GIT_SAFETY_ID) && this.storage.read(GIT_SAFETY_ID, true).enabled;
   }
 
-  async gitSafety() {
+  async runGitSafety<T>(
+    action: string, caller: string,
+    task: (adapter: Awaited<ReturnType<typeof loadGitSafety>>, ctx: PluginRuntimeContext) => T | Promise<T>,
+  ): Promise<T> {
     if (!this.runtime.has(GIT_SAFETY_ID)) throw new PluginError('PLUGIN_RUNTIME_UNAVAILABLE', 'Git 安全插件未安装。');
     if (!this.gitSafetyEnabled()) throw new PluginError('PLUGIN_DISABLED', '此工作区已停用 Git 安全插件。');
-    const adapter = await loadGitSafety();
-    if (!this.gitSafetyEnabled()) throw new PluginError('PLUGIN_DISABLED', '此工作区已停用 Git 安全插件。');
-    return adapter;
+    return this.runtime.execute(GIT_SAFETY_ID, action, caller, async ctx => {
+      const adapter = await loadGitSafety();
+      ctx.signal.throwIfAborted();
+      return task(adapter, ctx);
+    });
   }
 
   frontendSettings() {

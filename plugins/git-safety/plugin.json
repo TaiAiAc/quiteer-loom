@@ -9,11 +9,15 @@
   "runtimeMode": "in-process",
   "uiSurface": "toggle",
   "recommendedForStacks": [],
+  "readonly": false,
   "capabilities": [
-    { "kind": "cli", "name": "git-safety snapshot" },
-    { "kind": "cli", "name": "git-safety locks" },
-    { "kind": "cli", "name": "git-safety overlaps" },
-    { "kind": "mcp", "name": "git-safety_create_snapshot" },
-    { "kind": "hook", "name": "loom guard" }
+    {"kind": "cli", "name": "git-safety snapshot"},
+    {"kind": "cli", "name": "git-safety locks"},
+    {"kind": "cli", "name": "git-safety overlaps"},
+    {"kind": "mcp", "name": "git-safety_create_snapshot"},
+    {"kind": "mcp", "name": "git-safety_list_file_locks"},
+    {"kind": "mcp", "name": "git-safety_release_file_lock"},
+    {"kind": "mcp", "name": "git-safety_check_branch_overlaps"},
+    {"kind": "hook", "name": "git-safety guard"}
   ]
 }

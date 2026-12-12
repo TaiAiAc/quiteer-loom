@@ -1,13 +1,15 @@
 use shadow_core::json::escape_json_string;
+use shadow_core::plugin::output;
 use std::process::{Command, Output};
+use std::time::Instant;
 
 /// 1. 端口与僵尸进程雷达：扫描当前监听的开发端口
-pub fn scan_listening_ports() -> Result<String, String> {
+pub fn scan_listening_ports(deadline: Instant) -> Result<String, String> {
     let mut entries = Vec::new();
 
     #[cfg(not(windows))]
     {
-        let output = listening_ports()?;
+        let output = listening_ports(deadline)?;
         let text = String::from_utf8_lossy(&output.stdout);
         for line in text.lines().skip(1) {
             let cols: Vec<&str> = line.split_whitespace().collect();
@@ -38,11 +40,12 @@ pub fn scan_listening_ports() -> Result<String, String> {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
         let mut pid_names: HashMap<u32, String> = HashMap::new();
-        if let Ok(tl) = Command::new("tasklist")
-            .args(["/FO", "CSV", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
+        if let Ok(tl) = output(
+            Command::new("tasklist")
+                .args(["/FO", "CSV", "/NH"])
+                .creation_flags(CREATE_NO_WINDOW),
+            deadline,
+        ) {
             let tl_text = String::from_utf8_lossy(&tl.stdout);
             for line in tl_text.lines() {
                 // CSV format: "image.exe","1234","Console","1","12,345 K"
@@ -59,7 +62,7 @@ pub fn scan_listening_ports() -> Result<String, String> {
             }
         }
 
-        let output = listening_ports()?;
+        let output = listening_ports(deadline)?;
         let text = String::from_utf8_lossy(&output.stdout);
         let mut seen: HashSet<(&str, u32)> = HashSet::new();
         let mut parsed_rows: Vec<(u32, u32, String, String)> = Vec::new();
@@ -109,7 +112,7 @@ pub fn scan_listening_ports() -> Result<String, String> {
     Ok(format!("[{}]", entries.join(",")))
 }
 
-pub fn kill_process_by_pid(pid: u32) -> Result<(), String> {
+pub fn kill_process_by_pid(pid: u32, deadline: Instant) -> Result<(), String> {
     if pid <= 1
         || pid == std::process::id()
         || (!cfg!(windows) && pid > i32::MAX as u32)
@@ -118,16 +121,20 @@ pub fn kill_process_by_pid(pid: u32) -> Result<(), String> {
         return Err(format!("PID {pid} 受保护或无效"));
     }
     #[cfg(not(windows))]
-    let status = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status()
-        .map_err(|e| format!("终止进程失败: {}", e))?;
+    let status = output(
+        Command::new("kill").args(["-TERM", &pid.to_string()]),
+        deadline,
+    )
+    .map(|out| out.status)
+    .map_err(|e| format!("终止进程失败: {}", e))?;
 
     #[cfg(windows)]
-    let status = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .status()
-        .map_err(|e| format!("终止进程失败: {}", e))?;
+    let status = output(
+        Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]),
+        deadline,
+    )
+    .map(|out| out.status)
+    .map_err(|e| format!("终止进程失败: {}", e))?;
 
     if status.success() {
         Ok(())
@@ -136,27 +143,30 @@ pub fn kill_process_by_pid(pid: u32) -> Result<(), String> {
     }
 }
 
-pub fn raw_listening_ports() -> Result<String, String> {
-    listening_ports().map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+pub fn raw_listening_ports(deadline: Instant) -> Result<String, String> {
+    listening_ports(deadline).map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn listening_ports() -> Result<Output, String> {
+fn listening_ports(deadline: Instant) -> Result<Output, String> {
     #[cfg(not(windows))]
     let (tool, result) = (
         "lsof",
-        Command::new("lsof")
-            .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
-            .output(),
+        output(
+            Command::new("lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN"]),
+            deadline,
+        ),
     );
     #[cfg(windows)]
     let (tool, result) = {
         use std::os::windows::process::CommandExt;
         (
             "netstat",
-            Command::new("netstat")
-                .args(["-ano", "-p", "TCP"])
-                .creation_flags(0x08000000)
-                .output(),
+            output(
+                Command::new("netstat")
+                    .args(["-ano", "-p", "TCP"])
+                    .creation_flags(0x08000000),
+                deadline,
+            ),
         )
     };
     let output = result.map_err(|err| format!("{tool} 端口查询失败: {err}"))?;
@@ -181,7 +191,7 @@ mod tests {
     #[test]
     fn rejects_non_process_and_own_ids_without_signaling() {
         for pid in [0, 1, std::process::id()] {
-            assert!(kill_process_by_pid(pid)
+            assert!(kill_process_by_pid(pid, Instant::now())
                 .unwrap_err()
                 .contains("受保护或无效"));
         }

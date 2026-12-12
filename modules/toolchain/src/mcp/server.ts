@@ -318,12 +318,12 @@ export function createShadowMcpServer(
   );
 
   // 2.3 改前零污染 Git 安全快照
-  server.tool(
-    'create_snapshot',
+  const snapshotTool = server.tool(
+    'git-safety_create_snapshot',
     'Create a non-intrusive Git safety snapshot under refs/quiteer-snapshots/* before a multi-file refactor without touching git log or stash.',
     { label: z.string().optional().describe('Short descriptive label, e.g. before-refactor.') },
     async ({ label }) => {
-      const res = await client.call<{ compactText: string }>('create_snapshot', { label, caller });
+      const res = await client.call<{ compactText: string }>('create_snapshot', { label, caller }, 31_000);
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );
@@ -398,11 +398,14 @@ export function createShadowMcpServer(
     caller = mcpCaller(caller, server.server.getClientVersion()?.name);
     connectedHealth = client.health().catch(() => undefined);
     watchFile(catalogFile, { persistent: false, interval: 500 }, refreshDescription);
+    watchFile(gitSettings, { persistent: false, interval: 250 }, refreshGitTools);
+    refreshGitTools();
     if (refreshSentry) watchFile(sentrySettings, { persistent: false, interval: 250 }, refreshSentry);
     refreshDescription();
   };
   server.server.onclose = () => {
     unwatchFile(catalogFile, refreshDescription);
+    unwatchFile(gitSettings, refreshGitTools);
     if (refreshSentry) unwatchFile(sentrySettings, refreshSentry);
   };
 
@@ -457,8 +460,8 @@ export function createShadowMcpServer(
   }
 
   // 2.76 v0.2.0 多会话防覆盖护盾（文件互斥租约锁 + 多分支重叠文件红灯表）
-  server.tool(
-    'list_file_locks',
+  const listLocksTool = server.tool(
+    'git-safety_list_file_locks',
     'List active cross-session file lease locks to avoid overwriting files currently edited by another AI session.',
     {},
     async () => {
@@ -467,8 +470,8 @@ export function createShadowMcpServer(
     },
   );
 
-  server.tool(
-    'release_file_lock',
+  const releaseLockTool = server.tool(
+    'git-safety_release_file_lock',
     'Release file lease lock(s) after completing edits so other sessions can safely edit the file.',
     {
       file: z.string().optional().describe('Specific relative file path to unlock.'),
@@ -480,15 +483,27 @@ export function createShadowMcpServer(
     },
   );
 
-  server.tool(
-    'check_branch_overlaps',
+  const overlapsTool = server.tool(
+    'git-safety_check_branch_overlaps',
     'Scan all git worktrees/branches and flag overlapping files modified in multiple branches simultaneously.',
     {},
     async () => {
-      const res = await client.call<{ compactText: string }>('scan_branch_overlaps', { caller });
+      const res = await client.call<{ compactText: string }>('scan_branch_overlaps', { caller }, 31_000);
       return { content: [{ type: 'text', text: res.compactText }] };
     },
   );
+
+  const gitSettings = path.join(path.dirname(sentrySettings), 'git-safety.json');
+  const refreshGitTools = () => {
+    let enabled = false;
+    try { enabled = JSON.parse(readFileSync(gitSettings, 'utf8')).enabled === true; }
+    catch (error) { enabled = (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+    for (const tool of [snapshotTool, listLocksTool, releaseLockTool, overlapsTool]) {
+      const available = enabled && (tool !== snapshotTool || isEnabled('snapshots'));
+      if (tool.enabled !== available) available ? tool.enable() : tool.disable();
+    }
+  };
+  refreshGitTools();
 
   // 2.78 提测回归清单（纯静态汇总 git diff + 已完成待办 + 任务包）
   server.tool(

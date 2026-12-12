@@ -363,13 +363,13 @@ async fn run_project_preflight(project_root: String) -> Result<String, String> {
         .map_err(|e| format!("异步任务失败: {}", e))
 }
 
-fn require_port_radar(project_root: Option<&str>) -> Result<(), String> {
+fn require_port_radar(project_root: Option<&str>) -> Result<std::path::PathBuf, String> {
     let project = match project_root {
         Some(root) => std::path::PathBuf::from(daemon_manager::existing_project(root)?),
         None => std::env::current_dir().map_err(|error| error.to_string())?,
     };
     if shadow_core::workspace::workspace_plugin_enabled(&project, "port-radar") {
-        Ok(())
+        Ok(project)
     } else {
         Err("此工作区已停用端口雷达，或插件设置不可读".into())
     }
@@ -378,8 +378,8 @@ fn require_port_radar(project_root: Option<&str>) -> Result<(), String> {
 #[tauri::command]
 async fn scan_listening_ports(project_root: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        require_port_radar(project_root.as_deref())?;
-        loom_plugin_port_radar::scan_listening_ports()
+        let project = require_port_radar(project_root.as_deref())?;
+        shadow_core::plugin::run(&project, "port-radar", loom_plugin_port_radar::scan_listening_ports)
     })
     .await
     .map_err(|e| format!("异步任务失败: {}", e))?
@@ -388,9 +388,10 @@ async fn scan_listening_ports(project_root: Option<String>) -> Result<String, St
 #[tauri::command]
 async fn kill_process(pid: u32, project_root: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        require_port_radar(project_root.as_deref())?;
+        let project = require_port_radar(project_root.as_deref())?;
         shadow_core::history::tracked("desktop", "结束进程", project_root.as_deref().unwrap_or(""), &pid.to_string(), || {
-            loom_plugin_port_radar::kill_process_by_pid(pid)?;
+            shadow_core::plugin::run(&project, "port-radar", |deadline|
+                loom_plugin_port_radar::kill_process_by_pid(pid, deadline))?;
             Ok(format!(r#"{{"killed":true,"pid":{pid}}}"#))
         })
     })
@@ -431,7 +432,11 @@ async fn create_safety_snapshot(project_root: String, label: String) -> Result<S
         "id": next_id("snap"), "method": "create_snapshot",
         "params": { "caller": "desktop", "label": label },
     });
-    let raw = ipc_call(project_root, request.to_string()).await?;
+    let raw = tauri::async_runtime::spawn_blocking(move || {
+        let root = daemon_manager::existing_project(&project_root)?;
+        let ep = resolve_workspace_endpoint(root, None);
+        shadow_core::ipc::send_ndjson_request_with_timeout(&ep.socket_path, &request.to_string(), 31_000)
+    }).await.map_err(|e| format!("IPC 异步任务失败: {}", e))??;
     let reply: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
     if reply["ok"] != true {
         return Err(reply["error"]["message"].as_str().unwrap_or("创建快照失败").to_owned());
@@ -764,7 +769,8 @@ async fn list_safety_snapshots(project_root: String) -> Result<String, String> {
         if !shadow_core::workspace::workspace_plugin_enabled(std::path::Path::new(&project_root), "git-safety") {
             return Err("此工作区已停用 Git 安全，或插件设置不可读".into());
         }
-        let output = loom_plugin_git_safety::list_snapshot_refs(&project_root, false)?;
+        let output = shadow_core::plugin::run(std::path::Path::new(&project_root), "git-safety", |deadline|
+            loom_plugin_git_safety::list_snapshot_refs(&project_root, false, deadline))?;
         let rows: Vec<_> = output.lines().filter_map(|line| {
             let (reference, sha) = line.split_once(' ')?;
             Some(serde_json::json!({

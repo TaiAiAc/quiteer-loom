@@ -2,7 +2,11 @@ use std::process::Command;
 
 const SNAPSHOT_REFS: &str = "refs/quiteer-snapshots";
 
-pub fn list_snapshot_refs(project_root: &str, by_ref: bool) -> Result<String, String> {
+pub fn list_snapshot_refs(
+    project_root: &str,
+    by_ref: bool,
+    deadline: std::time::Instant,
+) -> Result<String, String> {
     let (sort, format) = if by_ref {
         (
             "--sort=-version:refname",
@@ -14,17 +18,18 @@ pub fn list_snapshot_refs(project_root: &str, by_ref: bool) -> Result<String, St
             "--format=%(refname) %(objectname:short)",
         )
     };
-    let output = Command::new("git")
-        .args([
+    let output = shadow_core::plugin::output(
+        Command::new("git").args([
             "-C",
             project_root,
             "for-each-ref",
             sort,
             format,
             SNAPSHOT_REFS,
-        ])
-        .output()
-        .map_err(|e| format!("列出快照失败: {e}"))?;
+        ]),
+        deadline,
+    )
+    .map_err(|e| format!("列出快照失败: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "列出快照失败: {}",

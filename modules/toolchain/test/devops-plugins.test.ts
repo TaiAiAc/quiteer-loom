@@ -35,6 +35,8 @@ test('dev-ops plugins share market activation with Git snapshot and lock IPC', a
       return reply.result;
     };
     const list = await command<PluginListItem[]>('list');
+    assert.equal(list.length, 12);
+    assert.equal(new Set(list.map(item => item.manifest.id)).size, 12);
     for (const id of ['port-radar', 'git-safety']) {
       const plugin = list.find(item => item.manifest.id === id);
       assert.equal(plugin?.category, 'dev-ops');
@@ -44,8 +46,24 @@ test('dev-ops plugins share market activation with Git snapshot and lock IPC', a
     }
     assert.equal((await command<{ status: string }>('doctor', 'git-safety')).status, 'pass');
 
+    const settings = path.join(home, '.config', 'quiteer-loom', 'plugin-settings', daemon.workspace.paths.projectHash);
+    const counter = path.join(settings, 'git-safety.failures');
+    fs.writeFileSync(counter, '3');
+    await assert.rejects(ipc.call('list_file_locks', {}), /circuit is open/);
+    assert.equal((await command<PluginRuntimeState>('recover', 'git-safety')).consecutiveFailures, 0);
+    assert.equal(fs.readFileSync(counter, 'utf8').trim(), '0');
+
+    const legacy = path.join(daemon.workspace.paths.rootDir, 'locks.json');
+    fs.writeFileSync(legacy, JSON.stringify([{ file: 'legacy', sessionId: 'prior', caller: 'test', expiresAt: Date.now() + 60000 }]));
+    const migrated = await ipc.call<{ locks: unknown[] }>('list_file_locks', {});
+    assert.equal(migrated.locks.length, 1);
+    assert.equal(fs.existsSync(legacy), false);
+    const gitCache = path.join(daemon.workspace.paths.rootDir, 'plugins', 'git-safety');
+    assert.ok(fs.existsSync(path.join(gitCache, 'locks.json')));
+    await ipc.call('release_file_locks', { sessionId: 'prior' });
     const lock = { caller: 'codex', sessionId: 'owner', files: ['entry.txt'] };
     assert.equal((await ipc.call<{ ok: boolean }>('acquire_file_locks', lock)).ok, true);
+    await command('cache_clear', 'git-safety');
     const conflict = await ipc.call<{ ok: boolean; compactText: string }>('acquire_file_locks', { ...lock, sessionId: 'other' });
     assert.equal(conflict.ok, false);
     assert.match(conflict.compactText, /BLOCKED/);

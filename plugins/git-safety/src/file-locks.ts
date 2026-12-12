@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,7 +44,6 @@ export interface BranchOverlapReport {
 const DEFAULT_LOCK_TTL_MS = 10 * 60 * 1000;
 
 function locksFilePath(workspace: LockWorkspace): string {
-  // Existing leases are safety state. Keep them across upgrades and plugin cache clears.
   return path.join(workspace.paths.rootDir, 'locks.json');
 }
 
@@ -217,23 +217,26 @@ export function formatLocksCompact(locks: FileLeaseLock[]): string {
   return lines.join('\n');
 }
 
-function gitOutput(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000,
-  });
-}
+const execGit = promisify(execFile);
 
 /**
  * 多分支 / Worktree 重叠文件红灯扫描（纯只读 git 命令，零侵入宿主仓库）
  */
-export function scanBranchFileOverlaps(projectRoot: string, parsePorcelainV1Z: (status: string) => string[]): BranchOverlapReport {
-  const rawWt = gitOutput(projectRoot, ['worktree', 'list', '--porcelain', '-z']);
+export async function scanBranchFileOverlaps(
+  projectRoot: string, parsePorcelainV1Z: (status: string) => string[], signal?: AbortSignal,
+): Promise<BranchOverlapReport> {
+  async function gitOutput(cwd: string, args: string[]) {
+    signal?.throwIfAborted();
+    const result = await execGit('git', args, { cwd, signal, timeout: 4000, windowsHide: true });
+    return result.stdout;
+  }
+  const rawWt = await gitOutput(projectRoot, ['worktree', 'list', '--porcelain', '-z']);
   const worktrees: WorktreeSummary[] = [];
   const warnings: string[] = [];
-  const refs = new Set(gitOutput(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin']).trimEnd().split('\n'));
+  const refs = new Set((await gitOutput(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'])).trimEnd().split('\n'));
   let defaultRemote: string | undefined;
-  try { defaultRemote = gitOutput(projectRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']).trim(); }
-  catch { /* Local-only repositories may have no remote HEAD. */ }
+  try { defaultRemote = (await gitOutput(projectRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])).trim(); }
+  catch { signal?.throwIfAborted(); /* Local-only repositories may have no remote HEAD. */ }
   const localDefault = defaultRemote?.replace(/^refs\/remotes\/origin\//, 'refs/heads/');
   const base = [localDefault, defaultRemote, 'refs/heads/main', 'refs/heads/master'].find(ref => ref && refs.has(ref));
   if (!base) warnings.push('无法确定默认分支，已提交的分支变更未扫描。');
@@ -247,13 +250,14 @@ export function scanBranchFileOverlaps(projectRoot: string, parsePorcelainV1Z: (
     const branch = branchRef?.replace(/^refs\/heads\//, '') ?? 'detached';
     const files = new Set<string>();
     try {
-      const status = gitOutput(wtPath, ['status', '--porcelain=v1', '--untracked-files=all', '-z']);
+      const status = await gitOutput(wtPath, ['status', '--porcelain=v1', '--untracked-files=all', '-z']);
       for (const file of parsePorcelainV1Z(status)) files.add(file);
       if (base && branchRef !== base) {
-        const difference = gitOutput(wtPath, ['diff', '--no-renames', '--name-only', '-z', base + '...HEAD', '--']);
+        const difference = await gitOutput(wtPath, ['diff', '--no-renames', '--name-only', '-z', base + '...HEAD', '--']);
         for (const file of difference.split('\0')) if (file) files.add(file);
       }
     } catch {
+      signal?.throwIfAborted();
       warnings.push('工作树未能完整扫描：' + wtPath);
     }
     worktrees.push({ path: wtPath, branch, changedFiles: Array.from(files).sort() });

@@ -15,8 +15,8 @@
 | 查看、新增或完成待办 | `shadow-check todo`、`shadow-check todo add "核对标题"`、`shadow-check todo done T-01` | `list_todos`、`add_todo`、`update_todo_status`。编辑或删除用 `update_todo`、`delete_todo` |
 | 找来源、拉取、读已有任务包 | `shadow-check sources`、`shadow-check pull <别名>`、`shadow-check task <ID>` | `list_sources`、`pull_source`、`get_task_packet` |
 | 管理任务包归档版本或回填资料源 | — | `manage_task_version`、`report_back_source` |
-| 看锁、工作树和重叠文件 | `shadow-check locks`、`shadow-check worktrees`、`shadow-check overlaps` | `list_file_locks`、`check_branch_overlaps`；释放有 `release_file_lock` |
-| 创建快照或准备版本说明 | `shadow-check snapshot before-edit`、`shadow-check release-notes HEAD~1` | `create_snapshot`、`generate_release_notes` |
+| 看锁、工作树和重叠文件 | `shadow-check locks`、`shadow-check worktrees`、`shadow-check overlaps` | `git-safety_list_file_locks`、`git-safety_check_branch_overlaps`；释放有 `git-safety_release_file_lock` |
+| 创建快照或准备版本说明 | `shadow-check snapshot before-edit`、`shadow-check release-notes HEAD~1` | `git-safety_create_snapshot`、`generate_release_notes` |
 
 ## 飞书任务
 

@@ -49,3 +49,9 @@ Codex、Claude Code、Cursor、Antigravity 和 DeepSeek 的宿主配置由 `ai-h
 同一插件连续失败三次进入 `circuit_open`（桌面显示「已熔断」）。成功调用清零，失败计数保存在该工作区插件设置中，重启守护进程后继续生效。熔断期间阻止任务和重启。用 `loom plugin logs <id>` 检查原因，修复后执行 `loom plugin recover <id>` 清零并重新运行 doctor。探测失败会返回检查结果并记为新的失败。也可在桌面状态条查看日志、恢复或禁用插件。
 
 默认缓存位于 `~/.cache/shadow-toolchain/<project-hash>/plugins/<plugin-id>/`。路径验证拒绝绝对路径、父目录跳转、符号链接、特殊文件及指向目录外的硬链接。飞书旧的 `plugins/feishu-tables` 目录在首次加载时迁移到完整插件 ID。项目根目录、配置和凭据通过不同的接口传递。随包原生工具仍使用系统进程权限，缓存路径校验适用于 Loom 管理的缓存操作。
+
+## 原生运维插件
+
+`loom plugin port-radar list` 与 `loom plugin git-safety snapshot list` 使用各自的命名空间。原有 `loom ports`、`loom snapshot`、`loom locks`、`loom overlaps` 入口仍可用。Git 安全向 MCP 注册 `git-safety_create_snapshot`、`git-safety_list_file_locks`、`git-safety_release_file_lock` 和 `git-safety_check_branch_overlaps`，内部 IPC 方法沿用原名。
+
+Rust CLI 与桌面端的原生操作共用 30 秒预算。两个插件的失败计数保存在工作区设置目录的 `<id>.failures`，守护进程会在查询状态或执行任务前同步离线调用的结果。Git 文件租约首次访问时从工作区缓存根迁移至 `plugins/git-safety/locks.json`，禁用插件或清理生成文件时保留租约。端口雷达按需读取系统状态。
