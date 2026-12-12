@@ -5,8 +5,48 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import type { PluginListItem, PluginRuntimeState } from '@shadow/protocol';
+import {
+  acquireFileLocks, checkFileLockConflicts, releaseFileLocksDetailed,
+} from '../../../plugins/git-safety/src/file-locks.js';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { IpcClient } from '../src/ipc/client.js';
+
+test('POSIX leases distinguish whitespace and literal backslashes through acquisition, lookup and release', {
+  skip: process.platform === 'win32',
+}, t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-lease-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const projectRoot = path.join(base, 'project');
+  const rootDir = path.join(base, 'cache');
+  const workspace = { paths: { projectRoot, rootDir } };
+  const plain = 'src/other.ts';
+  const distinct = ['src/other.ts ', ' src/other.ts', 'src\\other.ts', ' ', '..other.ts'];
+  for (const file of [plain, ...distinct]) {
+    const absolute = path.join(projectRoot, file);
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absolute, file, { flag: 'wx' });
+  }
+  const stored = () => {
+    const leases = JSON.parse(fs.readFileSync(path.join(rootDir, 'locks.json'), 'utf8')) as { file: string }[];
+    return leases.map(lock => lock.file).toSorted();
+  };
+  const owner = { sessionId: 'owner', caller: 'codex' };
+  const other = { sessionId: 'other', caller: 'codex' };
+  assert.ok(acquireFileLocks(workspace, { ...owner, files: distinct }).ok);
+  assert.deepEqual(stored(), distinct.toSorted());
+  assert.ok(checkFileLockConflicts(workspace, { ...other, files: [plain] }).ok);
+  assert.deepEqual(releaseFileLocksDetailed(workspace, { ...owner, file: plain }).releasedFiles, []);
+  assert.deepEqual(stored(), distinct.toSorted());
+  assert.ok(acquireFileLocks(workspace, { ...other, files: [plain] }).ok);
+  for (const file of distinct) {
+    const files = [path.join(projectRoot, file)];
+    const check = checkFileLockConflicts(workspace, { ...other, files });
+    assert.deepEqual(check.conflicts.map(c => c.file), [file]);
+    assert.equal(acquireFileLocks(workspace, { ...other, files }).ok, false);
+    assert.deepEqual(releaseFileLocksDetailed(workspace, { ...owner, file: files[0] }).releasedFiles, [file]);
+  }
+  assert.deepEqual(stored(), [plain]);
+});
 
 test('dev-ops plugins share market activation with Git snapshot and lock IPC', async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-devops-'));
@@ -64,8 +104,11 @@ test('dev-ops plugins share market activation with Git snapshot and lock IPC', a
 
     const legacy = path.join(daemon.workspace.paths.rootDir, 'locks.json');
     fs.writeFileSync(legacy, JSON.stringify([{ file: 'legacy', sessionId: 'prior', caller: 'test', expiresAt: Date.now() + 60000 }]));
-    const migrated = await ipc.call<{ locks: unknown[] }>('list_file_locks', {});
-    assert.equal(migrated.locks.length, 1);
+    const migrated = await ipc.call<{ locks: { file: string }[] }>('list_file_locks', {});
+    assert.deepEqual(migrated.locks.map(lock => lock.file), ['legacy']);
+    assert.equal((await ipc.call<{ ok: boolean }>('check_file_locks', {
+      sessionId: 'other', files: [path.join(project, 'legacy')],
+    })).ok, false);
     assert.equal(fs.existsSync(legacy), false);
     const gitCache = path.join(daemon.workspace.paths.rootDir, 'plugins', 'git-safety');
     assert.ok(fs.existsSync(path.join(gitCache, 'locks.json')));

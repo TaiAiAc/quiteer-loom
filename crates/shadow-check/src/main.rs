@@ -405,15 +405,23 @@ fn parse_cli_args() -> CliOptions {
 fn extract_files_from_patch_text(patch: &str) -> Vec<String> {
     let mut files = Vec::new();
     for line in patch.lines() {
-        let trimmed = line.trim();
+        let header = line.trim_start();
         for prefix in [
             "*** Update File:",
             "*** Add File:",
             "*** Move to:",
             "+++ b/",
         ] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                let candidate = rest.trim();
+            if let Some(rest) = header.strip_prefix(prefix) {
+                // Only the first space after a Codex header belongs to the delimiter.
+                let candidate = if cfg!(windows) {
+                    rest.trim()
+                } else if prefix.ends_with(':') {
+                    rest.strip_prefix(' ').unwrap_or(rest)
+                } else {
+                    // Unified diff headers delimit the optional timestamp with a tab.
+                    rest.split_once('\t').map_or(rest, |(file, _)| file)
+                };
                 if !candidate.is_empty() && candidate != "/dev/null" {
                     files.push(candidate.to_string());
                 }
@@ -435,7 +443,7 @@ fn extract_files_from_hook_payload(raw_stdin: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut push_unique = |s: &str| {
-        let s = s.trim();
+        let s = if cfg!(windows) { s.trim() } else { s };
         if !s.is_empty() && seen.insert(s.to_string()) {
             out.push(s.to_string());
         }
@@ -1746,6 +1754,16 @@ mod tests {
         assert_eq!(
             extract_files_from_hook_payload(payload),
             vec!["src/App.vue".to_string()]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn guard_preserves_posix_lease_paths_from_json_and_patch_headers() {
+        let payload = r#"{"file_path":" a.ts ","files":["a.ts","src\\b.ts","src/b.ts"," "],"patch":"*** Update File:  c.ts \n+++ b/ d.ts \t\n+++ b/a b.ts\t2026-01-01\n"}"#;
+        assert_eq!(
+            extract_files_from_hook_payload(payload),
+            vec![" a.ts ", " c.ts ", " d.ts ", "a b.ts", "a.ts", "src\\b.ts", "src/b.ts", " "]
         );
     }
 

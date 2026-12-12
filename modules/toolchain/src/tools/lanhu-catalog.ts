@@ -45,7 +45,7 @@ function queueOperation<T>(
 export async function manageCatalog(projectDir: string, address: string, params: LanhuCatalogParams, host: CatalogHost) {
   if (params.action === 'get') {
     const state = getLanhuCatalogState(projectDir, address);
-    const failedCount = state.queue?.failedPages?.length || state.catalog?.failedPages?.length || 0;
+    const failedCount = state.catalog?.failedPages?.length ?? 0;
     const syncedCount = state.catalog?.pages.filter(p => Boolean(p.syncedAt)).length ?? 0;
     const compactText = state.queue?.running
       ? `正在队列拉取：${state.queue.completed} / ${state.queue.total} 页${state.queue.currentTitle ? `（${state.queue.currentTitle}）` : ''}…`

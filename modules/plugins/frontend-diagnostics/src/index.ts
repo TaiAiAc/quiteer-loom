@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { EngineState, PluginDoctorCheck, TriggerLintResult, TypecheckFreshness } from '@shadow/protocol';
 import type { DiagnosticSink, DiagnosticsWorkspace } from './host.js';
@@ -11,6 +12,7 @@ export { isLintableFile };
 export interface DiagnosticsOptions {
   enableLint: boolean;
   enableTypecheck: boolean;
+  enableWatcher?: boolean;
   oxlintBinary?: string;
   ts7Binary?: string;
   vueTscBinary?: string;
@@ -21,6 +23,7 @@ export class FrontendDiagnostics {
   private typecheck?: TypecheckProjects;
   private initialLint?: Promise<TriggerLintResult>;
   private oxlintRevision = '';
+  private lintDependencies = new Set<string>();
   private lintConfigError?: string;
   private typecheckConfigError?: string;
   private stopped = false;
@@ -43,6 +46,7 @@ export class FrontendDiagnostics {
 
   stop(): void {
     this.stopped = true;
+    this.watchLintDependencies(new Set());
     this.initialLint = undefined;
     this.lint.stop();
     this.typecheck?.stop();
@@ -114,6 +118,7 @@ export class FrontendDiagnostics {
   }
 
   handleFileChange(file: string): void {
+    if (this.lintDependencies.has(path.resolve(file))) this.onLintDependencyChange();
     if (/\.json$/i.test(file) && this.typecheck?.inputsChanged()) this.restartTypecheck();
     if (!this.lintConfigError) this.lint.scheduleIncrementalLint(file);
   }
@@ -137,12 +142,35 @@ export class FrontendDiagnostics {
     return actions;
   }
 
+  private readonly onLintDependencyChange = () => {
+    if (!this.stopped && this.oxlintRevision !== hostOxlintRevision(this.workspace.paths.projectRoot)) {
+      void this.reloadLintConfig();
+    }
+  };
+
+  private watchLintDependencies(next: Set<string>): void {
+    // An explicit extends can also point outside the project or into an ignored directory.
+    if (this.options.enableWatcher !== false) {
+      for (const file of this.lintDependencies) {
+        if (!next.has(file)) fs.unwatchFile(file, this.onLintDependencyChange);
+      }
+      for (const file of next) {
+        if (!this.lintDependencies.has(file)) {
+          fs.watchFile(file, { interval: 250, persistent: false }, this.onLintDependencyChange);
+        }
+      }
+    }
+    this.lintDependencies = next;
+  }
+
   private async reloadLintConfig(): Promise<void> {
     this.initialLint = undefined;
     this.lint.stop();
     this.store.clearSource('oxlint');
     try {
-      this.oxlintRevision = hostOxlintRevision(this.workspace.paths.projectRoot);
+      const dependencies = new Set<string>();
+      this.oxlintRevision = hostOxlintRevision(this.workspace.paths.projectRoot, dependencies);
+      this.watchLintDependencies(dependencies);
       const result = await ensureShadowOxlintConfig(this.workspace);
       this.configWarnings = result.warning ? [result.warning] : [];
       // A missing flat-config migration cannot certify a clean run under host lint rules.

@@ -645,9 +645,8 @@ export function retryFailedLanhuPages(
       message: `拉取队列正在执行中（${current.queue.completed} / ${current.queue.total}）。`,
     };
   }
-  const failedEntries = current.queue?.failedPages?.length
-    ? current.queue.failedPages
-    : (current.catalog.failedPages ?? []);
+  // A finished queue only describes its own batch. The catalog retains failures from other batches.
+  const failedEntries = current.catalog.failedPages ?? [];
   const filterSet = selectedUrls?.length ? new Set(selectedUrls) : null;
   const pageByUrl = new Map(current.catalog.pages.map(page => [page.url, page]));
   const targets: LanhuCatalogPage[] = [];

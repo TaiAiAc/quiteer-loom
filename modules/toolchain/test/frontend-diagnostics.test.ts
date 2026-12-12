@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { PluginListItem, PluginStatusResult } from '@shadow/protocol';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { PluginListItem, PluginStatusResult, TelemetrySnapshot } from '@shadow/protocol';
 import { OxlintEngine, parseOxlintJsonOutput } from '../../plugins/frontend-diagnostics/src/oxlint-engine.js';
 import { ShadowToolchainDaemon } from '../src/daemon/daemon.js';
 import { DiagnosticsStore } from '../src/diagnostics/store.js';
@@ -16,7 +18,8 @@ function fixture(t: TestContext) {
   const project = path.join(tmp, 'host');
   fs.mkdirSync(project);
   const cache = path.join(tmp, 'cache');
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  // Windows can retain the checker process's working directory briefly after stop().
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
   return { project, cache };
 }
 
@@ -162,6 +165,92 @@ test('failed foreground lint trips the diagnostics circuit while the daemon stay
     const status = await ipc.call<{ result: PluginStatusResult }>('plugin_command', { command: 'plugin_status' });
     assert.equal(status.result.plugins.find(plugin => plugin.id === 'frontend-diagnostics')?.status, 'circuit_open');
     assert.match((await ipc.health()).engines.lint.detail ?? '', /circuit is open/i);
+  } finally {
+    await daemon.stop();
+  }
+});
+
+test('#228 project fresh checks inherited Oxlint rules even before watcher delivery', async t => {
+  const { project, cache } = fixture(t);
+  fs.mkdirSync(path.join(project, 'config'));
+  fs.writeFileSync(path.join(project, 'entry.ts'), 'export const value = 1; debugger;');
+  fs.writeFileSync(path.join(project, 'tsconfig.json'), '{"include":["entry.ts"]}');
+  fs.writeFileSync(path.join(project, '.oxlintrc.json'), '{"extends":["./config/base.json"]}');
+  const setRule = (value: string) => fs.writeFileSync(path.join(project, 'config/base.json'),
+    JSON.stringify({ rules: { 'no-debugger': value } }));
+  setRule('off');
+  const daemon = new ShadowToolchainDaemon({
+    projectRoot: project, cacheBaseDir: cache, enableWatcher: false,
+    ts7Binary: path.join(project, 'missing'), vueTscBinary: createRequire(import.meta.url).resolve('typescript/lib/tsc.js'),
+  });
+  try {
+    await daemon.start();
+    const ipc = new IpcClient(daemon.workspace.paths.socketPath, { timeoutMs: 25_000 });
+    const ready = async () => (await ipc.call<TelemetrySnapshot>('get_telemetry')).acceptanceReady;
+    const initial = await ipc.getDiagnostics({ fresh: true });
+    assert.equal(initial.summary.errorCount, 0);
+    assert.equal(await ready(), true, initial.compactText);
+    setRule('error');
+    assert.equal(await ready(), false);
+    const pending = await ipc.getDiagnostics({ fresh: true, freshTimeoutMs: 0 });
+    assert.ok(pending.lintFailure);
+    assert.doesNotMatch(pending.compactText, /OK: 0 diagnostics/);
+    const changed = await ipc.getDiagnostics({ fresh: true });
+    assert.equal(changed.lintFailure, undefined);
+    assert.deepEqual(changed.diagnostics.map(d => [d.file, d.severity]), [['entry.ts', 'error']]);
+    assert.match(changed.diagnostics[0].code, /no-debugger/);
+    assert.equal(await ready(), false);
+    setRule('off');
+    const fixed = await ipc.getDiagnostics({ fresh: true, sources: ['oxlint'] });
+    assert.equal(fixed.lintFailure, undefined);
+    assert.equal(fixed.summary.errorCount, 0);
+    assert.equal(await ready(), true);
+
+    fs.writeFileSync(path.join(project, 'config/base.json'), '{"extends":["../.oxlintrc.json"]}');
+    const invalid = await ipc.getDiagnostics({ fresh: true });
+    assert.ok(invalid.lintFailure);
+    assert.equal(await ready(), false);
+    setRule('off');
+    assert.equal((await ipc.getDiagnostics({ fresh: true })).lintFailure, undefined);
+    assert.equal(await ready(), true);
+  } finally {
+    await daemon.stop();
+  }
+});
+
+test('#228 watcher rescans a transitive JSONC dependency and follows a changed extends chain', async t => {
+  const { project, cache } = fixture(t);
+  fs.mkdirSync(path.join(project, 'config'));
+  fs.writeFileSync(path.join(project, 'entry.ts'), 'debugger;');
+  fs.writeFileSync(path.join(project, '.oxlintrc.jsonc'), '{ /* host */ "extends":["./config/base.json"] }');
+  const base = path.join(project, 'config/base.json');
+  const leaf = path.join(project, 'config/local.jsonc');
+  fs.writeFileSync(base, '{"extends":["./local.jsonc"]}');
+  fs.writeFileSync(leaf, '{"rules":{"no-debugger":"off"}}');
+  const external = path.join(project, '../other.json');
+  fs.writeFileSync(external, '{"rules":{"no-debugger":"off"}}');
+  const daemon = new ShadowToolchainDaemon({ projectRoot: project, cacheBaseDir: cache, enableTypecheck: false });
+  try {
+    await daemon.start();
+    const ipc = new IpcClient(daemon.workspace.paths.socketPath, { timeoutMs: 15_000 });
+    const initial = await ipc.getDiagnostics({ fresh: true, sources: ['oxlint'] });
+    assert.equal(initial.lintFailure, undefined);
+    assert.deepEqual(initial.diagnostics, []);
+    // Observe the watcher alone. A fresh request could itself trigger a rescan.
+    const waitForErrors = async (expected: number) => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        if (daemon.getHealth().engines.lint.status === 'ready' && daemon.store.summarize().errorCount === expected) return;
+        await delay(25);
+      }
+      assert.fail(JSON.stringify([daemon.getHealth().engines.lint, daemon.store.query()]));
+    };
+    fs.writeFileSync(leaf, '{ // inherited\n "rules":{"no-debugger":"error"}}');
+    await waitForErrors(1);
+    fs.writeFileSync(base, '{"extends":["../../other.json"]}');
+    await waitForErrors(0);
+    fs.writeFileSync(external, '{"rules":{"no-debugger":"error"}}');
+    await waitForErrors(1);
   } finally {
     await daemon.stop();
   }
