@@ -68,6 +68,10 @@ interface MockWorkspace {
 
 function createWorkspace(projectRoot: string, catalog: PluginEntry[]): MockWorkspace {
   const plugins = structuredClone(catalog);
+  if (!projectRoot) for (const plugin of plugins) {
+    plugin.enabled = false;
+    plugin.status = 'disabled';
+  }
   const stack = projectRoot ? ['Vue 3', 'TypeScript', 'Tauri'] : [];
   for (const plugin of plugins) plugin.recommended &&= stack.length > 0;
   const hash = Array.from(projectRoot).reduce((value, char) => Math.imul(value, 31) + char.charCodeAt(0), 0) >>> 0;
@@ -126,7 +130,8 @@ export function createMarketplaceMock(descriptors = Object.values(import.meta.gl
         return success();
       case 'set-enabled':
         entry.enabled = request.enabled;
-        entry.status = entry.enabled ? 'idle' : 'disabled';
+        entry.status = !entry.enabled ? 'disabled' : entry.doctor.some(c => c.status === 'missing') ? 'degraded' : 'idle';
+
         log = request.enabled ? '已启用插件。' : '已停用插件。';
         break;
       case 'doctor':

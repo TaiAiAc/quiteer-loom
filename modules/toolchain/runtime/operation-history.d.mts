@@ -15,9 +15,9 @@ export function retainArchive(ctx: HistoryContext, taskId: string, version: { ve
 export function historyDirectory(ctx: HistoryContext): string;
 export interface OperationEntry {
   id: string; project: string; action: string; target: string; caller: string; at: number; finished?: number;
-  parent?: string; status: string; restorable: boolean;
+  parent?: string; pluginId?: string; status: string; restorable: boolean;
 }
-export function listHistory(ctx: HistoryContext, filter?: { search?: string; status?: string; project?: string }, unreadable?: string[]): OperationEntry[];
+export function listHistory(ctx: HistoryContext, filter?: { pluginId?: string; search?: string; status?: string; project?: string }, unreadable?: string[]): OperationEntry[];
 export function previewRestore(ctx: HistoryContext, id: string): { token: string; conflicts: number; kind: string; targets: string[] };
 export function restoreHistory(ctx: HistoryContext, id: string, confirmed: boolean, token?: string): { restored: boolean };
 export function removeHistory(ctx: HistoryContext, id: string, confirmed: boolean): { removed: boolean };

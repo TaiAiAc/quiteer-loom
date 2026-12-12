@@ -12,6 +12,8 @@ document.documentElement.dataset.loomDesktop = '';
 async function mountDesktop(): Promise<void> {
   const migrationKey = 'quiteer-loom:theme-migration:1';
   const settings = await dbGetAllSettings().catch(() => null);
+  const hadPreferences = Boolean(settings && Object.keys(settings).length) || Boolean(localStorage.getItem(themeKey)
+    || localStorage.getItem('quiteer-loom:theme') || localStorage.getItem('quiteer_last_project'));
   const archived = storedDesktopTheme(settings?.desktopTheme ?? null);
   if (archived) localStorage.setItem(themeKey, archived);
   let saved = localStorage.getItem(themeKey) || defaultDesktopTheme(localStorage.getItem('quiteer-loom:theme') || settings?.theme);
@@ -25,7 +27,7 @@ async function mountDesktop(): Promise<void> {
     // dbSetSetting keeps a pending local copy if the native store is temporarily unavailable.
     void dbSetSetting('desktopTheme', baseline).catch(() => {});
   }
-  createApp(App).mount('#app');
+  createApp(App, { hadPreferences }).mount('#app');
 }
 
 void mountDesktop();

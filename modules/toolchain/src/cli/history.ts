@@ -10,7 +10,7 @@ import { resolvePluginDir } from '../tools/sources-registry.js';
 
 interface WorkspaceItem { id: string; path: string; name: string; folders?: string[]; sources?: unknown[] }
 interface Request {
-  action: string; destination?: string; id?: string; project?: string; search?: string; status?: string;
+  action: string; pluginId?: string; destination?: string; id?: string; project?: string; search?: string; status?: string;
   confirmed?: boolean; token?: string; page?: number; key?: string; value?: string;
   before?: WorkspaceItem[]; after?: WorkspaceItem[];
   settings?: Record<string, string>;
@@ -41,7 +41,7 @@ function hydratedRegistry(data: WorkspaceItem[], commitLegacy?: () => void) {
 export async function historyRequest(request: Request) {
   const ctx = projectContext();
   const id = request.id || '';
-  const filter = { project: request.project ? projectContext(request.project).project : '', search: request.search, status: request.status };
+  const filter = { pluginId: request.pluginId, project: request.project ? projectContext(request.project).project : '', search: request.search, status: request.status };
   const unreadable: string[] = [];
   const coverage = () => unreadable.length ? { incomplete: true, unreadable } : {};
   const exportRows = (items: ReturnType<typeof listHistory>) => unreadable.length ? { items, ...coverage() } : items;
